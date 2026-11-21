@@ -96,6 +96,12 @@ const (
 	// connects to it and names the loopback port to reach in the first two
 	// bytes (see ProxyRelay).
 	ProxyRelayPort = 6081
+	// DesktopPort is the guest loopback port of the desktop's Selkies server
+	// (web client and WebSocket stream).
+	DesktopPort = 6080
+	// DesktopDisplay is the X display of the desktop, exported to sessions
+	// as DISPLAY when Config.Desktop is set.
+	DesktopDisplay = ":1"
 )
 
 // HostAliases resolve to the broker gateway in /etc/hosts, where host_ports
@@ -230,6 +236,9 @@ type Config struct {
 	CacheDir string `json:"cache_dir,omitempty"`
 	// Tmp configures the /tmp file system and the expiry of its entries.
 	Tmp TmpConfig `json:"tmp"`
+	// Desktop, when set, makes the guest run a native desktop (Xvfb,
+	// Openbox, Selkies) as the agent user and export DISPLAY to sessions.
+	Desktop *Desktop `json:"desktop,omitempty"`
 	// ProxyRelay, when set, runs the proxy relay on ProxyRelayPort so the host
 	// reaches allowlisted guest loopback web services. The host sets it for
 	// every workspace VM, with an empty allowlist when no route exists.
@@ -241,6 +250,10 @@ type Config struct {
 	Cache *CacheDisk `json:"cache,omitempty"`
 }
 
+// Desktop opts a workspace VM into the native desktop. It has no settings
+// yet; its presence enables the desktop.
+type Desktop struct{}
+
 // ProxyRelay configures the proxy relay: one listener on the guest NIC at
 // ProxyRelayPort. A client first sends a 2-byte big-endian target port; the
 // relay answers with one status byte and, if the port is allowed and
@@ -248,7 +261,7 @@ type Config struct {
 type ProxyRelay struct {
 	// Ports is the allowlist of loopback target ports; any other port is
 	// denied, so an empty list denies everything. Reload.ProxyPorts
-	// replaces it.
+	// replaces it. The desktop uses DesktopPort.
 	Ports []uint16 `json:"ports,omitempty"`
 }
 

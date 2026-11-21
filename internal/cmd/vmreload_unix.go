@@ -63,9 +63,6 @@ func reloadVMLocked(ctx context.Context, ws *workspace.Resolved, purgeCache bool
 	if err != nil {
 		return err
 	}
-	if err := checkReloadProxyCollision(ws.Name, running, want); err != nil {
-		return err
-	}
 	payload, err := secretsPayload(ctx, ws, want, purgeCache)
 	if err != nil {
 		return err
@@ -120,21 +117,28 @@ func reloadVMLocked(ctx context.Context, ws *workspace.Resolved, purgeCache bool
 	}
 	if len(ws.Proxy) == 0 {
 		pruneBackgroundProxy()
-	} else if !slices.Contains(changed, "proxy") {
+	} else if !slices.Contains(changed, "proxy") && !slices.Contains(changed, "enable_desktop") {
 		autoManageProxyOnUp(ctx, ws, os.Stdout, os.Stderr)
 	}
 	return nil
 }
 
 // runningProxyPorts are the guest ports the running VM reserves for the proxy
-// relay: the relay port itself and, when only a restart changes the relay
-// allowlist, that allowlist. They stay reserved whatever the configuration
-// now says, until a restart. A reload replaces the allowlist of a VM that
-// supports it, so the configuration alone decides its route ports.
+// relay and the desktop: the relay port itself, the desktop's web port and,
+// when only a restart changes the relay allowlist, that allowlist. They stay
+// reserved whatever the configuration now says, until a restart. A reload
+// replaces the allowlist of a VM that supports it, so the configuration alone
+// decides its route ports.
 func runningProxyPorts(running vm.Spec) map[int]string {
 	reserved := map[int]string{}
 	g := running.Guest
-	if g == nil || g.ProxyRelay == nil {
+	if g == nil {
+		return reserved
+	}
+	if g.Desktop != nil {
+		reserved[guest.DesktopPort] = "the desktop"
+	}
+	if g.ProxyRelay == nil {
 		return reserved
 	}
 	reserved[guest.ProxyRelayPort] = "the proxy relay"
@@ -176,6 +180,22 @@ func checkReloadProxyCollision(name string, running, want vm.Spec) error {
 			return fmt.Errorf("workspace %q: host_ports or ports use guest port %d, which the running VM serves as %s; run `jailoc restart %s` to apply it (this ends running sessions)", name, port, what, name)
 		}
 	}
+	return checkReloadDesktopRoutes(name, running, want)
+}
+
+// checkReloadDesktopRoutes fails a reload whose proxy routes use a guest port
+// of the desktop the running VM still runs because the configuration dropped
+// enable_desktop since the VM started: the route would serve the desktop. A
+// configuration that keeps the desktop reserves its ports itself.
+func checkReloadDesktopRoutes(name string, running, want vm.Spec) error {
+	if running.Guest == nil || running.Guest.Desktop == nil || want.Guest == nil || want.Guest.Desktop != nil || want.Guest.ProxyRelay == nil {
+		return nil
+	}
+	for _, p := range want.Guest.ProxyRelay.Ports {
+		if p == guest.DesktopPort {
+			return fmt.Errorf("workspace %q: a proxy route uses guest port %d, which the running VM serves as the desktop; run `jailoc restart %s` to apply it (this ends running sessions)", name, p, name)
+		}
+	}
 	return nil
 }
 
@@ -202,7 +222,8 @@ func reloadedGuest(running, want guest.Config, binds []guest.Snapshot, liveProxy
 }
 
 // reloadSpec computes the workspace spec for the current configuration
-// without building an image, and the snapshots to stage.
+// without building an image, and the snapshots to stage. It fails a
+// configuration that collides with the proxy ports the running VM serves.
 func reloadSpec(ctx context.Context, ws *workspace.Resolved, running vm.Spec) (vm.Spec, []snapshot, error) {
 	if err := validateSecretSources(ws); err != nil {
 		return vm.Spec{}, nil, fmt.Errorf("validate secrets for workspace %q: %w", ws.Name, err)
@@ -240,6 +261,15 @@ func reloadSpec(ctx context.Context, ws *workspace.Resolved, running vm.Spec) (v
 		return vm.Spec{}, nil, err
 	}
 	spec.Guest.Binds = internal
+	// Check the desired spec before the live desktop route joins its relay
+	// allowlist: that route is the running desktop, not a wanted route.
+	if err := checkReloadProxyCollision(ws.Name, running, spec); err != nil {
+		return vm.Spec{}, nil, err
+	}
+	// Only a restart toggles the desktop, so the relay allowlist keeps the
+	// desktop route of the desktop the running VM runs, whatever the
+	// configuration now says.
+	spec.Guest.ProxyRelay = &guest.ProxyRelay{Ports: proxyRelayPorts(liveProxyRoutes(ws.Proxy, running.Guest.Desktop != nil))}
 	spec.Docker = ws.EnableDocker
 	if spec.Docker {
 		spec.Guest.Docker = &guest.Docker{Disk: guest.DockerDisk}
@@ -379,6 +409,9 @@ func restartOnlyChanges(running, want vm.Spec) []string {
 	}
 	if guestIPv6(running) != want.Guest.IPv6 {
 		out = append(out, "network.ipv6")
+	}
+	if (running.Guest.Desktop != nil) != (want.Guest.Desktop != nil) {
+		out = append(out, "enable_desktop")
 	}
 	if !proxyReloadable(running) && !slices.Equal(guestProxyPorts(running.Guest), guestProxyPorts(want.Guest)) {
 		out = append(out, "proxy")

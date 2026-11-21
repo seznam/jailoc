@@ -25,12 +25,16 @@ const proxyWorkspace = "proxyvm"
 // the settings that TestWorkspaceVM rewrites with writeConfig. The tests run
 // one after the other, never in parallel.
 type proxyVM struct {
+	// name is the workspace name.
+	name    string
 	home    string
 	project string
+	// desktop is enable_desktop of the written configuration.
+	desktop bool
 }
 
 func (d proxyVM) stateDir() string {
-	return filepath.Join(d.home, ".cache", "jailoc-vm", "workspaces", proxyWorkspace)
+	return filepath.Join(d.home, ".cache", "jailoc-vm", "workspaces", d.name)
 }
 
 // writeConfig writes the proxy workspace configuration. proxy holds the lines
@@ -39,7 +43,7 @@ func (d proxyVM) writeConfig(t *testing.T, proxy string) {
 	t.Helper()
 	table := ""
 	if proxy != "" {
-		table = fmt.Sprintf("[workspaces.%s.proxy]\n%s\n", proxyWorkspace, proxy)
+		table = fmt.Sprintf("[workspaces.%s.proxy]\n%s\n", d.name, proxy)
 	}
 	cfg := fmt.Sprintf(`[vm]
 runner = %q
@@ -50,11 +54,12 @@ backend = "vm"
 paths = [%[4]q]
 cpu = 2.0
 memory = "3g"
+enable_desktop = %[6]t
 protect_git = true
 
 %[5]s[workspaces.%[3]s.network]
 ipv6 = false
-`, os.Getenv("JAILOC_VM_RUNNER"), os.Getenv("JAILOC_VM_LIBDIR"), proxyWorkspace, d.project, table)
+`, os.Getenv("JAILOC_VM_RUNNER"), os.Getenv("JAILOC_VM_LIBDIR"), d.name, d.project, table, d.desktop)
 	dir := filepath.Join(d.home, ".config", "jailoc")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -176,7 +181,7 @@ func TestProxyRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	d := proxyVM{home: dir, project: filepath.Join(dir, "project")}
+	d := proxyVM{name: proxyWorkspace, home: dir, project: filepath.Join(dir, "project")}
 	d.writeConfig(t, "")
 	t.Cleanup(func() {
 		if t.Failed() {

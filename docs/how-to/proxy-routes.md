@@ -21,7 +21,7 @@ legacy = { port = 9000, https_redirect = false }
 - By default (`https_redirect = true`), a plain-HTTP `GET` or `HEAD` to the route's host answers `307` with the route's HTTPS URL, keeping the path and query. `https_redirect = false` on a route opts it out: plain HTTP to it gets `421`. Like `auth`, it is set per route, at `[workspaces.<name>.proxy]` or in `[defaults.proxy]`, and the most specific value wins. The redirect never reaches the route's login or the app; other methods get `405`.
 - The workspace name and every route name must be a lowercase DNS label (`a-z`, `0-9`, `-`).
 
-Guest port 6081 (the proxy relay) is reserved in every workspace, with or without routes. `ports` and `host_ports` can't use it, and a proxy route can't target a port that `host_ports` or `ports` also lists. See [`proxy`](../reference/configuration.md#proxy).
+Guest port 6081 (the proxy relay) is reserved in every workspace, with or without routes. `ports` and `host_ports` can't use it, and a proxy route can't target a port that `host_ports` or `ports` also lists. See [`proxy`](../reference/configuration.md#proxy). A workspace with `enable_desktop` also gets the reserved route `desktop`; see [Desktop](desktop.md).
 
 ### Choose the browser ports
 
@@ -281,9 +281,10 @@ Also remove the CA from Firefox's certificate manager when you imported it by ha
 | `another proxy is attached to the listener broker` | Stop the other `jailoc proxy --listener-broker` first. |
 | Broker refuses its executable | The binary must sit in a root-owned directory that group and others can't write. Run `jailoc proxy install` again. |
 | Login post or pages behave oddly on a reused route name | An old service worker may control the origin. Unregister it and clear the site data; see [Service workers and origin reuse](#service-workers-and-origin-reuse). |
-| Validation error on `ports` or `host_ports` | Guest port 6081 is reserved for the proxy relay. |
+| Validation error on `ports` or `host_ports` | Guest port 6081 is reserved for the proxy relay, and 6080 with [`enable_desktop`](desktop.md). |
 
 ## Related
 
 - [`proxy`](../reference/configuration.md#proxy)
+- [Desktop](desktop.md)
 - [Security Boundaries](../explanation/security-boundaries.md#https-proxy)

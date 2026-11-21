@@ -78,6 +78,7 @@ nav:
     - Custom Images: how-to/custom-images.md
     - Network Access: how-to/network-access.md
     - Proxy Routes: how-to/proxy-routes.md
+    - Desktop: how-to/desktop.md
     - Secrets: how-to/secrets.md
     - SSH & Git Passthrough: how-to/ssh-git-passthrough.md
     - Sessions: how-to/sessions.md

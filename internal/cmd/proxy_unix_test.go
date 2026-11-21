@@ -142,10 +142,19 @@ func relayGuest(ports ...uint16) guest.Config {
 	return guest.Config{ProxyRelay: &guest.ProxyRelay{Ports: ports}}
 }
 
+// desktopGuest is relayGuest for a guest that runs the desktop.
+func desktopGuest(ports ...uint16) guest.Config {
+	g := relayGuest(ports...)
+	g.Desktop = &guest.Desktop{}
+	return g
+}
+
 func proxyTestConfig() *config.Config {
+	yes := true
 	return &config.Config{Workspaces: map[string]config.Workspace{
 		"app":     {Proxy: config.ProxyMap(map[string]int{"app": 3000, "api": 8080})},
 		"desk":    {Proxy: config.ProxyMap(map[string]int{"web": 6080})},
+		"desktop": {EnableDesktop: &yes},
 		"plain":   {},
 		"stopped": {Proxy: config.ProxyMap(map[string]int{"app": 3000})},
 	}}
@@ -155,6 +164,7 @@ func TestSelectProxyTargets(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	fakeVM(t, "app", relayGuest(3000, 8080))
 	fakeVM(t, "desk", relayGuest(6080))
+	fakeVM(t, "desktop", desktopGuest(6080))
 	fakeVM(t, "plain", guest.Config{})
 	cfg := proxyTestConfig()
 
@@ -172,7 +182,7 @@ func TestSelectProxyTargets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []string{"app", "desk"}; !slices.Equal(names(got), want) {
+		if want := []string{"app", "desk", "desktop"}; !slices.Equal(names(got), want) {
 			t.Errorf("targets = %v, want %v", names(got), want)
 		}
 		if want := "Skipping workspace stopped: not running\n"; note.String() != want {
@@ -194,7 +204,7 @@ func TestSelectProxyTargets(t *testing.T) {
 		want string
 	}{
 		{"explicit stopped fails", []string{"stopped"}, "is not running; start it with `jailoc up stopped`"},
-		{"explicit without routes fails", []string{"plain"}, "has no proxy routes"},
+		{"explicit without routes fails", []string{"plain"}, "has no proxy routes; set enable_desktop or add a [workspaces.plain.proxy] table"},
 		{"explicit unknown fails", []string{"nope"}, `resolve workspace "nope"`},
 		{"explicit stopped fails even next to a running one", []string{"app", "stopped"}, "is not running"},
 	} {
@@ -216,6 +226,7 @@ func TestSelectProxyTargets(t *testing.T) {
 
 func TestSelectProxyTargetsRejectsRunningMismatch(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	yes := true
 	for _, tt := range []struct {
 		name    string
 		ws      config.Workspace
@@ -224,6 +235,8 @@ func TestSelectProxyTargetsRejectsRunningMismatch(t *testing.T) {
 	}{
 		{"proxy route added since start", config.Workspace{Proxy: config.ProxyMap(map[string]int{"app": 3000, "api": 8080})}, relayGuest(3000), "configured proxy"},
 		{"proxy port changed since start", config.Workspace{Proxy: config.ProxyMap(map[string]int{"app": 3001})}, relayGuest(3000), "configured proxy"},
+		{"desktop enabled since start", config.Workspace{EnableDesktop: &yes, Proxy: config.ProxyMap(map[string]int{"app": 3000})}, relayGuest(3000), "configured enable_desktop; run"},
+		{"desktop disabled since start", config.Workspace{Proxy: config.ProxyMap(map[string]int{"app": 3000})}, desktopGuest(3000, 6080), "configured enable_desktop; run"},
 		{"running VM without a guest relay", config.Workspace{Proxy: config.ProxyMap(map[string]int{"app": 3000})}, guest.Config{}, "configured proxy"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -268,6 +281,32 @@ func TestSelectProxyTargetsLiveProxyMismatchAsksForReload(t *testing.T) {
 	}
 	if _, err := selectProxyTargets(cfg, []string{"ws"}, io.Discard); err != nil {
 		t.Fatalf("after reload: %v", err)
+	}
+}
+
+// A desktop toggle takes a restart even for a guest that replaces its relay
+// allowlist on a reload; the desktop route waits for it, so a desktop VM that
+// matches the configuration is served and one that does not is not.
+func TestSelectProxyTargetsDesktopNeedsRestart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	yes := true
+	stateDir := fakeVM(t, "ws", relayGuest(3000))
+	if err := vm.WriteSpec(vm.Spec{StateDir: stateDir, Workspace: "ws", GuestProtocol: liveProxyGuestProtocol, Guest: &guest.Config{ProxyRelay: &guest.ProxyRelay{Ports: []uint16{3000}}}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Workspaces: map[string]config.Workspace{"ws": {EnableDesktop: &yes, Proxy: config.ProxyMap(map[string]int{"app": 3000})}}}
+	for _, args := range [][]string{nil, {"ws"}} {
+		_, err := selectProxyTargets(cfg, args, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "configured enable_desktop") || !strings.Contains(err.Error(), "jailoc restart ws") || strings.Contains(err.Error(), "jailoc reload") {
+			t.Errorf("args %v: error = %v, want a restart hint for enable_desktop", args, err)
+		}
+	}
+	// After a restart the spec runs the desktop and serves its route.
+	if err := vm.WriteSpec(vm.Spec{StateDir: stateDir, Workspace: "ws", GuestProtocol: liveProxyGuestProtocol, Guest: &guest.Config{Desktop: &guest.Desktop{}, ProxyRelay: &guest.ProxyRelay{Ports: []uint16{3000, 6080}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := selectProxyTargets(cfg, []string{"ws"}, io.Discard); err != nil {
+		t.Fatalf("after restart: %v", err)
 	}
 }
 
@@ -875,6 +914,38 @@ func (r *proxyRun) login(t *testing.T) *http.Cookie {
 		t.Fatalf("login: status %d, cookies %v", res.StatusCode, res.Cookies())
 	}
 	return res.Cookies()[0]
+}
+
+func TestProxyDesktopForwardsRoot(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	run, _ := startProxyRunFor(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.RequestURI())
+		mu.Unlock()
+		_, _ = io.WriteString(w, "desktop")
+	}), "[workspaces.e2e]\nenable_desktop = true\n[workspaces.e2e.proxy]\nauth = true\n", "desktop.e2e.jailoc.local", desktopGuest(6080))
+	if out := run.out.String(); !strings.Contains(out, "https://desktop.e2e.jailoc.local/\n") {
+		t.Errorf("output must show the canonical root URL:\n%s", out)
+	}
+	res := run.do(t, "GET", "/", nil, nil)
+	if got := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || got != "/.jailoc/login" {
+		t.Fatalf("without a session: status %d, Location %q", res.StatusCode, got)
+	}
+	res = run.do(t, "POST", "/.jailoc/login", url.Values{"code": {run.code}}, nil)
+	if got := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || got != "/" {
+		t.Fatalf("login: status %d, Location %q", res.StatusCode, got)
+	}
+	cookie := res.Cookies()[0]
+	res = run.do(t, "GET", "/", nil, cookie)
+	if body, _ := io.ReadAll(res.Body); res.StatusCode != http.StatusOK || string(body) != "desktop" {
+		t.Fatalf("root: status %d, body %q", res.StatusCode, body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(seen, []string{"/"}) {
+		t.Errorf("upstream saw %v, want only the authenticated root", seen)
+	}
 }
 
 func TestProxyServesAndFailsClosedWhenVMReplaced(t *testing.T) {

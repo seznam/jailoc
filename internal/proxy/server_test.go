@@ -191,7 +191,7 @@ func TestNewValidation(t *testing.T) {
 		{name: "static body", cfg: Config{Cert: cert, Routes: []Route{{Host: hostA, StaticBody: "OK"}}}, valid: true},
 		{name: "dial and static body", cfg: Config{Cert: cert, Routes: []Route{{Host: hostA, Dial: dial, StaticBody: "OK"}}}},
 		{name: "duplicate", cfg: Config{Cert: cert, Routes: []Route{{Host: hostA, Dial: dial}, {Host: hostA, Dial: dial}}}},
-		{name: "start path", cfg: Config{Cert: cert, Routes: []Route{{Host: hostA, Dial: dial, StartPath: "/vnc.html?autoconnect=1", Auth: true}}}, valid: true},
+		{name: "start path", cfg: Config{Cert: cert, Routes: []Route{{Host: hostA, Dial: dial, StartPath: "/app/start?x=1", Auth: true}}}, valid: true},
 		{name: "cert mismatch", cfg: Config{Cert: cert, Routes: []Route{{Host: "other.ws.jailoc.local", Dial: dial}}}},
 	}
 	for _, host := range []string{"FOO.ws.jailoc.local", "127.0.0.1", "[::1]", "foo:443", "foo.", "*.ws.jailoc.local", "-bad.ws.jailoc.local", "bad..ws.jailoc.local", "bad_name.ws.jailoc.local", ""} {
@@ -202,9 +202,9 @@ func TestNewValidation(t *testing.T) {
 		}{name: "host " + host, cfg: Config{Cert: cert, Routes: []Route{{Host: host, Dial: dial}}}})
 	}
 	for _, path := range []string{
-		"vnc.html", "//evil.example/", "/\\evil.example", "https://evil.example/", "http:/evil", "/", "/?a=1", "/#x",
-		"/vnc.html#frag", "/.jailoc/login", "/.jailoc", "/a\nb", "/a b", "/a\\b", "/%2f%2fevil", "/../x", "/a/./b", "/a/../b",
-		"/vnc.html?a=\r", "/vnc.html?a=%zz", "/%zz", "/a%00b", "/%5cevil", "/%2e%2e/x", "/" + strings.Repeat("a", 2048),
+		"start", "//evil.example/", "/\\evil.example", "https://evil.example/", "http:/evil", "/", "/?a=1", "/#x",
+		"/app/start#frag", "/.jailoc/login", "/.jailoc", "/a\nb", "/a b", "/a\\b", "/%2f%2fevil", "/../x", "/a/./b", "/a/../b",
+		"/app/start?a=\r", "/app/start?a=%zz", "/%zz", "/a%00b", "/%5cevil", "/%2e%2e/x", "/" + strings.Repeat("a", 2048),
 	} {
 		tests = append(tests, struct {
 			name  string

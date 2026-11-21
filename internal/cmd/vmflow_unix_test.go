@@ -1194,3 +1194,161 @@ func TestBuilderPullError(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceSpecDesktop(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		desktop     bool
+		proxy       []workspace.ProxyRoute
+		wantDesktop bool
+		wantPorts   []uint16
+	}{
+		{name: "neither"},
+		{
+			name:      "proxy only",
+			proxy:     []workspace.ProxyRoute{{Name: "api", Port: 8080}, {Name: "app", Port: 3000}},
+			wantPorts: []uint16{3000, 8080},
+		},
+		{
+			name:        "desktop only",
+			desktop:     true,
+			proxy:       []workspace.ProxyRoute{{Name: config.DesktopRouteName, Port: config.DesktopWebPort}},
+			wantDesktop: true,
+			wantPorts:   []uint16{6080},
+		},
+		{
+			name:        "desktop and proxy with a shared port",
+			desktop:     true,
+			proxy:       []workspace.ProxyRoute{{Name: "a", Port: 3000}, {Name: "b", Port: 3000}, {Name: config.DesktopRouteName, Port: config.DesktopWebPort}},
+			wantDesktop: true,
+			wantPorts:   []uint16{3000, 6080},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ws := &workspace.Resolved{Name: "test", CPU: 2, Memory: "2G", DockerDisk: "20g", StateDisk: "10g", CacheDisk: "20g", EnableDesktop: tt.desktop, Proxy: tt.proxy}
+			spec, err := workspaceSpec(t.Context(), ws, vmRuntimeFiles{}, "image", nil, nil, nil)
+			if err != nil {
+				t.Fatalf("workspaceSpec: %v", err)
+			}
+			if got := spec.Guest.Desktop != nil; got != tt.wantDesktop {
+				t.Errorf("Guest.Desktop set = %v, want %v", got, tt.wantDesktop)
+			}
+			if spec.Guest.ProxyRelay == nil || !slices.Equal(spec.Guest.ProxyRelay.Ports, tt.wantPorts) {
+				t.Errorf("Guest.ProxyRelay = %+v, want ports %v", spec.Guest.ProxyRelay, tt.wantPorts)
+			}
+			for _, e := range spec.Guest.Env {
+				if strings.HasPrefix(e, "DISPLAY=") {
+					t.Errorf("host-side session env sets %q; the guest adds DISPLAY itself", e)
+				}
+			}
+		})
+	}
+}
+
+func TestStatusRestartChangesDesktop(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	base := vm.Spec{Agent: "opencode", CPUs: 2, MemoryMiB: 4096, GuestProtocol: guest.Protocol}
+	ws := &workspace.Resolved{Name: "ws", Agent: agent.Harness{Name: "opencode"}, CPU: 2, Memory: "4g"}
+	desktopRoute := []workspace.ProxyRoute{{Name: config.DesktopRouteName, Port: config.DesktopWebPort}}
+	runningDesktop := guest.Config{Desktop: &guest.Desktop{}, ProxyRelay: &guest.ProxyRelay{Ports: []uint16{6080}}}
+	tests := []struct {
+		name    string
+		desktop bool
+		proxy   []workspace.ProxyRoute
+		running guest.Config
+		// wantLive is what a guest that replaces its relay allowlist needs a
+		// restart for: the desktop only. wantOld is the same for a guest that
+		// cannot, which also needs the proxy routes restarted.
+		wantLive []string
+		wantOld  []string
+	}{
+		{name: "none"},
+		{name: "desktop enabled", desktop: true, proxy: desktopRoute, wantLive: []string{"enable_desktop"}, wantOld: []string{"enable_desktop"}},
+		{name: "desktop disabled", running: runningDesktop, wantLive: []string{"enable_desktop"}, wantOld: []string{"enable_desktop"}},
+		{name: "desktop unchanged", desktop: true, proxy: desktopRoute, running: runningDesktop},
+		{
+			name: "desktop enabled beside a route", desktop: true,
+			proxy:    []workspace.ProxyRoute{{Name: "app", Port: 3000}, desktopRoute[0]},
+			running:  guest.Config{ProxyRelay: &guest.ProxyRelay{Ports: []uint16{3000}}},
+			wantLive: []string{"enable_desktop"}, wantOld: []string{"enable_desktop"},
+		},
+	}
+	for _, tt := range tests {
+		w := *ws
+		w.EnableDesktop, w.Proxy = tt.desktop, tt.proxy
+		running := base
+		g := tt.running
+		running.Guest = &g
+		if got := statusRestartChanges(&w, running); !slices.Equal(got, tt.wantLive) {
+			t.Errorf("%s: live proxy guest: got %v, want %v", tt.name, got, tt.wantLive)
+		}
+		old := running
+		old.GuestProtocol = liveProxyGuestProtocol - 1
+		wantOld := append(slices.Clone(tt.wantOld), "the upgraded jailoc guest")
+		if got := statusRestartChanges(&w, old); !slices.Equal(got, wantOld) {
+			t.Errorf("%s: old guest: got %v, want %v", tt.name, got, wantOld)
+		}
+	}
+}
+
+func TestMissingDesktopFiles(t *testing.T) {
+	t.Parallel()
+	all := func(...string) (bool, error) { return true, nil }
+	got, err := missingDesktopFiles(all)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("complete image: got %v, %v; want none", got, err)
+	}
+	var asked [][]string
+	none := func(paths ...string) (bool, error) {
+		asked = append(asked, paths)
+		return false, nil
+	}
+	got, err = missingDesktopFiles(none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Xvfb", "openbox", "dbus-run-session", "xterm", "selkies"}
+	if !slices.Equal(got, want) {
+		t.Errorf("empty image: missing %v, want %v", got, want)
+	}
+	if len(asked) != len(want) {
+		t.Errorf("asked for %d files, want %d", len(asked), len(want))
+	}
+	onlySelkies := func(paths ...string) (bool, error) {
+		return slices.Contains(paths, "usr/bin/selkies"), nil
+	}
+	if got, _ := missingDesktopFiles(onlySelkies); !slices.Equal(got, want[:4]) {
+		t.Errorf("image with only selkies: missing %v, want %v", got, want[:4])
+	}
+	wantErr := errors.New("read layer")
+	if _, err := missingDesktopFiles(func(...string) (bool, error) { return false, wantErr }); !errors.Is(err, wantErr) {
+		t.Errorf("lookup error: got %v, want it wrapped", err)
+	}
+}
+
+func TestDesktopImageError(t *testing.T) {
+	t.Parallel()
+	err := desktopImageError("ws", []string{"Xvfb", "selkies"})
+	if err == nil {
+		t.Fatal("no error for missing files")
+	}
+	for _, want := range []string{`workspace "ws"`, "enable_desktop", "Xvfb, selkies", "xvfb", "dbus-x11", "xterm", "selkies-project/selkies/releases", "enable_desktop = false"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+	if err := desktopImageError("ws", nil); err != nil {
+		t.Errorf("nothing missing: got %v", err)
+	}
+}
+
+func TestConfigureVMDesktopOff(t *testing.T) {
+	t.Parallel()
+	spec := vm.Spec{Guest: &guest.Config{}}
+	if err := configureVMDesktop(&workspace.Resolved{Name: "ws"}, &spec); err != nil {
+		t.Fatalf("desktop off: %v", err)
+	}
+}

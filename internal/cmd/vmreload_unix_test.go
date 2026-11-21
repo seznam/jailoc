@@ -633,3 +633,181 @@ func TestReloadSpecBuildCAAboveSecretLimit(t *testing.T) {
 		t.Errorf("restartOnlyChanges = %v, want ca_bundle (for image builds)", got)
 	}
 }
+
+func TestRestartOnlyChangesDesktop(t *testing.T) {
+	t.Parallel()
+	desktop := &guest.Desktop{}
+	for _, tt := range []struct {
+		name          string
+		running, want guest.Config
+		changes       []string
+	}{
+		{"unchanged none", guest.Config{}, guest.Config{}, nil},
+		{"unchanged desktop", guest.Config{Desktop: desktop}, guest.Config{Desktop: desktop}, nil},
+		{"desktop on", guest.Config{}, guest.Config{Desktop: desktop}, []string{"enable_desktop"}},
+		{"desktop off", guest.Config{Desktop: desktop}, guest.Config{}, []string{"enable_desktop"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			// Neither a live proxy guest nor an old one can toggle the desktop.
+			for _, protocol := range []int{liveProxyGuestProtocol - 1, liveProxyGuestProtocol} {
+				running := vm.Spec{Agent: "opencode", GuestProtocol: protocol, Guest: &tt.running}
+				want := vm.Spec{Agent: "opencode", GuestProtocol: guest.Protocol, Guest: &tt.want}
+				var got []string
+				for _, c := range restartOnlyChanges(running, want) {
+					if c == "enable_desktop" {
+						got = append(got, c)
+					}
+				}
+				if !slices.Equal(got, tt.changes) {
+					t.Errorf("protocol %d: got %v, want %v", protocol, got, tt.changes)
+				}
+			}
+		})
+	}
+}
+
+// A desktop change must not be reported as a changed session environment: the
+// guest exports DISPLAY itself.
+func TestRestartOnlyChangesDesktopNotTUIEnv(t *testing.T) {
+	t.Parallel()
+	running := vm.Spec{Agent: "opencode", GuestProtocol: guest.Protocol, Guest: &guest.Config{Env: []string{"A=1"}}}
+	want := vm.Spec{Agent: "opencode", GuestProtocol: guest.Protocol, Guest: &guest.Config{Env: []string{"A=1"}, Desktop: &guest.Desktop{}}}
+	if got := restartOnlyChanges(running, want); slices.Contains(got, "TUI plugins") {
+		t.Errorf("got %v; the desktop must not be reported as TUI plugins", got)
+	}
+}
+
+func TestReloadedGuestRetainsDesktop(t *testing.T) {
+	t.Parallel()
+	running := guest.Config{
+		Desktop:    &guest.Desktop{},
+		ProxyRelay: &guest.ProxyRelay{Ports: []uint16{3000, config.DesktopWebPort}},
+		CABundle:   "/old.pem",
+	}
+	// The configuration dropped the desktop; only a restart stops it, so the
+	// reloaded guest keeps it.
+	want := guest.Config{ProxyRelay: &guest.ProxyRelay{Ports: []uint16{3000}}, CABundle: "/new.pem"}
+	got := reloadedGuest(running, want, nil, true)
+	if got.Desktop == nil {
+		t.Errorf("reloaded guest lost the desktop: %+v", got)
+	}
+	if got.ProxyRelay == nil || !slices.Equal(got.ProxyRelay.Ports, []uint16{3000}) || got.CABundle != "/new.pem" {
+		t.Errorf("reloaded guest did not take the reloadable settings: %+v", got)
+	}
+}
+
+func TestCheckReloadDesktopCollision(t *testing.T) {
+	t.Parallel()
+	desktopRunning := guest.Config{Desktop: &guest.Desktop{}, ProxyRelay: &guest.ProxyRelay{Ports: []uint16{config.DesktopWebPort}}}
+	hostPort := func(port uint16) vm.Spec {
+		return vm.Spec{
+			HostServices: []vm.HostService{{GuestPort: port, TCP: "127.0.0.1:9000"}},
+			Guest:        &guest.Config{HostPorts: []uint16{port}},
+		}
+	}
+	forward := func(port int) vm.Spec {
+		return vm.Spec{Forwards: []vm.Forward{{HostPort: 18000, GuestPort: port}}, Guest: &guest.Config{}}
+	}
+	route := func(port uint16) vm.Spec {
+		return vm.Spec{Guest: &guest.Config{ProxyRelay: &guest.ProxyRelay{Ports: []uint16{port}}}}
+	}
+	keepsDesktop := vm.Spec{Guest: &guest.Config{Desktop: &guest.Desktop{}, ProxyRelay: &guest.ProxyRelay{Ports: []uint16{config.DesktopWebPort}}}}
+	tests := []struct {
+		name    string
+		running guest.Config
+		want    vm.Spec
+		wantErr string // "" for a reload that is fine
+	}{
+		{"unrelated host port", desktopRunning, hostPort(9090), ""},
+		{"desktop web port as host port", desktopRunning, hostPort(config.DesktopWebPort), "guest port 6080"},
+		{"port 5901 is free with a running desktop as host port", desktopRunning, hostPort(5901), ""},
+		{"desktop web port as forward", desktopRunning, forward(config.DesktopWebPort), "guest port 6080"},
+		{"port 5901 is free with a running desktop as forward", desktopRunning, forward(5901), ""},
+		{"desktop web port is free without a desktop", guest.Config{}, hostPort(config.DesktopWebPort), ""},
+		{"manual route on the desktop port after desktop was removed", desktopRunning, route(config.DesktopWebPort), "guest port 6080"},
+		{"manual route on port 5901 after desktop was removed", desktopRunning, route(5901), ""},
+		{"unrelated route after desktop was removed", desktopRunning, route(3000), ""},
+		{"desktop route of a kept desktop", desktopRunning, keepsDesktop, ""},
+		{"manual route on the desktop port without a running desktop", guest.Config{}, route(config.DesktopWebPort), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			running := vm.Spec{GuestProtocol: liveProxyGuestProtocol, Guest: &tt.running}
+			err := checkReloadProxyCollision("ws", running, tt.want)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("got %v, want a reload that is allowed", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("reload that exposes a running desktop port was allowed")
+			}
+			for _, want := range []string{tt.wantErr, "jailoc restart ws"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q lacks %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// A desktop toggle takes a restart, so a reload keeps the desktop route of the
+// desktop the VM runs on the relay allowlist while a new manual route reloads
+// at once.
+func TestReloadSpecDesktopRoute(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	app := workspace.ProxyRoute{Name: "app", Port: 3000}
+	desktopRoute := workspace.ProxyRoute{Name: config.DesktopRouteName, Port: config.DesktopWebPort}
+	runningDesktop := guest.Config{Desktop: &guest.Desktop{}, ProxyRelay: &guest.ProxyRelay{Ports: []uint16{config.DesktopWebPort}}}
+	for _, tt := range []struct {
+		name        string
+		desktop     bool
+		proxy       []workspace.ProxyRoute
+		running     guest.Config
+		wantPorts   []uint16
+		wantChanges []string
+		wantErr     string // "" for a reload that is fine
+	}{
+		{"desktop enabled, not running yet", true, []workspace.ProxyRoute{app, desktopRoute}, guest.Config{ProxyRelay: &guest.ProxyRelay{}}, []uint16{3000}, []string{"enable_desktop"}, ""},
+		{"desktop enabled and running with a new route", true, []workspace.ProxyRoute{app, desktopRoute}, runningDesktop, []uint16{3000, 6080}, nil, ""},
+		{"desktop disabled, still running", false, []workspace.ProxyRoute{app}, runningDesktop, []uint16{3000, 6080}, []string{"enable_desktop"}, ""},
+		{"desktop disabled and not running", false, []workspace.ProxyRoute{app}, guest.Config{}, []uint16{3000}, nil, ""},
+		{"desktop disabled, still running, manual route on its port", false, []workspace.ProxyRoute{app, {Name: "manual", Port: config.DesktopWebPort}}, runningDesktop, nil, nil, "guest port 6080"},
+		{"desktop disabled and not running, manual route on its port", false, []workspace.ProxyRoute{{Name: "manual", Port: config.DesktopWebPort}}, guest.Config{}, []uint16{6080}, nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := &workspace.Resolved{Name: "ws", CPU: 2, Memory: "2G", DockerDisk: "20g", StateDisk: "10g", CacheDisk: "20g", EnableDesktop: tt.desktop, Proxy: tt.proxy}
+			running := vm.Spec{Image: "image", GuestProtocol: liveProxyGuestProtocol, Guest: &tt.running}
+			want, _, err := reloadSpec(t.Context(), ws, running)
+			if tt.wantErr != "" {
+				if err == nil {
+					t.Fatal("reloadSpec allowed a route on the port of the running desktop")
+				}
+				for _, w := range []string{tt.wantErr, "jailoc restart ws"} {
+					if !strings.Contains(err.Error(), w) {
+						t.Errorf("error %q lacks %q", err, w)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("reloadSpec: %v", err)
+			}
+			if want.Guest.ProxyRelay == nil || !slices.Equal(want.Guest.ProxyRelay.Ports, tt.wantPorts) {
+				t.Errorf("relay allowlist = %+v, want %v", want.Guest.ProxyRelay, tt.wantPorts)
+			}
+			var changes []string
+			for _, c := range restartOnlyChanges(running, want) {
+				if c == "enable_desktop" || c == "proxy" {
+					changes = append(changes, c)
+				}
+			}
+			if !slices.Equal(changes, tt.wantChanges) {
+				t.Errorf("restart-only changes = %v, want %v", changes, tt.wantChanges)
+			}
+		})
+	}
+}

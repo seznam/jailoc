@@ -2,7 +2,7 @@
 
 This guide shows how to define and tune workspaces in jailoc's configuration file. For every field, its type and its validation rules, see the [Configuration reference](../reference/configuration.md).
 
-Separate guides cover [network access](network-access.md) (`allowed_hosts`, `allowed_networks`), [custom images](custom-images.md) (`image`, `dockerfile`, `build_context`), [SSH and Git passthrough](ssh-git-passthrough.md) (`ssh_auth_sock`, `gpg_agent`), [coding agents](coding-agents.md) (`agent`, `agents`) and [proxy routes](proxy-routes.md) (`proxy`).
+Separate guides cover [network access](network-access.md) (`allowed_hosts`, `allowed_networks`), [custom images](custom-images.md) (`image`, `dockerfile`, `build_context`), [SSH and Git passthrough](ssh-git-passthrough.md) (`ssh_auth_sock`, `gpg_agent`), [coding agents](coding-agents.md) (`agent`, `agents`), [proxy routes](proxy-routes.md) (`proxy`) and the [desktop](desktop.md) (`enable_desktop`).
 
 ## Find the config file
 
@@ -317,6 +317,6 @@ These apply live: network rules, DNS filtering, `ports`, `host_ports`, `ssh_auth
 
 `ca_bundle` applies live to the VM's trust store only. Trust that image builds baked into the image changes only with a rebuild: after you change or disable `ca_bundle`, `jailoc reload` reports that `jailoc restart` is required, and the VM and its sessions keep running until you restart. See [Build with a private CA](custom-images.md#build-with-a-private-ca).
 
-Other changes need a new VM: `paths`, `mounts`, `cpu`, `memory`, `docker_disk`, `state_disk`, `cache_disk`, `tmp_storage`, `tmp_size`, `enable_docker`, `protect_git` and the image. A VM started by a jailoc release that predates live proxy reloads also needs a restart for `proxy` changes (see [proxy routes](proxy-routes.md#apply-changes)). `jailoc reload` lists them. Apply them with `jailoc restart`, which ends running sessions.
+Other changes need a new VM: `paths`, `mounts`, `cpu`, `memory`, `docker_disk`, `state_disk`, `cache_disk`, `tmp_storage`, `tmp_size`, `enable_docker`, `enable_desktop`, `protect_git` and the image. A VM started by a jailoc release that predates live proxy reloads also needs a restart for `proxy` changes (see [proxy routes](proxy-routes.md#apply-changes)). `jailoc reload` lists them. Apply them with `jailoc restart`, which ends running sessions.
 
 Concurrent reloads of one workspace run one at a time.

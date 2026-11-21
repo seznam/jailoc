@@ -53,7 +53,7 @@ func TestLoginIsRouteBoundAndSingleUse(t *testing.T) {
 
 func TestStartPathLanding(t *testing.T) {
 	t.Parallel()
-	const start = "/vnc.html?autoconnect=1"
+	const start = "/app/start?x=1"
 	x := startServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "upstream "+html.EscapeString(r.URL.RequestURI())) // the test paths contain no escapable characters
 	}), func(g *Server) {
@@ -76,7 +76,7 @@ func TestStartPathLanding(t *testing.T) {
 		}
 	}
 	// The landing page and other paths reach the upstream unchanged.
-	for _, path := range []string{"/vnc.html?autoconnect=1", "/app/ui.js", "/websockify"} {
+	for _, path := range []string{"/app/start?x=1", "/app/ui.js", "/app/stream"} {
 		r := newRequest(t, "GET", hostA, path)
 		r.AddCookie(cookie)
 		res = request(t, x.client(t, hostA), r, 200)

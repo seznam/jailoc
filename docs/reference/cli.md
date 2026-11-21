@@ -172,7 +172,7 @@ jailoc reload [workspace] [flags]
 - `paths` and `mounts`, including `agents.<name>.mounts`
 - the agent's `profile`
 - `cpu`, `memory`
-- `enable_docker`, the set of guest ports the `proxy` routes use (renaming a route, changing `auth`, or adding one on a port already in the set is applied by `jailoc reload`), `protect_git`
+- `enable_docker`, `enable_desktop`, the set of guest ports the `proxy` routes use (renaming a route, changing `auth`, or adding one on a port already in the set is applied by `jailoc reload`), `protect_git`
 - `tmp_storage`, `tmp_size`
 - the working directory (first entry of `paths`, or `/home/agent` when `paths` is empty)
 - the jailoc guest, after a jailoc upgrade that changed the protocol between jailoc and the guest
@@ -189,6 +189,7 @@ jailoc reload [workspace] [flags]
 - Files opened before a reload keep their old snapshot content.
 - Concurrent reloads of one workspace, including those `jailoc up` starts, wait for each other and run one at a time.
 - Changes to `proxy` routes apply on reload. A VM started by a jailoc release that predates live proxy reloads keeps the guest ports of its `proxy` routes reserved until a restart, even when the configuration dropped `proxy`; a reload whose `host_ports` or `ports` use one of them fails and asks for [`jailoc restart`](#jailoc-restart).
+- A running VM keeps its desktop port (6080) reserved until a restart, even when the configuration dropped `enable_desktop`. If a new `host_ports`, `ports`, or `proxy` entry uses that port, reload asks for [`jailoc restart`](#jailoc-restart).
 
 ---
 
@@ -208,7 +209,7 @@ jailoc status [workspace] [flags]
 - The number of agent sessions.
 - With `network.upstream_proxy`: the state of the proxy and its last error.
 - Whether the VM runs the current configuration:
-    - `jailoc restart` is needed when a setting that needs a new VM changed (`cpu`, `memory`, `tmp_storage`, `tmp_size`, `agent`, `profile`, `enable_docker`, `protect_git`, `proxy` routes of a VM started by a jailoc release that predates live proxy reloads, or a jailoc upgrade that changed the guest protocol).
+    - `jailoc restart` is needed when a setting that needs a new VM changed (`cpu`, `memory`, `tmp_storage`, `tmp_size`, `agent`, `profile`, `enable_docker`, `enable_desktop`, `protect_git`, `proxy` routes of a VM started by a jailoc release that predates live proxy reloads, or a jailoc upgrade that changed the guest protocol).
     - `jailoc reload` is needed when the configuration file changed after the VM started or was last reloaded.
 **Shown for a stopped VM**: when it stopped and the last error.
 
@@ -526,7 +527,6 @@ jailoc sessions stop ID [flags]
 - Sessions end when the workspace VM stops.
 
 ---
-
 ### `jailoc config`
 
 Print the resolved configuration of a workspace.
