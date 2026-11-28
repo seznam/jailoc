@@ -91,7 +91,12 @@ The proxy reaches the guest through a private socket (`proxy.sock`) on the host 
 
 ## Set up the host
 
-Browsers must reach `https://<name>.<workspace>.jailoc.local` on `https_port` (443 by default), plain HTTP on `http_port` (80 by default), resolve the names to loopback and trust the proxy certificate. `jailoc proxy install` sets all of it up once. [Verify the setup](#verify-the-setup) when it finishes.
+Browsers must reach `https://<name>.<workspace>.jailoc.local` on `https_port` (443 by default), plain HTTP on `http_port` (80 by default), resolve the names to loopback and trust the proxy certificate. Choose one of two setups, then [verify it](#verify-the-setup):
+
+| Setup | Command | Ports & URLs | Host changes |
+|-------|---------|--------------|--------------|
+| [Install the host setup](#install-the-host-setup) (recommended) | `jailoc proxy install` (once, asks for `sudo`), then `jailoc up` | `80`/`443` — portless URLs (`https://foo.demo.jailoc.local/`) | Root listener broker service, `/etc/hosts` block, OS and browser CA trust |
+| [No system service](#set-up-the-host-manually) | Set unprivileged ports in `[proxy]`, then `jailoc proxy` (or `jailoc proxy --foreground` for no background daemon) | e.g. `8080`/`8081` — port in URL (`https://foo.demo.jailoc.local:8081/`) | No root service; manual `/etc/hosts` and CA trust for browsers (none needed for `curl --cacert --resolve`) |
 
 ### Keep the proxy CA private
 
@@ -181,8 +186,12 @@ CA_DIR=~/.local/share/jailoc/proxy
     ```
 
     ```bash
-    jailoc proxy demo
+    jailoc proxy                # background proxy for all running workspaces with routes
+    jailoc proxy --foreground   # foreground only, no background process (stop with Ctrl+C)
+    jailoc proxy demo           # serve a single workspace
     ```
+
+    With `--foreground`, nothing stays running after Ctrl+C and no system service is installed; jailoc only keeps its local CA files under `~/.local/share/jailoc/proxy`. Browsers still need `/etc/hosts` and CA trust (steps 1 and 2 above), while `curl --cacert ... --resolve ...` works without touching any host setting.
 
     Every route URL then carries the HTTPS port, for example `https://foo.demo.jailoc.local:8081`, and the proxy accepts only that authority. `jailoc proxy --listen host:port` replaces only the address of the HTTPS listener; `http_port` still sets the redirect listener and `https_port` still sets the port in URLs.
 
