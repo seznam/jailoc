@@ -549,7 +549,7 @@ func TestPrintProxyBanner(t *testing.T) {
 		t.Errorf("each code must be printed exactly once:\n%s", got)
 	}
 	if strings.Contains(got, "?") || strings.Contains(got, ":7043/") {
-		t.Errorf("URLs carry no query and no standalone port:\n%s", got)
+		t.Errorf("URLs carry no query and no local listen port:\n%s", got)
 	}
 
 	out.Reset()
@@ -606,7 +606,7 @@ func TestProxyCommandArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"proxy [workspace...]", "--foreground", "--listen", "limited to names under jailoc.local", "standalone_https_port"} {
+	for _, want := range []string{"proxy [workspace...]", "--foreground", "--listen", "limited to names under jailoc.local", "unprivileged", "above 1023"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help lacks %q:\n%s", want, out)
 		}
@@ -769,11 +769,12 @@ func startProxyRunArgs(t *testing.T, handler http.Handler, cfgTOML, host string,
 	home := shortTempDir(t, "jp")
 	t.Setenv("HOME", home)
 	cfgPath := filepath.Join(home, "config.toml")
-	// The default standalone redirect port could be taken on the test host.
-	// A test that configures the [proxy] table itself picks its own ports.
+	// The redirect binds http_port, and the default one is privileged or
+	// taken on the test host. A test that configures the [proxy] table
+	// itself picks its own ports.
 	cfgPrefix := ""
 	if !strings.Contains(cfgTOML, "[proxy]") {
-		cfgPrefix = fmt.Sprintf("[proxy]\nstandalone_http_port = %d\n\n", freeLoopbackPort(t))
+		cfgPrefix = fmt.Sprintf("[proxy]\nhttp_port = %d\n\n", freeLoopbackPort(t))
 	}
 	cfgTOML = cfgPrefix + cfgTOML
 	if err := os.WriteFile(cfgPath, []byte(cfgTOML), 0o600); err != nil {
@@ -833,6 +834,13 @@ func startProxyRunArgs(t *testing.T, handler http.Handler, cfgTOML, host string,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return run, stateDir
+}
+
+// httpAuthority is the Host a plain HTTP request for host carries: the
+// redirect serves the authority of http_port, which it also binds.
+func (r *proxyRun) httpAuthority(host string) string {
+	_, port, _ := net.SplitHostPort(r.httpAddr)
+	return net.JoinHostPort(host, port)
 }
 
 func (r *proxyRun) do(t *testing.T, method, path string, form url.Values, cookie *http.Cookie) *http.Response {

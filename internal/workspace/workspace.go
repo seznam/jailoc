@@ -672,7 +672,7 @@ func stringWithDefault(defaultVal *string, override *string, fallback string) st
 
 // resolveProxy returns the proxy routes sorted by name, resolving each route's
 // Auth from the route override, the workspace proxy.auth, [defaults.proxy].auth,
-// or false, and its Redirect the same way with true as the final default.
+// or false, and its Redirect (https_redirect) the same way with true as the final default.
 func resolveProxy(def config.ProxyDefaults, tbl config.ProxyTable) []ProxyRoute {
 	defaultAuth := boolPtrWithDefault(def.Auth, tbl.Auth, false)
 	defaultRedirect := boolPtrWithDefault(def.Redirect, tbl.Redirect, true)

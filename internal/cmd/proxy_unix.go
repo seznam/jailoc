@@ -89,9 +89,9 @@ func loadProxyPorts() (config.ProxyPorts, error) {
 }
 
 // proxyStandaloneListen is where a standalone proxy serves HTTPS locally
-// without --listen.
+// without --listen: loopback on https_port, the port browsers use.
 func proxyStandaloneListen(ports config.ProxyPorts) string {
-	return net.JoinHostPort(proxyLoopbackHost, strconv.Itoa(ports.StandaloneHTTPS))
+	return net.JoinHostPort(proxyLoopbackHost, strconv.Itoa(ports.HTTPS))
 }
 
 func init() {
@@ -112,13 +112,14 @@ func newProxyCmd() *cobra.Command {
 			"By default the proxy runs in the background (`--foreground` keeps it in the foreground).\n" +
 			"When the background proxy is already running, `jailoc proxy` keeps existing browser sessions and prints the active routes.\n\n" +
 			"Each route is https://<route>.<workspace>.jailoc.local (with :<https_port> unless that is 443); https://<workspace>.jailoc.local answers \"OK\" and shows the host setup works; routes with auth = true are protected by a one-time login code, printed once when the route is added.\n" +
-			"Plain http:// requests to a route host on http_port are redirected to its https:// URL unless the route sets redirect = false; the redirect never reaches a route's login or app.\n" +
+			"Plain http:// requests to a route host on http_port are redirected to its https:// URL unless the route sets https_redirect = false; the redirect never reaches a route's login or app.\n" +
 			"jailoc generates and reuses a local CA and leaf certificate in ~/.local/share/jailoc/proxy; the CA is limited to names under jailoc.local.\n" +
 			"The proxy starts no VM, opens no browser and changes no host setting: make the names resolve to the listen address\n" +
 			"(for example with /etc/hosts entries) and trust ~/.local/share/jailoc/proxy/ca.crt in your browser.\n" +
-			"The proxy does not listen on privileged ports itself. Without the listener broker it binds [proxy] standalone_https_port\n" +
-			"(7043 by default) for HTTPS, or the --listen address, and standalone_http_port (7080) for the redirect. Browsers use https_port and\n" +
-			"http_port for the URLs, so unless those are the ports it binds, you set up the forwards to it yourself.\n" +
+			"The proxy never raises its privileges. Without the listener broker it binds 127.0.0.1 on the same [proxy] https_port and\n" +
+			"http_port the URLs use (443 and 80 by default), which an unprivileged user usually cannot bind: run `jailoc proxy install` for the\n" +
+			"listener broker, or set both ports above 1023 (for example http_port = 8080, https_port = 8443). --listen moves only the HTTPS bind,\n" +
+			"to another loopback address; the redirect stays on http_port at that address's IP, and you forward the browser ports to what it binds.\n" +
 			"Changing the [proxy] ports needs `jailoc proxy install` again for the listener broker and a proxy restart (`jailoc proxy` does it).\n\n" +
 			"Without workspace arguments the proxy serves every running workspace that has routes. Naming a workspace that is\n" +
 			"not running, has no routes, or whose running VM does not match its configuration is an error.\n" +
@@ -134,7 +135,7 @@ func newProxyCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVarP(&opts.foreground, "foreground", "f", false, "run the proxy in the foreground instead of the background")
-	cmd.Flags().StringVar(&opts.listen, "listen", "", "loopback address to serve HTTPS on locally, host:port (default 127.0.0.1:<standalone_https_port>, port 0 picks a free port)")
+	cmd.Flags().StringVar(&opts.listen, "listen", "", "loopback address to bind HTTPS on instead of 127.0.0.1:<https_port>, host:port (port 0 picks a free port); the HTTP redirect still binds http_port")
 	cmd.Flags().BoolVar(&opts.listenerBroker, "listener-broker", false, "serve through jailoc-listener-broker on 127.0.0.1 http_port and https_port instead of opening listeners")
 	cmd.AddCommand(newProxyInstallCmd(), newProxyUninstallCmd(), newProxyStatusCmd(), newProxyStopCmd())
 	return cmd
@@ -296,8 +297,8 @@ func checkProxyOptions(cmd *cobra.Command, opts proxyOptions) error {
 }
 
 // proxyListenAddr is the local HTTPS address a standalone proxy binds: the
-// --listen value, else 127.0.0.1 on standalone_https_port. A proxy that
-// serves through the listener broker has none.
+// --listen value, else 127.0.0.1 on https_port. A proxy that serves through
+// the listener broker has none.
 func proxyListenAddr(opts proxyOptions, ports config.ProxyPorts) (string, error) {
 	switch {
 	case opts.listenerBroker:
@@ -310,8 +311,9 @@ func proxyListenAddr(opts proxyOptions, ports config.ProxyPorts) (string, error)
 
 // listenProxy opens the two listeners the proxy serves on: HTTPS and the
 // plain HTTP redirect. Standalone, they are its own, HTTPS on listen and HTTP
-// on the same address with standalone_http_port; with the listener broker
-// they are the pair the broker feeds. It opens both or neither.
+// on the same IP with http_port, so by default the very ports of the browser
+// authority; with the listener broker they are the pair the broker feeds. It
+// opens both or neither.
 func listenProxy(ctx context.Context, opts proxyOptions, ports config.ProxyPorts, listen string) (httpsLn, httpLn net.Listener, err error) {
 	if opts.listenerBroker {
 		return attachProxyBroker(ctx, ports)
@@ -319,20 +321,29 @@ func listenProxy(ctx context.Context, opts proxyOptions, ports config.ProxyPorts
 	var lc net.ListenConfig
 	httpsLn, err = lc.Listen(ctx, "tcp", listen)
 	if err != nil {
-		return nil, nil, fmt.Errorf("listen on %s: %w", listen, err)
+		return nil, nil, proxyBindError(fmt.Errorf("listen on %s: %w", listen, err), err)
 	}
 	tcp, ok := httpsLn.Addr().(*net.TCPAddr)
 	if !ok {
 		_ = httpsLn.Close()
 		return nil, nil, fmt.Errorf("listen on %s: address %v is not a TCP address", listen, httpsLn.Addr())
 	}
-	httpAddr := &net.TCPAddr{IP: tcp.IP, Port: ports.StandaloneHTTP}
+	httpAddr := &net.TCPAddr{IP: tcp.IP, Port: ports.HTTP}
 	httpLn, err = lc.Listen(ctx, "tcp", httpAddr.String())
 	if err != nil {
 		_ = httpsLn.Close()
-		return nil, nil, fmt.Errorf("listen on %s for the HTTP redirect: %w", httpAddr, err)
+		return nil, nil, proxyBindError(fmt.Errorf("listen on %s for the HTTP redirect: %w", httpAddr, err), err)
 	}
 	return httpsLn, httpLn, nil
+}
+
+// proxyBindError adds to a failed standalone bind what to do about a
+// privileged port: the proxy itself never raises its privileges.
+func proxyBindError(wrapped, cause error) error {
+	if !errors.Is(cause, syscall.EACCES) {
+		return wrapped
+	}
+	return fmt.Errorf("%w\n\nthe proxy runs unprivileged and cannot bind this port; run `jailoc proxy install` and `jailoc proxy --listener-broker` to serve the [proxy] http_port and https_port through the listener broker, or set both ports above 1023 in the [proxy] table (for example http_port = 8080, https_port = 8443)", wrapped)
 }
 
 // serveProxy serves the HTTPS and the HTTP redirect listener under one
@@ -408,7 +419,7 @@ func proxyBrokerError(t proxyBrokerTarget, err error) error {
 func parseProxyListen(s string) (string, error) {
 	host, port, err := net.SplitHostPort(s)
 	if err != nil {
-		return "", fmt.Errorf("--listen %q: want host:port such as %s: %w", s, proxyStandaloneListen(config.ProxyPorts{StandaloneHTTPS: config.DefaultProxyStandaloneHTTPSPort}), err)
+		return "", fmt.Errorf("--listen %q: want host:port such as %s: %w", s, proxyStandaloneListen(config.ProxyPorts{HTTPS: config.DefaultProxyHTTPSPort}), err)
 	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil {
@@ -520,8 +531,8 @@ func proxyChanges(ws *workspace.Resolved, g *guest.Config) []string {
 }
 
 // proxyEndpoints is where a proxy listens and which ports browsers use: the
-// two are the same only with the listener broker, or when the user forwards
-// the browser ports to the local ones.
+// two are the same except under --listen, where the user forwards the
+// browser ports to the local ones.
 type proxyEndpoints struct {
 	httpsAddr, httpAddr net.Addr
 	httpPort, httpsPort int

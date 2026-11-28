@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,11 +53,13 @@ func TestProxyValidation(t *testing.T) {
 	}{
 		{name: "none", in: ws},
 		{name: "proxy valid", in: ws + "[workspaces.w.proxy]\napp = 3000\napi-2 = { port = 8080, auth = true }\n"},
-		{name: "proxy redirect defaults", in: "[defaults.proxy]\nredirect = false\n" + ws + "[workspaces.w.proxy]\nredirect = true\napp = { port = 3000, redirect = false }\n"},
-		{name: "proxy redirect not boolean in defaults", in: "[defaults.proxy]\nredirect = 1\n" + ws, wantErr: "decode"},
-		{name: "proxy route named redirect stays valid", in: ws + "[workspaces.w.proxy]\nredirect = 3000\n"},
-		{name: "proxy redirect default and route named redirect duplicate key", in: ws + "[workspaces.w.proxy]\nredirect = true\n\"redirect\" = 3000\n", wantErr: "decode"},
-		{name: "proxy route redirect not boolean", in: ws + "[workspaces.w.proxy]\napp = { port = 3000, redirect = \"no\" }\n", wantErr: "decode"},
+		{name: "proxy https_redirect defaults", in: "[defaults.proxy]\nhttps_redirect = false\n" + ws + "[workspaces.w.proxy]\nhttps_redirect = true\napp = { port = 3000, https_redirect = false }\n"},
+		{name: "proxy https_redirect not boolean in defaults", in: "[defaults.proxy]\nhttps_redirect = 1\n" + ws, wantErr: "decode"},
+		{name: "proxy non-boolean https_redirect is an invalid route name", in: ws + "[workspaces.w.proxy]\nhttps_redirect = 3000\n", wantErr: "invalid proxy route name"},
+		{name: "proxy route named redirect is a plain route", in: ws + "[workspaces.w.proxy]\nredirect = 3000\n"},
+		{name: "proxy boolean redirect is no longer a default", in: ws + "[workspaces.w.proxy]\nredirect = true\n", wantErr: "decode"},
+		{name: "proxy route https_redirect not boolean", in: ws + "[workspaces.w.proxy]\napp = { port = 3000, https_redirect = \"no\" }\n", wantErr: "decode"},
+		{name: "proxy route inline redirect field removed", in: ws + "[workspaces.w.proxy]\napp = { port = 3000, redirect = false }\n", wantErr: "decode"},
 		{name: "proxy uppercase", in: ws + "[workspaces.w.proxy]\nApp = 3000\n", wantErr: "proxy"},
 		{name: "proxy dotted name", in: ws + "[workspaces.w.proxy]\n\"a.b\" = 3000\n", wantErr: "proxy"},
 		{name: "proxy edge hyphen", in: ws + "[workspaces.w.proxy]\n\"-a\" = 3000\n", wantErr: "proxy"},
@@ -163,7 +166,7 @@ func TestDefaultConfigDocumentsProxy(t *testing.T) {
 func TestProxyRedirectTOML(t *testing.T) {
 	t.Parallel()
 	var cfg Config
-	in := "[defaults.proxy]\nredirect = false\n[workspaces.w.proxy]\nredirect = true\napp = 3000\nplain = { port = 8080, redirect = false }\nboth = { port = 9000, auth = true, redirect = true }\n"
+	in := "[defaults.proxy]\nhttps_redirect = false\n[workspaces.w.proxy]\nhttps_redirect = true\napp = 3000\nplain = { port = 8080, https_redirect = false }\nboth = { port = 9000, auth = true, https_redirect = true }\n"
 	if _, err := toml.Decode(in, &cfg); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -174,8 +177,8 @@ func TestProxyRedirectTOML(t *testing.T) {
 	if ws.Proxy == nil || ws.Proxy.Redirect == nil || !*ws.Proxy.Redirect {
 		t.Fatalf("Workspace.Proxy.Redirect = %+v, want true", ws.Proxy)
 	}
-	if _, ok := ws.Proxy.Routes["redirect"]; ok {
-		t.Fatal("boolean redirect decoded as a route")
+	if _, ok := ws.Proxy.Routes["https_redirect"]; ok {
+		t.Fatal("boolean https_redirect decoded as a route")
 	}
 	if r := ws.Proxy.Routes["app"]; r.Port != 3000 || r.Redirect != nil {
 		t.Fatalf("app route = %+v", r)
@@ -186,6 +189,16 @@ func TestProxyRedirectTOML(t *testing.T) {
 	encoded, err := Encode(&cfg)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
+	}
+	for _, want := range []string{"https_redirect = false", "https_redirect = true"} {
+		if !strings.Contains(string(encoded), want) {
+			t.Errorf("encoded config lacks %q:\n%s", want, encoded)
+		}
+	}
+	for _, line := range strings.Split(string(encoded), "\n") {
+		if strings.Contains(strings.ReplaceAll(line, "https_redirect", ""), "redirect") {
+			t.Errorf("encoded config carries the removed redirect key: %q", line)
+		}
 	}
 	var rt Config
 	if _, err := toml.Decode(string(encoded), &rt); err != nil {
@@ -225,6 +238,31 @@ func TestProxyRouteNamedRedirectRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLoadUnknownProxyKeys(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	writeFile(t, path, `
+[proxy]
+http_port = 8080
+standalone_http_port = 7080
+standalone_https_port = 7043
+
+[defaults.proxy]
+redirect = false
+`)
+	cfg, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	want := []string{"proxy.standalone_http_port", "proxy.standalone_https_port", "defaults.proxy.redirect"}
+	if got := cfg.UnknownKeys(); !slices.Equal(got, want) {
+		t.Fatalf("UnknownKeys() = %q, want %q", got, want)
+	}
+	if got := cfg.Proxy.Ports(); got != (ProxyPorts{HTTP: 8080, HTTPS: 443}) {
+		t.Fatalf("Ports() = %+v, want {8080 443}", got)
+	}
+}
+
 func TestProxyPorts(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -232,25 +270,16 @@ func TestProxyPorts(t *testing.T) {
 		want    ProxyPorts
 		wantErr string
 	}{
-		{name: "absent uses defaults", in: "", want: ProxyPorts{HTTP: 80, HTTPS: 443, StandaloneHTTP: 7080, StandaloneHTTPS: 7043}},
-		{name: "empty table uses defaults", in: "[proxy]\n", want: ProxyPorts{HTTP: 80, HTTPS: 443, StandaloneHTTP: 7080, StandaloneHTTPS: 7043}},
-		{
-			name: "all set",
-			in:   "[proxy]\nhttp_port = 8080\nhttps_port = 8443\nstandalone_http_port = 9080\nstandalone_https_port = 9443\n",
-			want: ProxyPorts{HTTP: 8080, HTTPS: 8443, StandaloneHTTP: 9080, StandaloneHTTPS: 9443},
-		},
-		{name: "partly set", in: "[proxy]\nhttps_port = 8443\n", want: ProxyPorts{HTTP: 80, HTTPS: 8443, StandaloneHTTP: 7080, StandaloneHTTPS: 7043}},
-		{name: "min and max", in: "[proxy]\nhttp_port = 1\nhttps_port = 65535\n", want: ProxyPorts{HTTP: 1, HTTPS: 65535, StandaloneHTTP: 7080, StandaloneHTTPS: 7043}},
-		{name: "normal pair may reuse standalone ports", in: "[proxy]\nhttp_port = 7080\nhttps_port = 7043\n", want: ProxyPorts{HTTP: 7080, HTTPS: 7043, StandaloneHTTP: 7080, StandaloneHTTPS: 7043}},
+		{name: "absent uses defaults", in: "", want: ProxyPorts{HTTP: 80, HTTPS: 443}},
+		{name: "empty table uses defaults", in: "[proxy]\n", want: ProxyPorts{HTTP: 80, HTTPS: 443}},
+		{name: "all set", in: "[proxy]\nhttp_port = 8080\nhttps_port = 8443\n", want: ProxyPorts{HTTP: 8080, HTTPS: 8443}},
+		{name: "partly set", in: "[proxy]\nhttps_port = 8443\n", want: ProxyPorts{HTTP: 80, HTTPS: 8443}},
+		{name: "min and max", in: "[proxy]\nhttp_port = 1\nhttps_port = 65535\n", want: ProxyPorts{HTTP: 1, HTTPS: 65535}},
 		{name: "http_port zero", in: "[proxy]\nhttp_port = 0\n", wantErr: "http_port 0 out of range"},
 		{name: "https_port high", in: "[proxy]\nhttps_port = 65536\n", wantErr: "https_port 65536 out of range"},
-		{name: "standalone_http_port negative", in: "[proxy]\nstandalone_http_port = -1\n", wantErr: "standalone_http_port -1 out of range"},
-		{name: "standalone_https_port zero", in: "[proxy]\nstandalone_https_port = 0\n", wantErr: "standalone_https_port 0 out of range"},
 		{name: "pair equal explicit", in: "[proxy]\nhttp_port = 9000\nhttps_port = 9000\n", wantErr: "http_port and https_port must differ"},
 		{name: "http_port equals default https", in: "[proxy]\nhttp_port = 443\n", wantErr: "http_port and https_port must differ"},
 		{name: "https_port equals default http", in: "[proxy]\nhttps_port = 80\n", wantErr: "http_port and https_port must differ"},
-		{name: "standalone pair equal", in: "[proxy]\nstandalone_http_port = 9000\nstandalone_https_port = 9000\n", wantErr: "standalone_http_port and standalone_https_port must differ"},
-		{name: "standalone http equals default standalone https", in: "[proxy]\nstandalone_http_port = 7043\n", wantErr: "standalone_http_port and standalone_https_port must differ"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -279,7 +308,7 @@ func TestProxyPorts(t *testing.T) {
 func TestProxyPortsRoundTrip(t *testing.T) {
 	t.Parallel()
 	var cfg Config
-	in := "[proxy]\nhttp_port = 8080\nstandalone_https_port = 9443\n"
+	in := "[proxy]\nhttp_port = 8080\n"
 	if _, err := toml.Decode(in, &cfg); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -291,7 +320,7 @@ func TestProxyPortsRoundTrip(t *testing.T) {
 	if _, err := toml.Decode(string(encoded), &rt); err != nil {
 		t.Fatalf("round-trip decode: %v\n%s", err, encoded)
 	}
-	want := ProxyPorts{HTTP: 8080, HTTPS: 443, StandaloneHTTP: 7080, StandaloneHTTPS: 9443}
+	want := ProxyPorts{HTTP: 8080, HTTPS: 443}
 	if got := rt.Proxy.Ports(); got != want {
 		t.Fatalf("round-trip Ports() = %+v, want %+v\n%s", got, want, encoded)
 	}
@@ -302,17 +331,5 @@ func TestProxyPortsRoundTrip(t *testing.T) {
 	}
 	if strings.Contains(string(zeroEncoded), "[proxy]") {
 		t.Fatalf("zero config encodes an empty [proxy] table:\n%s", zeroEncoded)
-	}
-}
-
-func TestProxyRedirectDefaultConflictsWithRouteName(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	cfg := Config{Workspaces: map[string]Workspace{"w": {
-		Paths: []string{"/home/u/p"},
-		Proxy: &ProxyTable{Redirect: new(true), Routes: map[string]ProxyRoute{"redirect": {Port: 3000}}},
-	}}}
-	err := Validate(&cfg)
-	if err == nil || !strings.Contains(err.Error(), "conflicts with the proxy redirect default") {
-		t.Fatalf("Validate error = %v, want redirect conflict", err)
 	}
 }

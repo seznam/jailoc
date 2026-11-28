@@ -42,21 +42,17 @@ type proxyState struct {
 	// the plain HTTP redirect. A state from before the redirect has none.
 	Listen         string `json:"listen"`
 	RedirectListen string `json:"redirect_listen,omitempty"`
-	// ListenOverride is true when --listen chose Listen.
-	ListenOverride bool `json:"listen_override,omitempty"`
-	ListenerBroker bool `json:"listener_broker,omitempty"`
+	ListenerBroker bool   `json:"listener_broker,omitempty"`
 	// The ports are the [proxy] ports the proxy started with: the browser
-	// authority ports and the standalone ports it binds. A state from before
-	// they were configurable has none, and served 443.
-	HTTPPort            int                 `json:"http_port,omitempty"`
-	HTTPSPort           int                 `json:"https_port,omitempty"`
-	StandaloneHTTPPort  int                 `json:"standalone_http_port,omitempty"`
-	StandaloneHTTPSPort int                 `json:"standalone_https_port,omitempty"`
-	CACert              string              `json:"ca_cert,omitempty"`
-	Config              string              `json:"config,omitempty"`
-	ControlSocket       string              `json:"control_socket"`
-	StartedAt           time.Time           `json:"started_at"`
-	Workspaces          map[string][]string `json:"workspaces"`
+	// authority ports, which a standalone proxy binds too. A state from
+	// before they were configurable has none, and served 443.
+	HTTPPort      int                 `json:"http_port,omitempty"`
+	HTTPSPort     int                 `json:"https_port,omitempty"`
+	CACert        string              `json:"ca_cert,omitempty"`
+	Config        string              `json:"config,omitempty"`
+	ControlSocket string              `json:"control_socket"`
+	StartedAt     time.Time           `json:"started_at"`
+	Workspaces    map[string][]string `json:"workspaces"`
 }
 
 // httpsPort is the port of the HTTPS authority the proxy serves.
@@ -71,9 +67,7 @@ func (st proxyState) httpsPort() int {
 // proxy started with and want, which a running proxy cannot adopt: it keeps
 // the authority ports of its routes and the addresses it bound until it is
 // restarted. A proxy from before the ports were configurable served the
-// default authority and is compared on that only. Standalone ports count only
-// for what the proxy bound: nothing with the listener broker, and no HTTPS
-// port when --listen chose it.
+// default authority and is compared on that only.
 func (st proxyState) portChanges(want config.ProxyPorts) []string {
 	var changed []string
 	if st.HTTPSPort == 0 {
@@ -90,15 +84,6 @@ func (st proxyState) portChanges(want config.ProxyPorts) []string {
 	}
 	if st.HTTPSPort != want.HTTPS {
 		changed = append(changed, "https_port")
-	}
-	if st.ListenerBroker {
-		return changed
-	}
-	if st.StandaloneHTTPPort != want.StandaloneHTTP {
-		changed = append(changed, "standalone_http_port")
-	}
-	if !st.ListenOverride && st.StandaloneHTTPSPort != want.StandaloneHTTPS {
-		changed = append(changed, "standalone_https_port")
 	}
 	return changed
 }
@@ -315,20 +300,17 @@ func (m *proxyManager) stateLocked() proxyState {
 		ws[name] = hosts
 	}
 	return proxyState{
-		PID:                 os.Getpid(),
-		Listen:              m.listen,
-		RedirectListen:      m.redirectListen,
-		ListenOverride:      m.opts.listen != "" && !m.opts.listenerBroker,
-		ListenerBroker:      m.opts.listenerBroker,
-		HTTPPort:            m.ports.HTTP,
-		HTTPSPort:           m.ports.HTTPS,
-		StandaloneHTTPPort:  m.ports.StandaloneHTTP,
-		StandaloneHTTPSPort: m.ports.StandaloneHTTPS,
-		CACert:              m.caCert,
-		Config:              m.configPath,
-		ControlSocket:       m.sockPath,
-		StartedAt:           m.startedAt,
-		Workspaces:          ws,
+		PID:            os.Getpid(),
+		Listen:         m.listen,
+		RedirectListen: m.redirectListen,
+		ListenerBroker: m.opts.listenerBroker,
+		HTTPPort:       m.ports.HTTP,
+		HTTPSPort:      m.ports.HTTPS,
+		CACert:         m.caCert,
+		Config:         m.configPath,
+		ControlSocket:  m.sockPath,
+		StartedAt:      m.startedAt,
+		Workspaces:     ws,
 	}
 }
 
