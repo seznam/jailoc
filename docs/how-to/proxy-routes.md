@@ -13,44 +13,42 @@ paths = ["~/projects/demo"]
 [workspaces.demo.proxy]
 foo = 3000
 admin = { port = 8080, auth = true }
-legacy = { port = 9000, redirect = false }
+legacy = { port = 9000, https_redirect = false }
 ```
 
-- Each `proxy` entry maps a route name to a guest port (or `{ port = <port>, auth = <bool>, redirect = <bool> }`). The route is served at `https://<name>.<workspace>.jailoc.local`, with `:<https_port>` appended when [`https_port`](#choose-the-browser-ports) isn't 443.
+- Each `proxy` entry maps a route name to a guest port (or `{ port = <port>, auth = <bool>, https_redirect = <bool> }`). The route is served at `https://<name>.<workspace>.jailoc.local`, with `:<https_port>` appended when [`https_port`](#choose-the-browser-ports) isn't 443.
 - By default (`auth = false`), routes require no login code. Setting `auth = true` on a route (or in `[workspaces.<name>.proxy]` / `[defaults.proxy]`) gates it behind a one-time login code and a `__Host-jailoc` session cookie.
-- By default (`redirect = true`), a plain-HTTP `GET` or `HEAD` to the route's host answers `307` with the route's HTTPS URL, keeping the path and query. `redirect = false` on a route opts it out: plain HTTP to it gets `421`. It is set per route, at `[workspaces.<name>.proxy]` or in `[defaults.proxy]`, like `auth`. The redirect never reaches the route's login or the app; other methods get `405`.
+- By default (`https_redirect = true`), a plain-HTTP `GET` or `HEAD` to the route's host answers `307` with the route's HTTPS URL, keeping the path and query. `https_redirect = false` on a route opts it out: plain HTTP to it gets `421`. Like `auth`, it is set per route, at `[workspaces.<name>.proxy]` or in `[defaults.proxy]`, and the most specific value wins. The redirect never reaches the route's login or the app; other methods get `405`.
 - The workspace name and every route name must be a lowercase DNS label (`a-z`, `0-9`, `-`).
 
 Guest port 6081 (the proxy relay) is reserved in every workspace, with or without routes. `ports` and `host_ports` can't use it, and a proxy route can't target a port that `host_ports` or `ports` also lists. See [`proxy`](../reference/configuration.md#proxy).
 
 ### Choose the browser ports
 
-The top-level `[proxy]` table sets the host ports of the proxy:
+The top-level `[proxy]` table sets the two host ports of the proxy. Both are optional:
 
 ```toml
 [proxy]
 http_port = 80
 https_port = 443
-standalone_http_port = 7080
-standalone_https_port = 7043
 ```
 
 | Key | Default | Used by |
 |-----|---------|---------|
-| `http_port` | `80` | The port browsers use for plain HTTP, and the port the [listener broker](#install-the-host-setup) binds for the redirect |
-| `https_port` | `443` | The port browsers use for HTTPS, and the port the listener broker binds |
-| `standalone_http_port` | `7080` | The plain-HTTP redirect listener of a proxy that runs without the broker |
-| `standalone_https_port` | `7043` | The HTTPS listener of a proxy that runs without the broker (`--listen` overrides it) |
+| `http_port` | `80` | The port browsers use for plain HTTP, and the loopback port that receives the redirect: bound by the [listener broker](#install-the-host-setup), or by the proxy itself when it runs standalone |
+| `https_port` | `443` | The port browsers use for HTTPS, and the loopback port that serves it: bound by the listener broker, or by the proxy itself when it runs standalone |
 
-A port other than its default appears in every URL: with `https_port = 8443`, a route is `https://foo.demo.jailoc.local:8443`, and the proxy accepts only that authority and `Origin`. See [`proxy` in the configuration reference](../reference/configuration.md#proxy-ports) for validation.
+A port other than its default appears in every URL: with `https_port = 8081`, a route is `https://foo.demo.jailoc.local:8081`, and the proxy accepts only that authority and `Origin`. See [`proxy` in the configuration reference](../reference/configuration.md#proxy-ports) for validation.
+
+The listener broker has to be installed to serve the default 80 and 443: only a root service can bind them. A proxy without the broker binds the same ports as your user, so pick ports it can bind, such as `http_port = 8080` and `https_port = 8081`; see [Set up the host manually](#set-up-the-host-manually).
 
 ### Apply changes
 
 | Change | Needed |
 |--------|--------|
-| Adding, renaming or removing a route, changing a route's port, `auth` or `redirect` | `jailoc reload` for the workspace |
+| Adding, renaming or removing a route, changing a route's port, `auth` or `https_redirect` | `jailoc reload` for the workspace |
 | Changing `http_port` or `https_port` with the listener broker | `jailoc proxy install` again to rewrite the broker service. If the proxy isn't running afterward, run `jailoc proxy` or `jailoc up` |
-| Changing `standalone_http_port`, `standalone_https_port` or any port without the broker | `jailoc proxy stop`, then start the proxy again. Update your forwards to match |
+| Changing `http_port` or `https_port` without the broker | `jailoc proxy stop`, then start the proxy again |
 
 `jailoc reload` replaces the guest relay allowlist and updates the background proxy, so a new route works without ending sessions. Connections through a removed route's port are closed.
 
@@ -64,14 +62,14 @@ A port other than its default appears in every URL: with `https_port = 8443`, a 
 
 - jailoc creates a local CA in `~/.local/share/jailoc/proxy` and reuses it: a root certificate (`ca.crt`, the one you trust) and an intermediate that signs a leaf certificate (`cert.crt`) covering `<workspace>.jailoc.local` and `*.<workspace>.jailoc.local` for every proxy workspace. It issues a new leaf when a workspace is added or the leaf is close to expiry. There is no option to supply your own certificate.
 - The root and the intermediate both carry a critical name constraint: they can only vouch for names under `jailoc.local` and no IP addresses.
-- With the [listener broker](#install-the-host-setup) installed, the proxy serves the broker's `http_port` and `https_port` (80 and 443 by default). Without it, the proxy runs standalone: HTTPS on `127.0.0.1:<standalone_https_port>` (7043 by default, or the `--listen` address) and the plain-HTTP redirect on the same address with `standalone_http_port` (7080 by default). Browsers still use `http_port` and `https_port`, so a standalone proxy needs [forwards](#set-up-the-host-manually). `jailoc proxy status` shows the proxy, and `jailoc proxy stop` stops it.
+- With the [listener broker](#install-the-host-setup) installed, the proxy serves the broker's `http_port` and `https_port` (80 and 443 by default); the broker, which runs as root, owns the reserved ports and hands connections to the proxy over a Unix socket. Without it, the proxy runs standalone and binds `127.0.0.1` on the same `http_port` (plain-HTTP redirect) and `https_port` (HTTPS) itself, so the ports must be ones your user can bind; see [Set up the host manually](#set-up-the-host-manually). `jailoc proxy --listen` overrides only the HTTPS bind address. `jailoc proxy status` shows the proxy, and `jailoc proxy stop` stops it.
 - `https://<workspace>.jailoc.local/`, the bare workspace name, answers `GET` and `HEAD` of `/` with `200 OK` and the body `OK` when the proxy serves the workspace. Other paths return `404`, other methods `405`.
 - Routes close when a workspace VM stops or is replaced.
 
 1. Open `<origin>/.jailoc/login`, for example `https://foo.demo.jailoc.local/.jailoc/login`.
 2. Enter the login code that `jailoc up` printed for the route. The page posts it to the same origin.
 
-A code works once and expires 10 minutes after the proxy starts. A successful login sets a `__Host-` cookie that lasts 8 hours. Every request must carry the route's `Host` and a matching TLS server name. A `GET` or `HEAD` needs no `Origin` header, but one that is present must be exactly the route's origin. Every other method, and every WebSocket upgrade, requires that exact `Origin`; cross-site requests are refused. Open the route on `https_port`: without a port when it is 443, otherwise with `:<https_port>`. Any other port, such as the standalone `:7043`, is rejected.
+A code works once and expires 10 minutes after the proxy starts. A successful login sets a `__Host-` cookie that lasts 8 hours. Every request must carry the route's `Host` and a matching TLS server name. A `GET` or `HEAD` needs no `Origin` header, but one that is present must be exactly the route's origin. Every other method, and every WebSocket upgrade, requires that exact `Origin`; cross-site requests are refused. Open the route on `https_port`: without a port when it is 443, otherwise with `:<https_port>`. Any other port is rejected.
 
 To keep one route from planting `Domain=jailoc.local` cookies on another, the proxy rewrites every upstream `Set-Cookie` name `<name>` to `__Host-jailoc-<host>-<name>` (with `Path=/`, `Secure` and no `Domain`), unwraps that prefix back to `<name>` on incoming `Cookie` headers, and drops any cookie without the route's `__Host-jailoc-<host>-` prefix. HTTP-only session cookies need no application change; client-side scripts that read a server-set cookie (for example a double-submit CSRF token) or write a cookie for the upstream via `document.cookie` must address it as `` `__Host-jailoc-${location.hostname}-<name>` `` with `; Path=/; Secure` and no `Domain` attribute.
 
@@ -131,7 +129,7 @@ Once the broker is installed, `jailoc up`, `jailoc restart` and `jailoc proxy` a
 
 ### Set up the host manually
 
-Use this when you don't want a root service. The proxy then runs standalone on unprivileged ports, and you forward the browser ports to it. Every command below that needs `sudo` is yours to run, so review each first. The commands read the CA directory from `CA_DIR`:
+Use this when you don't want a root service. The proxy then runs standalone, as your user, on `http_port` and `https_port`. Every command below that needs `sudo` is yours to run, so review each first. The commands read the CA directory from `CA_DIR`:
 
 ```bash
 CA_DIR=~/.local/share/jailoc/proxy
@@ -174,56 +172,21 @@ CA_DIR=~/.local/share/jailoc/proxy
 
     A per-link `resolvectl` route on the loopback interface doesn't work on Linux, because `systemd-resolved` ignores the loopback interface when it routes DNS queries.
 
-3. Start the proxy standalone. It listens for HTTPS on `127.0.0.1:7043` (`standalone_https_port`) and for the HTTP redirect on `127.0.0.1:7080` (`standalone_http_port`). `--listen` replaces only the HTTPS address; the redirect listener uses the same IP with `standalone_http_port`:
+3. Choose the ports and start the proxy standalone. Without the listener broker, the proxy binds `127.0.0.1` on `http_port` for the plain-HTTP redirect and on `https_port` for HTTPS, 80 and 443 by default. It runs as your user, so it can't bind those reserved ports unless your host lets unprivileged processes use them, and it fails to start otherwise. Set high ports in `[proxy]`, so browsers and the proxy use the same ports and nothing needs forwarding:
+
+    ```toml
+    [proxy]
+    http_port = 8080
+    https_port = 8081
+    ```
 
     ```bash
     jailoc proxy demo
-    jailoc proxy demo --listen 127.0.0.1:7043
     ```
 
-4. Forward the browser ports to the standalone ports: `http_port` (80) to 7080 and `https_port` (443) to 7043. An unprivileged process can't listen on 80 or 443. Redirect only `127.0.0.1` on those two ports, and don't redirect other traffic. The commands below use the default ports; substitute yours. If you set `http_port` and `https_port` to unprivileged values and the same standalone ports, no forward is needed.
+    Every route URL then carries the HTTPS port, for example `https://foo.demo.jailoc.local:8081`, and the proxy accepts only that authority. `jailoc proxy --listen host:port` replaces only the address of the HTTPS listener; `http_port` still sets the redirect listener and `https_port` still sets the port in URLs.
 
-    **Linux** with `nftables`, in a table of its own so cleanup removes only this:
-
-    ```bash
-    sudo nft add table ip jailoc_proxy
-    sudo nft 'add chain ip jailoc_proxy output { type nat hook output priority -100 ; }'
-    sudo nft add rule ip jailoc_proxy output ip daddr 127.0.0.1/32 tcp dport 80 redirect to :7080
-    sudo nft add rule ip jailoc_proxy output ip daddr 127.0.0.1/32 tcp dport 443 redirect to :7043
-    ```
-
-    The `nftables` redirect doesn't survive a reboot.
-
-    **macOS** with `pf`. Nested anchors such as `com.apple/...` are reported not to be evaluated reliably on macOS 15, so the rule lives in a top-level anchor that you add to `/etc/pf.conf`. Back up the file and write the anchor's rule:
-
-    ```bash
-    sudo cp /etc/pf.conf /etc/pf.conf.jailoc-backup
-    printf '%s\n' \
-      'rdr pass on lo0 inet proto tcp from any to 127.0.0.1 port 80 -> 127.0.0.1 port 7080' \
-      'rdr pass on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port 7043' \
-      | sudo tee /etc/pf.anchors/jailoc-proxy
-    ```
-
-    Edit `/etc/pf.conf` by hand. Add the first line directly after the existing `rdr-anchor "com.apple/*"` line (translation rules must precede filter rules) and the second directly after the existing `load anchor "com.apple" ...` line:
-
-    ```text
-    rdr-anchor "jailoc-proxy"
-    load anchor "jailoc-proxy" from "/etc/pf.anchors/jailoc-proxy"
-    ```
-
-    Check the syntax without loading, then load the file and enable `pf`. `pfctl -E` prints a token; keep it for cleanup.
-
-    ```bash
-    sudo pfctl -n -f /etc/pf.conf
-    sudo pfctl -f /etc/pf.conf
-    sudo pfctl -E
-    ```
-
-    !!! warning "Reloading `/etc/pf.conf`"
-
-        Loading the main ruleset can remove rules that macOS installed dynamically, such as those of Internet Sharing. Don't load it while you rely on Internet Sharing, or switch that service off and on afterwards. Don't flush or disable `pf` as a whole.
-
-    Confirm the rule is loaded with `sudo pfctl -a jailoc-proxy -s nat`. If the [verification](#verify-the-setup) fails, remove the rule as described under [Clean up](#clean-up) rather than leaving it half working.
+    To get URLs without a port, install the listener broker instead, as described in [Install the host setup](#install-the-host-setup).
 
 ## Verify the setup
 
@@ -235,20 +198,20 @@ curl https://demo.jailoc.local/
 
 The command prints `OK`. A certificate failure must fail the command; don't pass `-k`.
 
-To check the redirect, request a route over plain HTTP. A route with the default `redirect = true` answers `307` and a `Location` header with its HTTPS URL:
+To check the redirect, request a route over plain HTTP. A route with the default `https_redirect = true` answers `307` and a `Location` header with its HTTPS URL. A standalone proxy needs `http_port` in the URL, for example `http://foo.demo.jailoc.local:8080/`:
 
 ```bash
 curl -sI http://foo.demo.jailoc.local/
 ```
 
-For a [manual setup](#set-up-the-host-manually), pin the name to loopback and use the CA as the only trust anchor:
+For a [manual setup](#set-up-the-host-manually), pin the name to loopback and use the CA as the only trust anchor. The example uses `https_port = 8081`; substitute yours:
 
 ```bash
-curl --cacert "$CA_DIR/ca.crt" --resolve demo.jailoc.local:443:127.0.0.1 \
-  https://demo.jailoc.local/ -sS -w '\n%{http_code}\n'
+curl --cacert "$CA_DIR/ca.crt" --resolve demo.jailoc.local:8081:127.0.0.1 \
+  https://demo.jailoc.local:8081/ -sS -w '\n%{http_code}\n'
 ```
 
-`200` shows that the certificate chain, the port forward and the proxy work. It doesn't test DNS or the browser's trust store; open a route in the browser too.
+`200` shows that the certificate chain and the proxy work. It doesn't test DNS or the browser's trust store; open a route in the browser too.
 
 ## Clean up
 
@@ -264,16 +227,8 @@ jailoc proxy uninstall
 For a manual setup, each command below removes only what the manual steps added. Skip the lines for options you didn't use.
 
 ```bash
-# forwards (Linux)
-sudo nft delete table ip jailoc_proxy
-
-# forwards (macOS): use the token that `pfctl -E` printed. Delete the two lines from
-# /etc/pf.conf by hand (or restore the backup if nothing else changed the file) before
-# removing the backup
-sudo pfctl -a jailoc-proxy -F nat
-sudo pfctl -X <token>
-sudo rm /etc/pf.anchors/jailoc-proxy
-sudo rm /etc/pf.conf.jailoc-backup
+# names: only the lines that carry the marker (on macOS use: sudo sed -i '' ...)
+sudo sed -i '/# jailoc-proxy$/d' /etc/hosts
 
 # names: only the lines that carry the marker (on macOS use: sudo sed -i '' ...)
 sudo sed -i '/# jailoc-proxy$/d' /etc/hosts
@@ -300,9 +255,10 @@ Also remove the CA from Firefox's certificate manager when you imported it by ha
 |---------|-------|
 | Certificate warning | The CA isn't trusted by this browser; run `jailoc proxy status`, then `jailoc proxy install` again. Firefox without `certutil` needs the manual import under [Install the host setup](#install-the-host-setup). |
 | Name doesn't resolve | `jailoc proxy status` lists missing `/etc/hosts` entries; run `jailoc proxy install` again after you add a workspace or a proxy route. Secure DNS in the browser can bypass `/etc/hosts`. |
-| Connection refused on `https_port` or `http_port` | The listener broker isn't running or the proxy isn't attached to it; check `jailoc proxy status`. For a manual setup, the forwards aren't loaded or the proxy isn't running. |
-| URL with the wrong port rejected | Open the route on `https_port`: without a port when it is 443, with `:<https_port>` otherwise. The standalone port (`:7043` by default) is rejected. |
-| Plain `http://` answers `421` | The route sets `redirect = false`, or the host isn't a route of the running proxy. |
+| Connection refused on `https_port` or `http_port` | The listener broker isn't running or the proxy isn't attached to it; check `jailoc proxy status`. For a manual setup, the proxy isn't running. |
+| Proxy fails to start with a bind error on port 80 or 443 | A standalone proxy can't bind the reserved port. Install the listener broker with `jailoc proxy install`, or set unprivileged `http_port` and `https_port`, such as 8080 and 8081, and restart the proxy. |
+| URL with the wrong port rejected | Open the route on `https_port`: without a port when it is 443, with `:<https_port>` otherwise. |
+| Plain `http://` answers `421` | The route sets `https_redirect = false`, or the host isn't a route of the running proxy. |
 | Browser shows a nonstandard port after a redirect | `https_port` isn't 443. The redirect target carries it, as every route URL does. |
 | Broker and proxy ports differ | After changing `http_port` or `https_port`, run `jailoc proxy install` again and restart the proxy. |
 | Login code rejected | A code works once and expires 10 minutes after the proxy starts. Run `jailoc proxy stop`, then `jailoc proxy <workspace>` for a new one. |

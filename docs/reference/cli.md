@@ -431,16 +431,16 @@ jailoc proxy stop
 - Without workspace arguments, the proxy serves every running workspace that has `proxy` routes. Naming a workspace that is not running, has no routes, or whose running VM does not match its configuration is an error.
 - By default the proxy runs in the background. When it already runs, the command keeps existing browser sessions and prints the active routes.
 - It starts no VM, opens no browser and changes no host setting. Host setup is [`jailoc proxy install`](#jailoc-proxy-install).
-- Each route is served at `https://<route>.<workspace>.jailoc.local`, with `:<https_port>` appended when [`https_port`](configuration.md#proxy-ports) isn't 443. A plain-HTTP `GET` or `HEAD` to the route's host on `http_port` is redirected (`307`) to that URL unless the route sets `redirect = false`. The workspace itself answers `GET` and `HEAD` of `/` at `https://<workspace>.jailoc.local/` with `200 OK` and the body `OK`.
+- Each route is served at `https://<route>.<workspace>.jailoc.local`, with `:<https_port>` appended when [`https_port`](configuration.md#proxy-ports) isn't 443. A plain-HTTP `GET` or `HEAD` to the route's host on `http_port` is redirected (`307`) to that URL unless the route sets `https_redirect = false`. The workspace itself answers `GET` and `HEAD` of `/` at `https://<workspace>.jailoc.local/` with `200 OK` and the body `OK`.
 - The proxy refuses to run as root.
-- The proxy never listens on privileged ports itself. With the listener broker it serves the broker's `http_port` and `https_port` (80 and 443 by default). Without it, it binds `127.0.0.1` on `standalone_https_port` (7043) for HTTPS and `standalone_http_port` (7080) for the redirect, and you forward the browser ports to them; see [set up the host manually](../how-to/proxy-routes.md#set-up-the-host-manually).
-- The ports are set in [`[proxy]`](configuration.md#proxy-ports). After changing `http_port` or `https_port`, run `jailoc proxy install` again; after any port change, restart the proxy with `jailoc proxy stop` and `jailoc proxy`.
+- With the listener broker (`jailoc proxy install`), the proxy serves the broker's `http_port` and `https_port` (80 and 443 by default); the broker binds the reserved ports as root. Without it, the proxy binds `127.0.0.1` on the same `http_port` (redirect) and `https_port` (HTTPS) as your user, so it needs ports your user can bind, such as `http_port = 8080` and `https_port = 8081`. It fails to start when it can't bind them. No forwards are needed; see [set up the host manually](../how-to/proxy-routes.md#set-up-the-host-manually).
+- The ports are set in [`[proxy]`](configuration.md#proxy-ports). After changing `http_port` or `https_port`, run `jailoc proxy install` again when the listener broker is installed, and restart the proxy with `jailoc proxy stop` and `jailoc proxy`.
 - `jailoc up`, `jailoc restart`, `jailoc reload` and `jailoc down` start, update and stop the background proxy for the workspaces they handle. See the [proxy routes how-to](../how-to/proxy-routes.md).
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--foreground` | `-f` | `false` | Run the proxy in the foreground instead of the background. |
-| `--listen ADDR` | | `127.0.0.1:<standalone_https_port>` | Loopback address of the standalone HTTPS listener, `host:port`. Port `0` picks a free port. The HTTP redirect listener binds the same IP on `standalone_http_port`. The browser ports need forwards to these ports. Can't be combined with `--listener-broker`. |
+| `--listen ADDR` | | `127.0.0.1:<https_port>` | Loopback address of the standalone HTTPS listener, `host:port`. It overrides only the HTTPS bind address: `http_port` still sets the redirect listener, and `https_port` still sets the port in route URLs and the accepted origin. Port `0` picks a free port. Can't be combined with `--listener-broker`. |
 | `--listener-broker` | | `false` | Serve through `jailoc-listener-broker` on `127.0.0.1` and `[::1]` at `http_port` and `https_port` instead of opening listeners. Only one proxy can attach to the broker at a time. |
 
 #### `jailoc proxy install`
