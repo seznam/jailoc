@@ -1287,7 +1287,7 @@ legacy = { port = 9000, https_redirect = false }
 
 - Each entry in `[workspaces.<name>.proxy]` is either `<route> = <port>` or `<route> = { port = <port>, auth = <bool>, https_redirect = <bool> }`.
 - `auth` (default `false`) gates the route behind a one-time login code and a `__Host-jailoc` session cookie. It can be set per route, at `[workspaces.<name>.proxy]`, or in `[defaults.proxy]`.
-- `https_redirect` (default `true`) answers a plain-HTTP `GET` or `HEAD` to the route's host on `http_port` with `307` to its HTTPS URL (the path and query are kept, and a nonstandard `https_port` is included). `https_redirect = false` makes plain HTTP to the route answer `421`. It resolves like `auth`: route, then `[workspaces.<name>.proxy]`, then `[defaults.proxy]`, then `true`. A route can still be named `https_redirect`; only a boolean value is the setting.
+- `https_redirect` (default `true`) answers a plain-HTTP `GET` or `HEAD` to the route's host on `http_port` with `307` to its HTTPS URL (the path and query are kept, and a nonstandard `https_port` is included). `https_redirect = false` makes plain HTTP to the route answer `421`. It resolves like `auth`: route, then `[workspaces.<name>.proxy]`, then `[defaults.proxy]`, then `true`. A route named `redirect` is an ordinary route.
 - The redirect never reaches a route's login or the guest app. Other methods get `405`.
 - The HTTP and HTTPS ports are set globally in [`[proxy]`](#proxy-ports).
 
