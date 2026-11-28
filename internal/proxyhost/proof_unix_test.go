@@ -377,6 +377,9 @@ func httpsGet(ctx context.Context, port int, roots *x509.CertPool) error {
 	}
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("https get: %w: %w", ctx.Err(), err)
+		}
 		return fmt.Errorf("https get: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only body
@@ -404,6 +407,9 @@ func expectReject(ctx context.Context, port int, serverName string, roots *x509.
 		return fmt.Errorf("reject proof handshake: %w", rej)
 	}
 	if !isReject(err) {
+		if ctx.Err() != nil {
+			return fmt.Errorf("handshake failed after cancellation: %w: %w", ctx.Err(), err)
+		}
 		return fmt.Errorf("handshake failed for an unexpected reason: %w", err)
 	}
 	return nil
