@@ -343,7 +343,11 @@ func proxyBindError(wrapped, cause error) error {
 	if !errors.Is(cause, syscall.EACCES) {
 		return wrapped
 	}
-	return fmt.Errorf("%w\n\nthe proxy runs unprivileged and cannot bind this port; run `jailoc proxy install` and `jailoc proxy --listener-broker` to serve the [proxy] http_port and https_port through the listener broker, or set both ports above 1023 in the [proxy] table (for example http_port = 8080, https_port = 8443)", wrapped)
+	return fmt.Errorf("%w\n\nthe proxy runs unprivileged and cannot bind this port.\n"+
+		"Either install the listener broker with `jailoc proxy install` (and attach with `jailoc proxy --listener-broker`),\n"+
+		"or run without a system service by setting both ports above 1023 in ~/.config/jailoc/config.toml:\n\n"+
+		"  [proxy]\n  http_port = 8080\n  https_port = 8443\n\n"+
+		"Then run `jailoc proxy` (or `jailoc proxy --foreground` for no background process)", wrapped)
 }
 
 // serveProxy serves the HTTPS and the HTTP redirect listener under one

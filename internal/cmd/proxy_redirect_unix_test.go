@@ -151,7 +151,7 @@ func TestProxyListenOverridesOnlyTheHTTPSBind(t *testing.T) {
 func TestProxyStandaloneRefusesPrivilegedBindWithHint(t *testing.T) {
 	t.Parallel()
 	err := proxyBindError(errors.New("listen on 127.0.0.1:443: denied"), &net.OpError{Op: "listen", Err: os.NewSyscallError("bind", syscall.EACCES)})
-	for _, want := range []string{"cannot bind", "jailoc proxy install", "--listener-broker", "above 1023", "http_port = 8080"} {
+	for _, want := range []string{"cannot bind", "jailoc proxy install", "--listener-broker", "above 1023", "[proxy]", "http_port = 8080", "https_port = 8443", "--foreground"} {
 		assertContains(t, err.Error(), want)
 	}
 	plain := errors.New("listen on 127.0.0.1:8443: address already in use")
@@ -359,6 +359,12 @@ func TestProxyInstallRendersConfiguredPorts(t *testing.T) {
 				}
 			} else if !strings.Contains(unit, " --uid 501 --http-port 8080 --https-port 8443\n") {
 				t.Errorf("unit lacks the configured ports:\n%s", unit)
+			}
+			if got := proxyInstallSummary(currentProxyHostDeps, h.home, "/usr/local/libexec/jailoc-listener-broker", "/etc/systemd/system/jailoc-listener-broker.service", config.ProxyPorts{HTTP: 8080, HTTPS: 8443}, true, false, 0, proxyhost.Plan{}, systemCAPlan{}, nil, false); !strings.Contains(got, "above 1023") || !strings.Contains(got, "--foreground") {
+				t.Errorf("summary for high ports lacks standalone hint:\n%s", got)
+			}
+			if got := proxyInstallSummary(currentProxyHostDeps, h.home, "/usr/local/libexec/jailoc-listener-broker", "/etc/systemd/system/jailoc-listener-broker.service", config.ProxyPorts{HTTP: 80, HTTPS: 443}, true, false, 0, proxyhost.Plan{}, systemCAPlan{}, nil, false); strings.Contains(got, "above 1023") {
+				t.Errorf("summary for privileged ports unexpectedly includes standalone hint:\n%s", got)
 			}
 		})
 	}

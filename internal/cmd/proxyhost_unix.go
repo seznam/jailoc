@@ -1146,6 +1146,9 @@ func proxyInstallSummary(d proxyHostDeps, home, helperPath, unitPath string, por
 	case d.goos == "linux" && sysCA.store == nil:
 		b.WriteString("  - nothing in the Linux system store: no supported store found, you would trust the CA by hand\n")
 	}
+	if needService && ports.HTTP > 1023 && ports.HTTPS > 1023 {
+		fmt.Fprintf(&b, "Note: ports %d and %d are above 1023, so you do not need the root broker service — you can abort and run `jailoc proxy` (or `--foreground`) standalone after setting up /etc/hosts and CA trust by hand.\n", ports.HTTP, ports.HTTPS)
+	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
