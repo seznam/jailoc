@@ -252,3 +252,59 @@ func TestUpdateKeepsEffectivePorts(t *testing.T) {
 		})
 	}
 }
+
+func TestServeHTTPRedirectClosesKeepAliveOnListenerFailure(t *testing.T) {
+	t.Parallel()
+	cert, _ := testCertificate(t, hostA)
+	g, _, err := New(Config{Cert: cert, Routes: []Route{{Host: hostA, Dial: func(context.Context) (net.Conn, error) { return nil, net.ErrClosed }}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- g.ServeHTTPRedirect(t.Context(), ln) }()
+
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	if _, err := conn.Write([]byte("GET /first HTTP/1.1\r\nHost: " + hostA + "\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusTemporaryRedirect {
+		t.Fatalf("first status = %d, want 307", res.StatusCode)
+	}
+
+	// Fail the listener without canceling ctx. ServeHTTPRedirect must close the
+	// HTTP server so the idle keep-alive connection cannot serve another request.
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("ServeHTTPRedirect returned nil after listener failure")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeHTTPRedirect did not return after listener failure")
+	}
+	if _, err := conn.Write([]byte("GET /second HTTP/1.1\r\nHost: " + hostA + "\r\n\r\n")); err == nil {
+		if res2, rerr := http.ReadResponse(br, nil); rerr == nil {
+			_ = res2.Body.Close()
+			t.Fatalf("keep-alive connection served status %d after ServeHTTPRedirect returned", res2.StatusCode)
+		}
+	}
+}

@@ -42,9 +42,14 @@ func (g *Server) ServeHTTPRedirect(ctx context.Context, ln net.Listener) error {
 	stop := context.AfterFunc(ctx, func() { done <- srv.Close() })
 	err := srv.Serve(ln)
 	if stop() {
-		// ctx was not canceled: the listener failed on its own.
+		// ctx was not canceled: the listener failed on its own. Close srv so
+		// already-accepted keep-alive connections do not outlive ServeHTTPRedirect.
+		closeErr := srv.Close()
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("serve proxy redirect: %w", err)
+		}
+		if closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+			return fmt.Errorf("close proxy redirect: %w", closeErr)
 		}
 		return nil
 	}
