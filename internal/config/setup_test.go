@@ -198,7 +198,7 @@ func TestRenderFirstTimeCommentsUnsetOptions(t *testing.T) {
 	}
 	defaults := defaultsSection(string(out))
 	for _, want := range []string{
-		`# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, agy or an agent defined under agents`,
+		`# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy or an agent defined under agents`,
 		"# ssh_auth_sock = false  # forward host $SSH_AUTH_SOCK into the VM",
 		"# gpg_agent = false  # forward host GPG agent into the VM",
 		"# git_config = true  # copy host Git configuration read-only",
@@ -232,7 +232,7 @@ func TestRenderFirstTimeUncommentsSetOptions(t *testing.T) {
 	}
 	defaults := defaultsSection(string(out))
 	for _, want := range []string{
-		`agent = "omo"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, agy or an agent defined under agents`,
+		`agent = "omo"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy or an agent defined under agents`,
 		"ssh_auth_sock = true  # forward host $SSH_AUTH_SOCK into the VM",
 		"gpg_agent = true  # forward host GPG agent into the VM",
 		"git_config = false  # copy host Git configuration read-only",

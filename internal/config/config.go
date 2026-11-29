@@ -36,7 +36,7 @@ const (
 # ubuntu_mirror = "http://cz.archive.ubuntu.com/ubuntu"  # Ubuntu archive of the embedded images
 
 [defaults]
-# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, agy or an agent defined under agents
+# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy or an agent defined under agents
 # image = ""
 # env = ["KEY=VALUE"]
 # env_file = ["/path/to/.env"]
@@ -62,7 +62,7 @@ const (
 # ipv6 = false  # true: give the VM IPv6 connectivity (public destinations only)
 # dns = "9.9.9.9"
 # internal_zones = ["internal.example.com"]  # DNS zones whose names may resolve to private addresses
-# Model and auth endpoints OpenCode and OmO may reach (rule=agent, TCP 443);
+# Model and auth endpoints OpenCode, OmO and pi may reach (rule=agent, TCP 443);
 # keep only the providers you use. Claude Code, Copilot CLI and Antigravity
 # always reach their own endpoints.
 agent_endpoints = [
@@ -157,7 +157,7 @@ allow = [
 
 [workspaces.default]
 paths = []
-# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, agy or an agent defined under agents
+# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy or an agent defined under agents
 # image = ""
 # env = ["KEY=VALUE"]
 # env_file = ["/path/to/.env"]
@@ -188,7 +188,7 @@ paths = []
 # [workspaces.default.network]
 # ipv6 = false
 # dns = "9.9.9.9"
-# agent_endpoints = ["api.anthropic.com"]  # OpenCode/OmO; replaces [defaults.network] agent_endpoints
+# agent_endpoints = ["api.anthropic.com"]  # OpenCode/OmO/pi; replaces [defaults.network] agent_endpoints
 # [[workspaces.default.network.rules]]
 # name = "internet"
 # allow = ["*"]  # explicit opt-in to the whole public internet
@@ -553,7 +553,7 @@ type Network struct {
 	// Rules are the allow/deny egress rules of the scope.
 	Rules []NetworkRule `toml:"rules,omitempty"`
 	// AgentEndpoints are the host names of the "agent" rule that allows a
-	// multi-provider agent (OpenCode, OmO) to reach its model and auth
+	// multi-provider agent (OpenCode, OmO, pi) to reach its model and auth
 	// endpoints on TCP port 443. A workspace list replaces the defaults list.
 	// Unset or empty means no agent rule. Single-provider agents ignore it and
 	// get their built-in endpoints. No omitempty, so an empty list is written

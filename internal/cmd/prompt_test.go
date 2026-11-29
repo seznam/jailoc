@@ -18,7 +18,7 @@ import (
 
 // firstTimeAccessibleAnswers answers every visible first-time question with
 // Claude as the agent; Claude has fixed endpoints, so no provider question.
-const firstTimeAccessibleAnswers = "3\n" + // agent: claude
+const firstTimeAccessibleAnswers = "4\n" + // agent: claude
 	"\n\n\n" + // git_config, ssh_auth_sock, gpg_agent
 	"1\n" + // network: dev-deps
 	"\n" + // extra hosts

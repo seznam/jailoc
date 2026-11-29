@@ -96,7 +96,7 @@ const templateWorkspaceHeader = "[workspaces.default]"
 
 // Comments written next to the settings the wizard can change.
 const (
-	agentComment  = "opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, agy or an agent defined under agents"
+	agentComment  = "opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy or an agent defined under agents"
 	dockerComment = "run an isolated Docker daemon inside the VM"
 )
 

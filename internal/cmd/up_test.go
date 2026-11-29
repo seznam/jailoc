@@ -405,7 +405,8 @@ func TestWriteAgentFilesIndicators(t *testing.T) {
 		agent string
 		files map[string][]byte
 	}{
-		{"omo", map[string][]byte{"omo.js": embed.OmOExtensionJS()}},
+		{"omo", map[string][]byte{"pi.js": embed.PiExtensionJS()}},
+		{"pi", map[string][]byte{"pi.js": embed.PiExtensionJS()}},
 		{"copilot", nil},
 		{"agy", nil},
 		{"claude", map[string][]byte{

@@ -33,9 +33,9 @@ const (
 	// OpenCode2TUI: OpenCode 2 loads the plugins listed in the cli.json
 	// content of OPENCODE_CLI_CONFIG_CONTENT.
 	OpenCode2TUI
-	// OmOExtension: OmO loads the extension passed with --extension, which
-	// sets a footer status.
-	OmOExtension
+	// PiExtension: pi and OmO load the extension passed with --extension,
+	// which sets a footer status.
+	PiExtension
 	// ClaudeStatusLine: Claude Code runs the status line command of the
 	// settings file passed with --settings.
 	ClaudeStatusLine
@@ -63,8 +63,8 @@ func (p TUIPlugin) Env() string {
 // Args returns the agent flags that load the plugin.
 func (p TUIPlugin) Args() []string {
 	switch p {
-	case OmOExtension:
-		return []string{"--extension", PluginDir + "/omo.js"}
+	case PiExtension:
+		return []string{"--extension", PluginDir + "/pi.js"}
 	case ClaudeStatusLine:
 		return []string{"--settings", PluginDir + "/claude-settings.json"}
 	default:
@@ -284,6 +284,18 @@ var llmProviders = []Provider{
 // models.dev model catalog that OpenCode loads with every provider.
 var llmEndpoints = append(providerEndpoints(llmProviders), "models.dev")
 
+// piProviders are the model providers of pi, named after its provider IDs,
+// with the hosts its account logins use: the Claude Pro/Max token exchange,
+// the ChatGPT login and the GitHub device flow with its Copilot token.
+var piProviders = []Provider{
+	{Name: "anthropic", Endpoints: []string{"api.anthropic.com", "platform.claude.com"}},
+	{Name: "openai", Endpoints: []string{"api.openai.com", "auth.openai.com", "chatgpt.com"}},
+	{Name: "google", Endpoints: []string{"generativelanguage.googleapis.com", "oauth2.googleapis.com"}},
+	{Name: "github-copilot", Endpoints: []string{"github.com", "api.github.com", "api.githubcopilot.com", "*.githubcopilot.com"}},
+	{Name: "openrouter", Endpoints: []string{"openrouter.ai"}},
+	{Name: "opencode", Endpoints: []string{"opencode.ai", "*.opencode.ai"}},
+}
+
 func providerEndpoints(providers []Provider) []string {
 	var out []string
 	for _, p := range providers {
@@ -483,10 +495,45 @@ var harnesses = []Harness{
 		// virtio-fs shares.
 		TmpfsDirs:         []string{"/home/agent/.omo/agent/rpc"},
 		ConfigFiles:       omoConfig,
-		TUIPlugin:         OmOExtension,
+		TUIPlugin:         PiExtension,
 		Endpoints:         llmEndpoints,
 		ExplicitEndpoints: true,
 		Providers:         llmProviders,
+	},
+	{
+		Name:     "pi",
+		Title:    "pi",
+		Binary:   "pi",
+		Package:  "@earendil-works/pi-coding-agent",
+		Version:  "1.7.0",
+		Continue: "--continue",
+		Resume:   "--session",
+		// pi does not ask before tool calls; --approve trusts the project's
+		// .pi extensions, settings and MCP servers without the trust prompt.
+		DefaultArgs: []string{"--approve"},
+		// The image pins pi; the version check would only offer pi update.
+		Env: []string{"PI_SKIP_VERSION_CHECK=1"},
+		// ~/.pi/agent holds settings, auth.json, sessions, trust decisions
+		// and the packages pi install adds.
+		State: []StateDir{{Name: "pi", Path: "/home/agent/.pi"}},
+		// Not settings.json: pi writes the selected model, installed
+		// packages and other preferences there.
+		ConfigFiles: []ConfigFile{
+			{Path: ".pi/agent/AGENTS.md"},
+			{Path: ".pi/agent/SYSTEM.md"},
+			{Path: ".pi/agent/APPEND_SYSTEM.md"},
+			{Path: ".pi/agent/models.json"},
+			{Path: ".pi/agent/keybindings.json"},
+			{Path: ".pi/agent/mcp.json"},
+			{Path: ".pi/agent/extensions"},
+			{Path: ".pi/agent/skills"},
+			{Path: ".pi/agent/prompts"},
+			{Path: ".pi/agent/themes"},
+		},
+		TUIPlugin:         PiExtension,
+		Endpoints:         providerEndpoints(piProviders),
+		ExplicitEndpoints: true,
+		Providers:         piProviders,
 	},
 	{
 		Name:    "agy",

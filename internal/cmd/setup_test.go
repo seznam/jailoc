@@ -576,3 +576,30 @@ func TestRunSetupFirstTimeAndWorkspace(t *testing.T) {
 		}
 	})
 }
+
+func TestProviderSummary(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		agent    string
+		selected []string
+		want     string
+	}{
+		{"opencode", nil, "all (anthropic, openai, google, github-copilot, openrouter, opencode)"},
+		{"opencode", []string{}, "none (models.dev only)"},
+		{"pi", []string{}, "none"},
+		{"pi", []string{"openrouter", "anthropic"}, "anthropic, openrouter"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.agent+"/"+strings.Join(tt.selected, ","), func(t *testing.T) {
+			t.Parallel()
+			h, ok := agent.Lookup(tt.agent)
+			if !ok {
+				t.Fatalf("Lookup(%q) failed", tt.agent)
+			}
+			if got := providerSummary(h, tt.selected); got != tt.want {
+				t.Fatalf("providerSummary() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

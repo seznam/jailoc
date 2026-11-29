@@ -227,8 +227,8 @@ func writeAgentFiles(ws *workspace.Resolved, cacheDir string) error {
 		return writeTUIConfig(cacheDir)
 	case agent.OpenCode2TUI:
 		return writeTUIPlugin(cacheDir, openCodePluginFiles(embed.TUIPluginOpenCode2JS()))
-	case agent.OmOExtension:
-		return writeTUIPlugin(cacheDir, map[string][]byte{"omo.js": embed.OmOExtensionJS()})
+	case agent.PiExtension:
+		return writeTUIPlugin(cacheDir, map[string][]byte{"pi.js": embed.PiExtensionJS()})
 	case agent.ClaudeStatusLine:
 		settings, err := statusLineSettings("claude")
 		if err != nil {

@@ -155,7 +155,7 @@ Defaults applied to all workspaces. A workspace can override or extend them; see
 | `agents` | table | `{}` | Settings per coding agent and custom agent definitions, keyed by agent name. See [`agents`](#agents). |
 | `image` | string | (none) | Pre-built image used as the base for workspace Dockerfile builds, or used directly when no workspace `dockerfile` is set. |
 
-`agent` values: `"opencode"`, `"opencode1"`, `"opencode2"`, `"claude"`, `"copilot"`, `"omo"`, `"agy"` or a [custom agent](#custom-agents).
+`agent` values: `"opencode"`, `"opencode1"`, `"opencode2"`, `"claude"`, `"copilot"`, `"omo"`, `"pi"`, `"agy"` or a [custom agent](#custom-agents).
 
 ### Environment, mounts and snapshots fields
 
@@ -257,7 +257,7 @@ Network settings of the workspace VM and its network broker. `[workspaces.<name>
 | `dns` | string | (host resolver) | Routable numeric IPv4 resolver used for permitted DNS queries. |
 | `rules` | table[] | `[]` | Allow and deny egress rules (`[[<scope>.network.rules]]`). Combined across `[defaults]` and the workspace; `deny` always wins over `allow`. |
 | `internal_zones` | string[] | `[]` | DNS zones whose names may resolve to private addresses. Combined across `[defaults]` and the workspace. See [Internal zones](#internal-zones). |
-| `agent_endpoints` | string[] | (unset) | Hosts of the [`agent` rule](#ruleagent) for OpenCode and OmO workspaces: the model and auth endpoints the agent may reach. Unset or `[]`: no `agent` rule for them. A set workspace list replaces the defaults list. Ignored for Claude Code, Copilot CLI and Antigravity. |
+| `agent_endpoints` | string[] | (unset) | Hosts of the [`agent` rule](#ruleagent) for OpenCode, OmO and pi workspaces: the model and auth endpoints the agent may reach. Unset or `[]`: no `agent` rule for them. A set workspace list replaces the defaults list. Ignored for Claude Code, Copilot CLI and Antigravity. |
 | `upstream_proxy` | table | (none) | Chain allowed TCP egress through an HTTP proxy with `CONNECT`. See [`[defaults.network.upstream_proxy]`](#defaultsnetworkupstream_proxy). A set workspace table replaces the defaults table as a whole. |
 
 `ipv6` details:
@@ -269,9 +269,9 @@ Network settings of the workspace VM and its network broker. `[workspaces.<name>
 `agent_endpoints` details:
 
 - Entries are host names or `*.domain` wildcards; IP addresses, CIDRs and `*` are rejected.
-- Applies to the multi-provider agents `opencode`, `opencode1`, `opencode2` and `omo` (and custom agents built `from` them). `claude`, `copilot` and `agy` always get their built-in endpoints; narrow them with a `deny` rule.
-- The setup wizard and `jailoc migrate` set it to the endpoints of the model providers you select (see [`rule=agent`](#ruleagent)). Adding a workspace whose agent, set or inherited, is OpenCode or OmO with the wizard asks for providers and writes the workspace list only when neither the workspace nor `[defaults.network]` sets one, and keeps an existing list. Endpoints of providers you did not select show as denied in `jailoc traffic`.
-- Unset for a workspace whose agent is OpenCode or OmO: there is no `agent` rule, so the agent reaches its model and auth endpoints only through your other allow rules, and the config load prints a warning.
+- Applies to the multi-provider agents `opencode`, `opencode1`, `opencode2`, `omo` and `pi` (and custom agents built `from` them). `claude`, `copilot` and `agy` always get their built-in endpoints; narrow them with a `deny` rule.
+- The setup wizard and `jailoc migrate` set it to the endpoints of the model providers you select (see [`rule=agent`](#ruleagent)). Adding a workspace whose agent, set or inherited, is OpenCode, OmO or pi with the wizard asks for providers and writes the workspace list only when neither the workspace nor `[defaults.network]` sets one, and keeps an existing list. Endpoints of providers you did not select show as denied in `jailoc traffic`.
+- Unset for a workspace whose agent is OpenCode, OmO or pi: there is no `agent` rule, so the agent reaches its model and auth endpoints only through your other allow rules, and the config load prints a warning.
 
 `internal_zones` details: each zone covers itself and every name under it (`corp.example` covers `gitlab.corp.example`; a leading `*.` is dropped).
 
@@ -488,7 +488,7 @@ In addition to `[[defaults.network.rules]]` and `[[workspaces.<name>.network.rul
 
 Allow, `proto = "tcp"`, `ports = [443]`, to the coding agent's model and auth endpoints. A matching `deny` rule still overrides it.
 
-- `opencode`, `opencode1`, `opencode2`, `omo`: the hosts in [`agent_endpoints`](#defaultsnetwork); added only when the list is non-empty. The setup wizard and `jailoc migrate` ask which model providers to allow (all selected by default; `--yes` takes all) and write the endpoints of those providers plus `models.dev`.
+- `opencode`, `opencode1`, `opencode2`, `omo`, `pi`: the hosts in [`agent_endpoints`](#defaultsnetwork); added only when the list is non-empty. The setup wizard and `jailoc migrate` ask which model providers to allow (all selected by default; `--yes` takes all) and write the endpoints of those providers, plus `models.dev` for OpenCode and OmO. The endpoints come from the agent being configured, so a list written for OpenCode lacks the extra login hosts of `pi`.
 - `claude`, `copilot`, `agy`: the built-in endpoints below; `agent_endpoints` does not apply.
 
 Endpoints per `agent`:
@@ -501,6 +501,13 @@ Endpoints per `agent`:
     - `openrouter`: `openrouter.ai`
     - `opencode`: `opencode.ai`, `*.opencode.ai`
     - every selection: `models.dev`
+- `pi`, per model provider (the extra hosts are the Claude Pro/Max token exchange and the GitHub device login):
+    - `anthropic`: `api.anthropic.com`, `platform.claude.com`
+    - `openai`: `api.openai.com`, `auth.openai.com`, `chatgpt.com`
+    - `google`: `generativelanguage.googleapis.com`, `oauth2.googleapis.com`
+    - `github-copilot`: `github.com`, `api.github.com`, `api.githubcopilot.com`, `*.githubcopilot.com`
+    - `openrouter`: `openrouter.ai`
+    - `opencode`: `opencode.ai`, `*.opencode.ai`
 - `claude`:
     - `api.anthropic.com`
     - `claude.ai`
@@ -788,6 +795,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `claude` | Claude Code | `@anthropic-ai/claude-code` |
 | `copilot` | GitHub Copilot CLI | `@github/copilot` |
 | `omo` | OmO | `omo-ai` |
+| `pi` | pi | `@earendil-works/pi-coding-agent` |
 | `agy` | Antigravity CLI | GitHub release `google-antigravity/antigravity-cli` |
 
 **Default session command and flags**
@@ -798,7 +806,8 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `opencode1` | `opencode` | `--continue` | `--session ID` |
 | `claude` | `claude --dangerously-skip-permissions --settings /etc/jailoc-tui-plugin/claude-settings.json` | `--continue` | `--resume ID` |
 | `copilot` | `copilot --allow-all` | `--continue` | `--resume ID` |
-| `omo` | `omo --permission-preset full-access --extension /etc/jailoc-tui-plugin/omo.js` | `--continue` | `--session ID` |
+| `omo` | `omo --permission-preset full-access --extension /etc/jailoc-tui-plugin/pi.js` | `--continue` | `--session ID` |
+| `pi` | `pi --approve --extension /etc/jailoc-tui-plugin/pi.js` | `--continue` | `--session ID` |
 | `agy` | `agy --dangerously-skip-permissions` | `--continue` | `--conversation ID` |
 
 **Persistent home directories**
@@ -810,6 +819,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `claude` | `~/.claude` |
 | `copilot` | `~/.copilot` |
 | `omo` | `~/.omo` |
+| `pi` | `~/.pi` |
 | `agy` | `~/.gemini` |
 
 **Environment set by jailoc**
@@ -821,6 +831,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `claude` | `CLAUDE_CONFIG_DIR=/home/agent/.claude`, `CLAUDE_CODE_SANDBOXED=1`, `DISABLE_AUTOUPDATER=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` |
 | `copilot` | `COPILOT_AUTO_UPDATE=false` |
 | `omo` | `PI_SKIP_VERSION_CHECK=1`, `OMO_RUNTIME=node` |
+| `pi` | `PI_SKIP_VERSION_CHECK=1` |
 | `agy` | `AGY_CLI_DISABLE_AUTO_UPDATE=1` |
 
 **Optional default arguments**
@@ -832,6 +843,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `claude` | `["--dangerously-skip-permissions"]` |
 | `copilot` | `["--allow-all"]` |
 | `omo` | `["--permission-preset", "full-access"]` |
+| `pi` | `["--approve"]` |
 | `agy` | `["--dangerously-skip-permissions"]` |
 
 `--standalone` of `opencode2`, and the plugin flags `--settings` and `--extension`, are not default arguments: they are always present.
@@ -951,6 +963,7 @@ A mount at the destination of an [`import_agent_config`](#import_agent_config) c
 | Claude Code | `claude` |
 | Copilot | `copilot` |
 | OmO | `omo` |
+| pi | `pi` |
 | Antigravity | `antigravity` |
 
 - One profile can hold the state of several harnesses, and two agents of the same harness share it when they name the same profile.
@@ -1109,13 +1122,14 @@ When `true`, jailoc adds read-only snapshots of the selected agent's host config
 | `copilot` | `~/.copilot/copilot-instructions.md`, `~/.copilot/agents`, `~/.copilot/hooks`, `~/.copilot/skills`, `~/.copilot/mcp-config.json` |
 | `agy` | `~/.gemini/GEMINI.md` |
 | `omo` | `~/.omo/omo.jsonc`, `~/.omo/omo.json` |
+| `pi` | `~/.pi/agent/AGENTS.md`, `~/.pi/agent/SYSTEM.md`, `~/.pi/agent/APPEND_SYSTEM.md`, `~/.pi/agent/models.json`, `~/.pi/agent/keybindings.json`, `~/.pi/agent/mcp.json`, `~/.pi/agent/extensions`, `~/.pi/agent/skills`, `~/.pi/agent/prompts`, `~/.pi/agent/themes` |
 
 - Missing sources are skipped.
-- Logins, sessions and the agents' own `config.json` and `settings.json` of `copilot` stay in the persistent state directory.
+- Logins, sessions and the agents' own `config.json` and `settings.json` of `copilot`, and `settings.json` and `auth.json` of `pi`, stay in the persistent state directory.
 - The OpenCode copy gets the `.gitignore` OpenCode would write (unless the host directory has one).
 - The OpenCode 2 copy includes `service.json` with `{"disabled":true}` so CLI commands run without `--standalone` (such as `opencode debug config`) use a private server instead of failing on the read-only directory.
 - OpenCode doesn't install the dependencies of local plugins in the read-only directory: plugins listed in `plugin` still install into `~/.cache`, but a local plugin that imports a package needs it installed in the image.
-- The copies inside a persistent state directory (`~/.claude`, `~/.copilot`, `~/.omo`, `~/.gemini`) hide what is there in the VM: a skill the agent installs into `~/.claude/skills` is not visible while that directory is copied. When the snapshot is dropped, the empty mount points it left in the state directory are removed at the next start.
+- The copies inside a persistent state directory (`~/.claude`, `~/.copilot`, `~/.omo`, `~/.pi`, `~/.gemini`) hide what is there in the VM: a skill the agent installs into `~/.claude/skills` is not visible while that directory is copied. When the snapshot is dropped, the empty mount points it left in the state directory are removed at the next start.
 
 **Overriding.** Each copy is a default snapshot like the [Git configuration](#git_config): a [`snapshots`](#snapshots) entry with the same destination replaces it, an entry with an empty host removes it (`snapshots = [":/home/agent/.claude/settings.json"]`), and a directory snapshot that contains its destination replaces it. A copy whose destination equals, contains or lies inside a shared path, such as a mount of `~/.claude` or a [named profile](#agent-profiles) state directory, is skipped.
 
@@ -1445,7 +1459,7 @@ A detected native command does not guarantee a visible notification: macOS notif
 
 ### `agent` and `agents`
 
-- `agent` must be `opencode`, `opencode1`, `opencode2`, `claude`, `copilot`, `omo`, `agy` or a custom agent defined in the workspace's or the defaults' `agents`.
+- `agent` must be `opencode`, `opencode1`, `opencode2`, `claude`, `copilot`, `omo`, `pi`, `agy` or a custom agent defined in the workspace's or the defaults' `agents`.
 - A key of `agents` that is not a built-in agent is a custom agent:
     - its name must match `^[a-z0-9-]+$`;
     - `from`, set in that table or in the defaults' table of the same name, must be a built-in agent (custom agents cannot be derived from custom agents).

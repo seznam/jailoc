@@ -10,7 +10,7 @@ import (
 func TestLookup(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"opencode", "opencode1", "opencode2", "claude", "copilot", "omo", "agy"} {
+	for _, name := range []string{"opencode", "opencode1", "opencode2", "claude", "copilot", "omo", "pi", "agy"} {
 		h, ok := Lookup(name)
 		if !ok || h.Name != name {
 			t.Fatalf("Lookup(%q) = %+v, %v", name, h, ok)
@@ -92,6 +92,7 @@ func TestCommand(t *testing.T) {
 
 	claude, _ := Lookup("claude")
 	omo, _ := Lookup("omo")
+	pi, _ := Lookup("pi")
 	copilot, _ := Lookup("copilot")
 	agy, _ := Lookup("agy")
 	opencode, _ := Lookup("opencode")
@@ -112,7 +113,10 @@ func TestCommand(t *testing.T) {
 		{"claude plain", claude, nil, "", false, []string{"claude", "--dangerously-skip-permissions", "--settings", PluginDir + "/claude-settings.json"}},
 		{"claude resume with args", claude, []string{"--model", "opus"}, "abc", false, []string{"claude", "--dangerously-skip-permissions", "--settings", PluginDir + "/claude-settings.json", "--resume", "abc", "--model", "opus"}},
 		{"claude continue", claude, nil, "", true, []string{"claude", "--dangerously-skip-permissions", "--settings", PluginDir + "/claude-settings.json", "--continue"}},
-		{"omo plain", omo, nil, "", false, []string{"omo", "--permission-preset", "full-access", "--extension", PluginDir + "/omo.js"}},
+		{"omo plain", omo, nil, "", false, []string{"omo", "--permission-preset", "full-access", "--extension", PluginDir + "/pi.js"}},
+		{"pi plain", pi, nil, "", false, []string{"pi", "--approve", "--extension", PluginDir + "/pi.js"}},
+		{"pi session", pi, nil, "019", false, []string{"pi", "--approve", "--extension", PluginDir + "/pi.js", "--session", "019"}},
+		{"pi continue", pi, nil, "", true, []string{"pi", "--approve", "--extension", PluginDir + "/pi.js", "--continue"}},
 		{"copilot plain", copilot, nil, "", false, []string{"copilot", "--allow-all"}},
 		{"agy conversation", agy, nil, "c1", false, []string{"agy", "--dangerously-skip-permissions", "--conversation", "c1"}},
 		{"agy continue", agy, nil, "", true, []string{"agy", "--dangerously-skip-permissions", "--continue"}},
@@ -199,7 +203,7 @@ func TestCommandDefaultArgs(t *testing.T) {
 		{"cleared keeps resume and args", cleared, []string{"-v"}, "ses_1", false, []string{"opencode", "--standalone", "--session", "ses_1", "-v"}},
 		{"cleared keeps continue", cleared, nil, "", true, []string{"opencode", "--standalone", "--continue"}},
 		{"replaced keeps required", replaced, []string{"-v"}, "", true, []string{"opencode", "--standalone", "--mine", "--continue", "-v"}},
-		{"cleared keeps plugin args", omoCleared, []string{"-v"}, "", false, []string{"omo", "--extension", PluginDir + "/omo.js", "-v"}},
+		{"cleared keeps plugin args", omoCleared, []string{"-v"}, "", false, []string{"omo", "--extension", PluginDir + "/pi.js", "-v"}},
 		{"replaced keeps plugin args", claudeReplaced, nil, "abc", false, []string{"claude", "--permission-mode", "plan", "--settings", PluginDir + "/claude-settings.json", "--resume", "abc"}},
 		{"user args may repeat a default", opencode, []string{"--auto"}, "", false, []string{"opencode", "--standalone", "--auto", "--auto"}},
 	}

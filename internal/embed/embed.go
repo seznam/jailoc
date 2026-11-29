@@ -18,8 +18,8 @@ var tuiPluginOpenCode2JS []byte
 //go:embed assets/tui-plugin.json
 var tuiPluginJSON []byte
 
-//go:embed assets/omo.js
-var omoExtensionJS []byte
+//go:embed assets/pi.js
+var piExtensionJS []byte
 
 //go:embed assets/statusline.mjs
 var statusLineJS []byte
@@ -42,8 +42,8 @@ func TUIPluginOpenCode2JS() []byte { return tuiPluginOpenCode2JS }
 // TUIPluginJSON returns the embedded TUI plugin package.json bytes.
 func TUIPluginJSON() []byte { return tuiPluginJSON }
 
-// OmOExtensionJS returns the embedded OmO extension.
-func OmOExtensionJS() []byte { return omoExtensionJS }
+// PiExtensionJS returns the embedded extension of pi and OmO.
+func PiExtensionJS() []byte { return piExtensionJS }
 
 // StatusLineJS returns the embedded status line script of Claude Code.
 func StatusLineJS() []byte { return statusLineJS }

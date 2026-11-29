@@ -1,6 +1,6 @@
 # How to choose a coding agent
 
-Each workspace runs one coding agent: OpenCode by default, or Claude Code, GitHub Copilot CLI, OmO or Antigravity CLI. jailoc installs the agent into the workspace image and starts it with its unattended-mode flags by default, because the VM is the security boundary. [`default_args`](#change-the-default-arguments) changes them.
+Each workspace runs one coding agent: OpenCode by default, or Claude Code, GitHub Copilot CLI, OmO, pi or Antigravity CLI. jailoc installs the agent into the workspace image and starts it with its unattended-mode flags by default, because the VM is the security boundary. [`default_args`](#change-the-default-arguments) changes them.
 
 ## Select the agent
 
@@ -17,7 +17,7 @@ jailoc up my-project
 jailoc -w my-project
 ```
 
-Values: `opencode`, `opencode1`, `opencode2`, `claude`, `copilot`, `omo`, `agy`. To switch the agent of a running workspace, change `agent` and run `jailoc restart my-project`; sessions fail with a hint to restart until you do.
+Values: `opencode`, `opencode1`, `opencode2`, `claude`, `copilot`, `omo`, `pi`, `agy`. To switch the agent of a running workspace, change `agent` and run `jailoc restart my-project`; sessions fail with a hint to restart until you do.
 
 `opencode` is an alias of `opencode2`, OpenCode 2. `opencode1` runs OpenCode 1 (`opencode-ai`). The two keep their sessions apart: OpenCode 2 doesn't see the sessions of OpenCode 1, and switching back and forth doesn't mix their databases. Both get a read-only copy of the same `~/.config/opencode`. To keep using OpenCode 1 and its existing sessions:
 
@@ -53,6 +53,7 @@ from_command = "security find-generic-password -s anthropic -w"
 ```
 
 - **GitHub Copilot CLI** (`copilot`) signs in with a device code in the terminal. With no keyring in the VM, jailoc sets `storeTokenPlaintext` in `~/.copilot/settings.json` so Copilot keeps the token in `~/.copilot/config.json`. You can also pass `COPILOT_GITHUB_TOKEN` (or `GH_TOKEN`) as an env secret.
+- **pi** (`pi`) logs in with `/login`. With no browser in the VM, open the printed URL on the host and paste the redirect URL back into pi for Claude Pro/Max and ChatGPT; GitHub Copilot uses a device code. pi keeps the credentials in `~/.pi/agent/auth.json`, its state directory. API keys such as `ANTHROPIC_API_KEY` work as env secrets.
 - **Antigravity CLI** (`agy`) prints a sign-in URL and reads the code back in the terminal, so the login works without a browser in the VM. With no keyring in the VM, it keeps the token in a file in `~/.gemini`, its state directory.
 
 `jailoc down --purge` deletes the state, including logins (not a named profile, below).
