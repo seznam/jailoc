@@ -23,17 +23,29 @@ jailoc proxy install
 jailoc up demo
 ```
 
-Once the app is running in the VM, open `https://web.demo.jailoc.local` in your host browser. There's no port to type. The name `web` picks a guest port; `demo` picks the workspace. The host listener is loopback-only, so this doesn't publish the app on your LAN. Routes don't require a login code by default; use `web = { port = 3000, auth = true }` if you want one.
+Once the app is running in the VM, open `https://web.demo.jailoc.local` (or `http://web.demo.jailoc.local`, which redirects to HTTPS with `307` while keeping path and query) in your host browser. There's no port to type. The name `web` picks a guest port; `demo` picks the workspace. The host listener is loopback-only, so this doesn't publish the app on your LAN. Routes don't require a login code by default; use `web = { port = 3000, auth = true }` to require one, or `https_redirect = false` (per route, per workspace, or in `[defaults.proxy]`) to turn off the HTTP redirect.
 
 ## What the installer changes
 
 Three things have to line up for that URL to work:
 
 - **The name resolves locally.** jailoc writes the configured workspace and route names into a managed block in `/etc/hosts`, leaving unrelated entries alone. Run `jailoc proxy install` again after adding or renaming routes to sync the names. `jailoc reload` applies route changes to a running workspace; it doesn't edit `/etc/hosts`.
-- **Something listens on port 443.** A root-owned listener broker runs as a LaunchDaemon on macOS or a systemd service on Linux. It listens only on IPv4 and IPv6 loopback and hands connections to your unprivileged jailoc proxy over a private socket. The broker doesn't handle TLS or parse HTTP. That separation is why you don't need a firewall redirect or to run the proxy itself as root.
+- **Something listens on ports 80 and 443.** A root-owned listener broker runs as a LaunchDaemon on macOS or a systemd service on Linux. It listens only on IPv4 and IPv6 loopback (on `http_port` and `https_port`, 80 and 443 by default) and hands connections to your unprivileged jailoc proxy over a private socket. The broker doesn't handle TLS or parse HTTP. That separation is why you don't need a firewall redirect or to run the proxy itself as root.
 - **The client trusts the certificate.** jailoc installs its local CA in your macOS login keychain or a supported Linux system trust store, and in supported browser NSS databases when `certutil` is available. The CA and its intermediate are name-constrained to `jailoc.local`; this is still a change to your host's trust settings. On Linux, a successful `curl` doesn't mean Firefox or Chromium trusts the CA. If the browser still warns, check the [browser trust setup](../how-to/proxy-routes.md#install-the-host-setup).
 
 This is traffic **from the host browser into a configured guest service**, not a change to the network rules that govern where your agent can connect from the VM.
+
+## Custom ports and running without a system service
+
+If ports 80 and 443 are taken—or you don't want a persistent root service—set unprivileged ports in the top-level `[proxy]` table:
+
+```toml
+[proxy]
+http_port = 8080
+https_port = 8081
+```
+
+With high ports, `jailoc proxy` binds them directly as your user (no `jailoc proxy install`, no `sudo`, and no port forwards), and URLs carry the port (`https://web.demo.jailoc.local:8081`). Pass `jailoc proxy --foreground` if you don't want a background process either—`Ctrl+C` stops it cleanly. Browsers still need `/etc/hosts` and CA trust, while `curl --cacert ... --resolve ...` works without touching any host setting. If you do use the listener broker with custom ports, re-run `jailoc proxy install` after changing them so the service picks up the new ports.
 
 ## Check the proxy without checking the app
 
