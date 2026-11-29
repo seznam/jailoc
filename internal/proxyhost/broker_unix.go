@@ -406,7 +406,12 @@ type brokerGateway struct {
 
 	mu       sync.Mutex
 	inFlight int
-	unacked  int       // sent and not yet acknowledged
+	// unacked holds the broker's copies of sent TCP connections until the
+	// gateway acknowledges them. Keeping a reference open across transit
+	// prevents XNU's unp_gc from flushing a socket whose only remaining
+	// reference sits in an unreceived SCM_RIGHTS message.
+	unacked  []*net.TCPConn
+	detached bool
 	progress time.Time // last acknowledgement, or when inFlight left zero
 	notify   chan struct{}
 }
@@ -433,23 +438,39 @@ func (g *brokerGateway) reserve(limit int) (bool, <-chan struct{}) {
 	return true, nil
 }
 
-func (g *brokerGateway) markSent() {
+func (g *brokerGateway) markSent(c *net.TCPConn) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.unacked++
+	if g.detached {
+		return false
+	}
+	g.unacked = append(g.unacked, c)
+	return true
 }
 
-func (g *brokerGateway) ack(n int) error {
+func (g *brokerGateway) ack(n int) ([]*net.TCPConn, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if n > g.unacked {
-		return fmt.Errorf("gateway acknowledged %d descriptors, %d were outstanding", n, g.unacked)
+	if n > len(g.unacked) {
+		return nil, fmt.Errorf("gateway acknowledged %d descriptors, %d were outstanding", n, len(g.unacked))
 	}
-	g.unacked -= n
+	acked := append([]*net.TCPConn(nil), g.unacked[:n]...)
+	rest := copy(g.unacked, g.unacked[n:])
+	clear(g.unacked[rest:])
+	g.unacked = g.unacked[:rest]
 	g.inFlight -= n
 	g.progress = time.Now()
 	g.signalLocked()
-	return nil
+	return acked, nil
+}
+
+func (g *brokerGateway) drainUnacked() []*net.TCPConn {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.detached = true
+	rem := g.unacked
+	g.unacked = nil
+	return rem
 }
 
 // detach ends an attachment once. Clearing b.active happens under b.mu, the
@@ -464,6 +485,9 @@ func (b *Broker) detach(g *brokerGateway, cause error) {
 			b.active = nil
 		}
 		b.mu.Unlock()
+		for _, c := range g.drainUnacked() {
+			b.closeTCPConn(c, "unacknowledged connection")
+		}
 		for {
 			select {
 			case c := <-g.queue:
@@ -498,9 +522,13 @@ func (b *Broker) readAcks(g *brokerGateway) {
 			}
 		}
 		if n > 0 {
-			if aerr := g.ack(n); aerr != nil {
+			acked, aerr := g.ack(n)
+			if aerr != nil {
 				b.detach(g, fmt.Errorf("protocol violation: %w", aerr))
 				return
+			}
+			for _, c := range acked {
+				b.closeTCPConn(c, "broker copy of connection")
 			}
 		}
 		if err != nil {
@@ -518,19 +546,21 @@ func (b *Broker) readAcks(g *brokerGateway) {
 	}
 }
 
-// sendConns passes queued connections to the gateway and closes the
-// broker's copy of each one.
+// sendConns passes queued connections to the gateway. Each broker copy stays
+// open in g.unacked until readAcks receives its acknowledgement or detach runs.
 func (b *Broker) sendConns(g *brokerGateway) {
 	for {
 		select {
 		case <-g.done:
 			return
 		case c := <-g.queue:
-			err := b.sendConn(g, c)
-			if cerr := c.Close(); cerr != nil {
-				err = errors.Join(err, fmt.Errorf("close broker copy of connection: %w", cerr))
+			// Register before the write: the gateway may acknowledge before
+			// WriteMsgUnix returns here.
+			if !g.markSent(c) {
+				b.closeTCPConn(c, "undelivered connection")
+				return
 			}
-			if err != nil {
+			if err := b.sendConn(g, c); err != nil {
 				b.detach(g, err)
 				return
 			}
@@ -546,9 +576,6 @@ func (b *Broker) sendConn(g *brokerGateway, c *net.TCPConn) error {
 	if err != nil {
 		return fmt.Errorf("connection descriptor: %w", err)
 	}
-	// Counted before the write: the gateway may acknowledge before
-	// WriteMsgUnix returns here.
-	g.markSent()
 	var n, oobn, want int
 	var werr error
 	if err := rc.Control(func(fd uintptr) {
