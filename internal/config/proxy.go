@@ -20,9 +20,65 @@ var proxyLabelRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 // ValidProxyLabel reports whether s is a canonical lowercase single DNS label.
 func ValidProxyLabel(s string) bool { return proxyLabelRe.MatchString(s) }
 
+// Default proxy listener ports. The HTTP port redirects to the HTTPS port.
+const (
+	DefaultProxyHTTPPort  = 80
+	DefaultProxyHTTPSPort = 443
+)
+
+// ProxyConfig is the top-level [proxy] table: the host ports the proxy
+// listens on. An unset port uses its default (see Ports).
+type ProxyConfig struct {
+	HTTPPort  *int `toml:"http_port,omitempty"`
+	HTTPSPort *int `toml:"https_port,omitempty"`
+}
+
+// ProxyPorts are the effective host ports of the proxy listeners.
+type ProxyPorts struct {
+	HTTP, HTTPS int
+}
+
+// Ports returns the configured ports with defaults for unset ones.
+func (c ProxyConfig) Ports() ProxyPorts {
+	return ProxyPorts{
+		HTTP:  portOr(c.HTTPPort, DefaultProxyHTTPPort),
+		HTTPS: portOr(c.HTTPSPort, DefaultProxyHTTPSPort),
+	}
+}
+
+func portOr(p *int, def int) int {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+// validate checks every configured port is 1-65535 and that the HTTP and
+// HTTPS ports differ.
+func (c ProxyConfig) validate() error {
+	for _, f := range []struct {
+		key string
+		p   *int
+	}{
+		{"http_port", c.HTTPPort},
+		{"https_port", c.HTTPSPort},
+	} {
+		if f.p != nil && (*f.p < 1 || *f.p > 65535) {
+			return fmt.Errorf("proxy: %s %d out of range 1-65535", f.key, *f.p)
+		}
+	}
+	p := c.Ports()
+	if p.HTTP == p.HTTPS {
+		return fmt.Errorf("proxy: http_port and https_port must differ, both are %d", p.HTTP)
+	}
+	return nil
+}
+
 // ProxyDefaults is [defaults.proxy]: default proxy settings for all workspaces.
+// Redirect (https_redirect), when unset, means true.
 type ProxyDefaults struct {
-	Auth *bool `toml:"auth,omitempty"`
+	Auth     *bool `toml:"auth,omitempty"`
+	Redirect *bool `toml:"https_redirect,omitempty"`
 }
 
 // Get returns d, or a zero ProxyDefaults when d is nil.
@@ -34,17 +90,22 @@ func (d *ProxyDefaults) Get() ProxyDefaults {
 }
 
 // ProxyRoute is one entry in [workspaces.<name>.proxy]: an integer guest port
-// (`app = 3000`) or a table (`app = { port = 3000, auth = true }`).
+// (`app = 3000`) or a table (`app = { port = 3000, auth = true, https_redirect = false }`).
+// Redirect (https_redirect), when unset, inherits; the final default is true.
 type ProxyRoute struct {
-	Port int   `toml:"port"`
-	Auth *bool `toml:"auth,omitempty"`
+	Port     int   `toml:"port"`
+	Auth     *bool `toml:"auth,omitempty"`
+	Redirect *bool `toml:"https_redirect,omitempty"`
 }
 
-// ProxyTable is [workspaces.<name>.proxy]: an optional workspace-wide auth
-// default (`auth = true/false`) and the named routes.
+// ProxyTable is [workspaces.<name>.proxy]: optional workspace-wide auth and
+// redirect defaults (`auth = true/false`, `https_redirect = true/false`) and the
+// named routes. Only a boolean value under https_redirect is the redirect
+// default; a route named "redirect" is an ordinary route.
 type ProxyTable struct {
-	Auth   *bool                 `toml:"auth,omitempty"`
-	Routes map[string]ProxyRoute `toml:"routes,omitempty"`
+	Auth     *bool                 `toml:"auth,omitempty"`
+	Redirect *bool                 `toml:"https_redirect,omitempty"`
+	Routes   map[string]ProxyRoute `toml:"routes,omitempty"`
 }
 
 // Get returns p, or a zero ProxyTable when p is nil.
@@ -67,12 +128,31 @@ func ProxyMap(m map[string]int) *ProxyTable {
 	return &ProxyTable{Routes: routes}
 }
 
+// marshalProxyRoute encodes a route as a bare port, or as an inline table when
+// it overrides auth or redirect.
+func marshalProxyRoute(r ProxyRoute) string {
+	if r.Auth == nil && r.Redirect == nil {
+		return strconv.Itoa(r.Port)
+	}
+	fields := []string{fmt.Sprintf("port = %d", r.Port)}
+	if r.Auth != nil {
+		fields = append(fields, fmt.Sprintf("auth = %t", *r.Auth))
+	}
+	if r.Redirect != nil {
+		fields = append(fields, fmt.Sprintf("https_redirect = %t", *r.Redirect))
+	}
+	return "{ " + strings.Join(fields, ", ") + " }"
+}
+
 // MarshalTOML encodes the proxy table with route names directly under proxy so
 // Encode, WriteRaw and ValidateCopy round-trip cleanly.
 func (p ProxyTable) MarshalTOML() ([]byte, error) {
 	var parts []string
 	if p.Auth != nil {
 		parts = append(parts, fmt.Sprintf("auth = %t", *p.Auth))
+	}
+	if p.Redirect != nil {
+		parts = append(parts, fmt.Sprintf("https_redirect = %t", *p.Redirect))
 	}
 	names := make([]string, 0, len(p.Routes))
 	for name := range p.Routes {
@@ -85,17 +165,14 @@ func (p ProxyTable) MarshalTOML() ([]byte, error) {
 		if ValidProxyLabel(name) {
 			key = name
 		}
-		if r.Auth == nil {
-			parts = append(parts, fmt.Sprintf("%s = %d", key, r.Port))
-		} else {
-			parts = append(parts, fmt.Sprintf("%s = { port = %d, auth = %t }", key, r.Port, *r.Auth))
-		}
+		parts = append(parts, key+" = "+marshalProxyRoute(r))
 	}
 	return []byte("{ " + strings.Join(parts, ", ") + " }"), nil
 }
 
 // UnmarshalTOML decodes a [workspaces.<name>.proxy] table containing optional
-// `auth = bool` and route entries (`<name> = 3000` or `<name> = { port = 3000, auth = true }`).
+// `auth = bool`, `https_redirect = bool` and route entries (`<name> = 3000` or
+// `<name> = { port = 3000, auth = true, https_redirect = false }`).
 func (p *ProxyTable) UnmarshalTOML(v any) error {
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -109,6 +186,12 @@ func (p *ProxyTable) UnmarshalTOML(v any) error {
 				return fmt.Errorf("proxy.auth must be a boolean, got %T", raw)
 			}
 			p.Auth = &b
+			continue
+		}
+		// A non-boolean "https_redirect" decodes as a route of that name, which
+		// validation rejects: underscores are not valid in a route label.
+		if b, ok := raw.(bool); ok && k == "https_redirect" {
+			p.Redirect = &b
 			continue
 		}
 		switch val := raw.(type) {
@@ -132,8 +215,14 @@ func (p *ProxyTable) UnmarshalTOML(v any) error {
 						return fmt.Errorf("proxy.%s.auth must be a boolean, got %T", k, fv)
 					}
 					route.Auth = &b
+				case "https_redirect":
+					b, ok := fv.(bool)
+					if !ok {
+						return fmt.Errorf("proxy.%s.https_redirect must be a boolean, got %T", k, fv)
+					}
+					route.Redirect = &b
 				default:
-					return fmt.Errorf("proxy.%s: unknown field %q (allowed: port, auth)", k, field)
+					return fmt.Errorf("proxy.%s: unknown field %q (allowed: port, auth, https_redirect)", k, field)
 				}
 			}
 			if !hasPort {
@@ -141,7 +230,7 @@ func (p *ProxyTable) UnmarshalTOML(v any) error {
 			}
 			p.Routes[k] = route
 		default:
-			return fmt.Errorf("proxy.%s must be a port number or { port = ..., auth = ... }, got %T", k, raw)
+			return fmt.Errorf("proxy.%s must be a port number or { port = ..., auth = ..., https_redirect = ... }, got %T", k, raw)
 		}
 	}
 	return nil

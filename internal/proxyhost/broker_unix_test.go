@@ -94,10 +94,13 @@ type brkHarness struct {
 // filled in; the caller sets OwnerUID and limits.
 func brkStart(t *testing.T, cfg BrokerConfig, networks ...string) *brkHarness {
 	t.Helper()
-	if len(networks) == 0 {
+	if len(networks) == 0 && len(cfg.Listeners) == 0 {
 		networks = []string{"tcp4"}
 	}
 	h := &brkHarness{path: filepath.Join(brkDir(t), "b.sock"), done: make(chan error, 1)}
+	for _, ln := range cfg.Listeners {
+		h.addrs = append(h.addrs, ln.Addr().(*net.TCPAddr))
+	}
 	for _, network := range networks {
 		ln := brkLoopback(t, network)
 		cfg.Listeners = append(cfg.Listeners, ln)
@@ -1284,4 +1287,86 @@ func brkChmod(t *testing.T, path string, mode os.FileMode) {
 			t.Errorf("restore mode of %s: %v", path, err)
 		}
 	})
+}
+
+func TestBrokerHoldsTCPCopyUntilAckOrDetach(t *testing.T) {
+	t.Parallel()
+	h := brkStart(t, BrokerConfig{OwnerUID: brkUID(), StallTimeout: 5 * time.Second}, "tcp4")
+	uc, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: h.path, Net: "unix"})
+	if err != nil {
+		t.Fatalf("DialUnix: %v", err)
+	}
+	defer func() { _ = uc.Close() }()
+	if err := uc.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("SetDeadline: %v", err)
+	}
+	status, fds, err := readBrokerFrame(uc)
+	if err != nil || status != brokerStatusAttached || len(fds) != 0 {
+		t.Fatalf("attach status = (%q, %v, %v), want (%q, nil, nil)", status, fds, err, brokerStatusAttached)
+	}
+
+	c1, err := net.DialTCP("tcp4", nil, h.addrs[0])
+	if err != nil {
+		t.Fatalf("DialTCP c1: %v", err)
+	}
+	defer func() { _ = c1.Close() }()
+	frame1, fds1, err := readBrokerFrame(uc)
+	if err != nil || frame1 != brokerFrameConn || len(fds1) != 1 {
+		t.Fatalf("frame1 = (%q, %v, %v), want (%q, 1 fd, nil)", frame1, fds1, err, brokerFrameConn)
+	}
+	if err := unix.Close(fds1[0]); err != nil {
+		t.Fatalf("close gateway fd1: %v", err)
+	}
+
+	c2, err := net.DialTCP("tcp4", nil, h.addrs[0])
+	if err != nil {
+		t.Fatalf("DialTCP c2: %v", err)
+	}
+	defer func() { _ = c2.Close() }()
+	frame2, fds2, err := readBrokerFrame(uc)
+	if err != nil || frame2 != brokerFrameConn || len(fds2) != 1 {
+		t.Fatalf("frame2 = (%q, %v, %v), want (%q, 1 fd, nil)", frame2, fds2, err, brokerFrameConn)
+	}
+	if err := unix.Close(fds2[0]); err != nil {
+		t.Fatalf("close gateway fd2: %v", err)
+	}
+
+	assertStillOpen := func(name string, c *net.TCPConn) {
+		t.Helper()
+		if err := c.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+			t.Fatalf("%s SetReadDeadline: %v", name, err)
+		}
+		var b [1]byte
+		_, err := c.Read(b[:])
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("%s closed before broker released its copy: %v", name, err)
+		}
+	}
+	assertClosed := func(name string, c *net.TCPConn) {
+		t.Helper()
+		if err := c.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatalf("%s SetReadDeadline: %v", name, err)
+		}
+		var b [1]byte
+		if _, err := c.Read(b[:]); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("%s stayed open after broker release: %v", name, err)
+		}
+	}
+
+	// Neither peer closes while the broker still holds its unacknowledged copies.
+	assertStillOpen("c1", c1)
+	assertStillOpen("c2", c2)
+
+	// ACKing the first descriptor closes only the broker's copy of c1.
+	if _, err := uc.Write([]byte{brokerFrameAck}); err != nil {
+		t.Fatalf("write ack 1: %v", err)
+	}
+	assertClosed("c1", c1)
+	assertStillOpen("c2", c2)
+
+	// Detaching closes the remaining unacknowledged copy of c2.
+	if err := uc.Close(); err != nil {
+		t.Fatalf("close gateway: %v", err)
+	}
+	assertClosed("c2", c2)
 }
