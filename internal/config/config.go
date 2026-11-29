@@ -77,7 +77,6 @@ agent_endpoints = [
   "openrouter.ai",
   "opencode.ai",
   "*.opencode.ai",
-  "models.dev",
 ]
 
 [[defaults.network.rules]]

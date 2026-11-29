@@ -488,7 +488,7 @@ In addition to `[[defaults.network.rules]]` and `[[workspaces.<name>.network.rul
 
 Allow, `proto = "tcp"`, `ports = [443]`, to the coding agent's model and auth endpoints. A matching `deny` rule still overrides it.
 
-- `opencode`, `opencode1`, `opencode2`, `omo`, `pi`: the hosts in [`agent_endpoints`](#defaultsnetwork); added only when the list is non-empty. The setup wizard and `jailoc migrate` ask which model providers to allow (all selected by default; `--yes` takes all) and write the endpoints of those providers, plus `models.dev` for OpenCode and OmO. The endpoints come from the agent being configured, so a list written for OpenCode lacks the extra login hosts of `pi`.
+- `opencode`, `opencode1`, `opencode2`, `omo`, `pi`: the hosts in [`agent_endpoints`](#defaultsnetwork); added only when the list is non-empty. The setup wizard and `jailoc migrate` ask which model providers to allow (all selected by default; `--yes` takes all) and write the endpoints of those providers. The endpoints come from the agent being configured, so a list written for OpenCode lacks the extra login hosts of `pi`.
 - `claude`, `copilot`, `agy`: the built-in endpoints below; `agent_endpoints` does not apply.
 
 Endpoints per `agent`:
@@ -500,7 +500,6 @@ Endpoints per `agent`:
     - `github-copilot`: `api.githubcopilot.com`, `*.githubcopilot.com`
     - `openrouter`: `openrouter.ai`
     - `opencode`: `opencode.ai`, `*.opencode.ai`
-    - every selection: `models.dev`
 - `pi`, per model provider (the extra hosts are the Claude Pro/Max token exchange and the GitHub device login):
     - `anthropic`: `api.anthropic.com`, `platform.claude.com`
     - `openai`: `api.openai.com`, `auth.openai.com`, `chatgpt.com`
@@ -826,13 +825,15 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 
 | `agent` | Variables |
 |---------|-----------|
-| `opencode2` | `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_CLI_CONFIG_CONTENT` |
-| `opencode1` | `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_TUI_CONFIG` |
+| `opencode2` | `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1`, `OPENCODE_CLI_CONFIG_CONTENT` |
+| `opencode1` | `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1`, `OPENCODE_TUI_CONFIG` |
 | `claude` | `CLAUDE_CONFIG_DIR=/home/agent/.claude`, `CLAUDE_CODE_SANDBOXED=1`, `DISABLE_AUTOUPDATER=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` |
 | `copilot` | `COPILOT_AUTO_UPDATE=false` |
-| `omo` | `PI_SKIP_VERSION_CHECK=1`, `OMO_RUNTIME=node` |
-| `pi` | `PI_SKIP_VERSION_CHECK=1` |
+| `omo` | `PI_OFFLINE=1`, `OMO_DISABLE_TELEMETRY=1`, `OMO_RUNTIME=node` |
+| `pi` | `PI_OFFLINE=1` |
 | `agy` | `AGY_CLI_DISABLE_AUTO_UPDATE=1` |
+
+The update, model catalog and telemetry switches keep each agent within its [`agent` rule](#ruleagent): OpenCode uses the models.dev snapshot it ships, and pi and OmO use their shipped model data instead of the pi.dev catalog.
 
 **Optional default arguments**
 
@@ -1475,7 +1476,7 @@ Each entry must be `KEY=VALUE` with a non-empty key.
 Reserved keys, which jailoc sets itself:
 
 - `JAILOC`, `JAILOC_WORKSPACE`, `NODE_USE_SYSTEM_CA`, `SSH_AUTH_SOCK`
-- the agent variables listed in [Coding agents](#coding-agents) for every agent: `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_TUI_CONFIG`, `OPENCODE_CLI_CONFIG_CONTENT`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_SANDBOXED`, `DISABLE_AUTOUPDATER`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `COPILOT_AUTO_UPDATE`, `PI_SKIP_VERSION_CHECK`, `OMO_RUNTIME`, `AGY_CLI_DISABLE_AUTO_UPDATE`
+- the agent variables listed in [Coding agents](#coding-agents) for every agent: `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`, `OPENCODE_TUI_CONFIG`, `OPENCODE_CLI_CONFIG_CONTENT`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_SANDBOXED`, `DISABLE_AUTOUPDATER`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `COPILOT_AUTO_UPDATE`, `PI_OFFLINE`, `OMO_DISABLE_TELEMETRY`, `OMO_RUNTIME`, `AGY_CLI_DISABLE_AUTO_UPDATE`
 
 ### `env_file`
 

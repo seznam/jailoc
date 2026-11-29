@@ -81,7 +81,7 @@ The `agent` rule allows the coding agent's model and auth endpoints on TCP 443. 
 
 ```toml
 [defaults.network]
-agent_endpoints = ["api.anthropic.com", "models.dev"]
+agent_endpoints = ["api.anthropic.com"]
 ```
 
 `jailoc traffic` then shows connections to the other providers as denied. A workspace's `[workspaces.<name>.network]` `agent_endpoints` replaces the defaults list. Without `agent_endpoints`, or with `[]`, an OpenCode, OmO or pi workspace has no `agent` rule, so the agent needs your own allow rules. To block a provider of Claude Code, Copilot CLI or Antigravity, add a `deny` rule. See [`rule=agent`](../reference/configuration.md#ruleagent) for each agent's endpoints.

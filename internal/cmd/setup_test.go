@@ -216,7 +216,7 @@ func TestRunSetupFirstTimeAndWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadFrom: %v", err)
 		}
-		wantEndpoints := []string{"api.anthropic.com", "api.openai.com", "auth.openai.com", "chatgpt.com", "models.dev"}
+		wantEndpoints := []string{"api.anthropic.com", "api.openai.com", "auth.openai.com", "chatgpt.com"}
 		if got := cfg.Defaults.Network.Get().AgentEndpoints; !slices.Equal(got, wantEndpoints) {
 			t.Errorf("agent_endpoints = %v, want %v", got, wantEndpoints)
 		}
@@ -586,7 +586,7 @@ func TestProviderSummary(t *testing.T) {
 		want     string
 	}{
 		{"opencode", nil, "all (anthropic, openai, google, github-copilot, openrouter, opencode)"},
-		{"opencode", []string{}, "none (models.dev only)"},
+		{"opencode", []string{}, "none"},
 		{"pi", []string{}, "none"},
 		{"pi", []string{"openrouter", "anthropic"}, "anthropic, openrouter"},
 	}

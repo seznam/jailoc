@@ -53,7 +53,7 @@ from_command = "security find-generic-password -s anthropic -w"
 ```
 
 - **GitHub Copilot CLI** (`copilot`) signs in with a device code in the terminal. With no keyring in the VM, jailoc sets `storeTokenPlaintext` in `~/.copilot/settings.json` so Copilot keeps the token in `~/.copilot/config.json`. You can also pass `COPILOT_GITHUB_TOKEN` (or `GH_TOKEN`) as an env secret.
-- **pi** (`pi`) logs in with `/login`. With no browser in the VM, open the printed URL on the host and paste the redirect URL back into pi for Claude Pro/Max and ChatGPT; GitHub Copilot uses a device code. pi keeps the credentials in `~/.pi/agent/auth.json`, its state directory. API keys such as `ANTHROPIC_API_KEY` work as env secrets.
+- **pi** (`pi`) logs in with `/login`. With no browser in the VM, open the printed URL on the host and paste the redirect URL back into pi for Claude Pro/Max and ChatGPT; GitHub Copilot uses a device code. pi keeps the credentials in `~/.pi/agent/auth.json`, its state directory. API keys such as `ANTHROPIC_API_KEY` work as env secrets. pi runs with `PI_OFFLINE=1`: it uses the model list it ships and `pi install` fetches no packages, so put extensions and skills in `~/.pi/agent` on the host, where `import_agent_config` picks them up.
 - **Antigravity CLI** (`agy`) prints a sign-in URL and reads the code back in the terminal, so the login works without a browser in the VM. With no keyring in the VM, it keeps the token in a file in `~/.gemini`, its state directory.
 
 `jailoc down --purge` deletes the state, including logins (not a named profile, below).

@@ -345,16 +345,13 @@ func (a workspaceSetupAnswers) summary(configPath string, raw []byte) string {
 }
 
 // providerSummary describes the providers of h selected in the wizard: all,
-// none with the endpoints every provider needs, or the selected names.
+// none or the selected names.
 func providerSummary(h agent.Harness, selected []string) string {
 	p := normalizeProviders(h, selected)
 	switch {
 	case p == nil:
 		return fmt.Sprintf("all (%s)", strings.Join(h.ProviderNames(), ", "))
 	case len(p) == 0:
-		if shared, err := h.ProviderEndpoints(p); err == nil && len(shared) > 0 {
-			return fmt.Sprintf("none (%s only)", strings.Join(shared, ", "))
-		}
 		return "none"
 	default:
 		return strings.Join(p, ", ")

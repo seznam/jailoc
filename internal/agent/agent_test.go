@@ -231,8 +231,8 @@ func TestProviderEndpoints(t *testing.T) {
 		wantErr string
 	}{
 		{name: "empty selects all", answer: "", want: h.Endpoints},
-		{name: "one provider keeps shared endpoints", answer: "anthropic", want: []string{"api.anthropic.com", "models.dev"}},
-		{name: "several providers in endpoint order", answer: "OpenAI, anthropic anthropic", want: []string{"api.anthropic.com", "api.openai.com", "auth.openai.com", "chatgpt.com", "models.dev"}},
+		{name: "one provider keeps shared endpoints", answer: "anthropic", want: []string{"api.anthropic.com"}},
+		{name: "several providers in endpoint order", answer: "OpenAI, anthropic anthropic", want: []string{"api.anthropic.com", "api.openai.com", "auth.openai.com", "chatgpt.com"}},
 		{name: "unknown provider", answer: "anthropic,mistral", wantErr: `unknown provider "mistral"`},
 	}
 	for _, tc := range tests {

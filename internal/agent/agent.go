@@ -280,10 +280,6 @@ var llmProviders = []Provider{
 	{Name: "opencode", Endpoints: []string{"opencode.ai", "*.opencode.ai"}},
 }
 
-// llmEndpoints are the model and auth endpoints of llmProviders plus the
-// models.dev model catalog that OpenCode loads with every provider.
-var llmEndpoints = append(providerEndpoints(llmProviders), "models.dev")
-
 // piProviders are the model providers of pi, named after its provider IDs,
 // with the hosts its account logins use: the Claude Pro/Max token exchange,
 // the ChatGPT login and the GitHub device flow with its Copilot token.
@@ -371,7 +367,9 @@ var harnesses = []Harness{
 		Version:  "1.19.5",
 		Continue: "--continue",
 		Resume:   "--session",
-		Env:      []string{"OPENCODE_DISABLE_AUTOUPDATE=1"},
+		// OPENCODE_DISABLE_MODELS_FETCH keeps OpenCode on the models.dev
+		// snapshot it ships, so it needs no models.dev endpoint.
+		Env: []string{"OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_MODELS_FETCH=1"},
 		State: []StateDir{
 			{Name: "opencode-data", Path: "/home/agent/.local/share/opencode"},
 			{Name: "opencode-state", Path: "/home/agent/.local/state/opencode"},
@@ -385,7 +383,7 @@ var harnesses = []Harness{
 		ConfigDir:         openCodeConfigDir,
 		ConfigGitignore:   openCodeConfigGitignore,
 		Installs:          openCode1Installs,
-		Endpoints:         llmEndpoints,
+		Endpoints:         providerEndpoints(llmProviders),
 		ExplicitEndpoints: true,
 		Providers:         llmProviders,
 		Diagnose:          []string{openCodePrintLogsFlag},
@@ -403,7 +401,7 @@ var harnesses = []Harness{
 		// environment, secrets included.
 		RequiredArgs: []string{"--standalone"},
 		DefaultArgs:  []string{"--auto"},
-		Env:          []string{"OPENCODE_DISABLE_AUTOUPDATE=1"},
+		Env:          []string{"OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_MODELS_FETCH=1"},
 		// Separate from OpenCode 1: both keep their database in the same
 		// guest paths, in incompatible formats.
 		State: []StateDir{
@@ -414,7 +412,7 @@ var harnesses = []Harness{
 		TUIPlugin:         OpenCode2TUI,
 		ConfigDir:         openCodeConfigDir,
 		ConfigGitignore:   openCodeConfigGitignore,
-		Endpoints:         llmEndpoints,
+		Endpoints:         providerEndpoints(llmProviders),
 		ExplicitEndpoints: true,
 		Providers:         llmProviders,
 		Diagnose:          []string{"--standalone", openCodePrintLogsFlag},
@@ -487,7 +485,9 @@ var harnesses = []Harness{
 		Resume:      "--session",
 		DefaultArgs: []string{"--permission-preset", "full-access"},
 		// The image runs Node.js; OMO_RUNTIME=node silences the Bun notice.
-		Env:   []string{"PI_SKIP_VERSION_CHECK=1", "OMO_RUNTIME=node"},
+		// OmO runs on senpi, a pi fork: PI_OFFLINE turns off its pi.dev
+		// model catalog, version check and package updates.
+		Env:   []string{"PI_OFFLINE=1", "OMO_DISABLE_TELEMETRY=1", "OMO_RUNTIME=node"},
 		State: []StateDir{{Name: "omo", Path: "/home/agent/.omo"}},
 		// OmO binds Unix sockets under ~/.omo/agent/rpc/ (TUI control
 		// endpoint and RPC host shards). Mount it as tmpfs so sockets
@@ -496,7 +496,7 @@ var harnesses = []Harness{
 		TmpfsDirs:         []string{"/home/agent/.omo/agent/rpc"},
 		ConfigFiles:       omoConfig,
 		TUIPlugin:         PiExtension,
-		Endpoints:         llmEndpoints,
+		Endpoints:         providerEndpoints(llmProviders),
 		ExplicitEndpoints: true,
 		Providers:         llmProviders,
 	},
@@ -511,10 +511,10 @@ var harnesses = []Harness{
 		// pi does not ask before tool calls; --approve trusts the project's
 		// .pi extensions, settings and MCP servers without the trust prompt.
 		DefaultArgs: []string{"--approve"},
-		// The image pins pi; the version check would only offer pi update.
-		Env: []string{"PI_SKIP_VERSION_CHECK=1"},
-		// ~/.pi/agent holds settings, auth.json, sessions, trust decisions
-		// and the packages pi install adds.
+		// PI_OFFLINE keeps pi on the model data it ships and turns off the
+		// pi.dev model catalog, the version check and package installs.
+		Env: []string{"PI_OFFLINE=1"},
+		// ~/.pi/agent holds settings, auth.json, sessions and trust decisions.
 		State: []StateDir{{Name: "pi", Path: "/home/agent/.pi"}},
 		// Not settings.json: pi writes the selected model, installed
 		// packages and other preferences there.
