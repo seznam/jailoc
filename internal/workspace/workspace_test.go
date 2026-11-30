@@ -2244,16 +2244,16 @@ func TestResolveProxyPorts(t *testing.T) {
 		proxy config.ProxyConfig
 		want  config.ProxyPorts
 	}{
-		{name: "zero config uses defaults", want: config.ProxyPorts{HTTP: 80, HTTPS: 443}},
+		{name: "zero config uses defaults", want: config.ProxyPorts{HTTP: 80, HTTPS: 443, DNS: 5399}},
 		{
 			name:  "configured ports",
 			proxy: config.ProxyConfig{HTTPPort: new(8080), HTTPSPort: new(8443)},
-			want:  config.ProxyPorts{HTTP: 8080, HTTPS: 8443},
+			want:  config.ProxyPorts{HTTP: 8080, HTTPS: 8443, DNS: 5399},
 		},
 		{
 			name:  "partly configured",
 			proxy: config.ProxyConfig{HTTPSPort: new(8443)},
-			want:  config.ProxyPorts{HTTP: 80, HTTPS: 8443},
+			want:  config.ProxyPorts{HTTP: 80, HTTPS: 8443, DNS: 5399},
 		},
 	}
 	for _, tt := range tests {

@@ -770,11 +770,12 @@ func startProxyRunArgs(t *testing.T, handler http.Handler, cfgTOML, host string,
 	t.Setenv("HOME", home)
 	cfgPath := filepath.Join(home, "config.toml")
 	// The redirect binds http_port, and the default one is privileged or
-	// taken on the test host. A test that configures the [proxy] table
-	// itself picks its own ports.
+	// taken on the test host, as may be the default dns_port. A test that
+	// configures the [proxy] table itself picks its own ports.
 	cfgPrefix := ""
 	if !strings.Contains(cfgTOML, "[proxy]") {
-		cfgPrefix = fmt.Sprintf("[proxy]\nhttp_port = %d\n\n", freeLoopbackPort(t))
+		httpPort := freeLoopbackPort(t)
+		cfgPrefix = fmt.Sprintf("[proxy]\nhttp_port = %d\ndns_port = %d\n\n", httpPort, freeDNSPort(t, httpPort))
 	}
 	cfgTOML = cfgPrefix + cfgTOML
 	if err := os.WriteFile(cfgPath, []byte(cfgTOML), 0o600); err != nil {

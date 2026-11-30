@@ -46,8 +46,14 @@ type proxyState struct {
 	// The ports are the [proxy] ports the proxy started with: the browser
 	// authority ports, which a standalone proxy binds too. A state from
 	// before they were configurable has none, and served 443.
-	HTTPPort      int                 `json:"http_port,omitempty"`
-	HTTPSPort     int                 `json:"https_port,omitempty"`
+	HTTPPort  int `json:"http_port,omitempty"`
+	HTTPSPort int `json:"https_port,omitempty"`
+	// DNSPort is the configured [proxy] dns_port, recorded even when the
+	// proxy could not bind it; DNSListen is the loopback address its DNS
+	// listener (UDP and TCP) is bound to, empty when the bind failed. A state
+	// from before the DNS listener has neither.
+	DNSPort       int                 `json:"dns_port,omitempty"`
+	DNSListen     string              `json:"dns_listen,omitempty"`
 	CACert        string              `json:"ca_cert,omitempty"`
 	Config        string              `json:"config,omitempty"`
 	ControlSocket string              `json:"control_socket"`
@@ -77,13 +83,19 @@ func (st proxyState) portChanges(want config.ProxyPorts) []string {
 		if want.HTTPS != config.DefaultProxyHTTPSPort {
 			changed = append(changed, "https_port")
 		}
-		return changed
+		// It also predates the DNS listener: only a restart starts one.
+		return append(changed, "dns_port")
 	}
 	if st.HTTPPort != want.HTTP {
 		changed = append(changed, "http_port")
 	}
 	if st.HTTPSPort != want.HTTPS {
 		changed = append(changed, "https_port")
+	}
+	// A proxy from before the DNS listener recorded no DNS port and runs no
+	// DNS listener, so it needs a restart whatever dns_port is.
+	if st.DNSPort != want.DNS {
+		changed = append(changed, "dns_port")
 	}
 	return changed
 }
@@ -277,7 +289,10 @@ type proxyManager struct {
 	listen    string
 	// redirectListen is the local address of the HTTP redirect.
 	redirectListen string
-	caCert         string
+	// dnsListen is the address of the DNS listener, empty when it could not
+	// be bound.
+	dnsListen string
+	caCert    string
 	// configPath is the configuration file this proxy loads on every sync.
 	configPath string
 	sockPath   string
@@ -306,6 +321,8 @@ func (m *proxyManager) stateLocked() proxyState {
 		ListenerBroker: m.opts.listenerBroker,
 		HTTPPort:       m.ports.HTTP,
 		HTTPSPort:      m.ports.HTTPS,
+		DNSPort:        m.ports.DNS,
+		DNSListen:      m.dnsListen,
 		CACert:         m.caCert,
 		Config:         m.configPath,
 		ControlSocket:  m.sockPath,
@@ -795,6 +812,12 @@ func printSyncedProxy(w io.Writer, st proxyState, codes map[string]string, filte
 	if st.RedirectListen != "" {
 		_, _ = fmt.Fprintf(w, "HTTP redirect running on %s\n", st.RedirectListen)
 	}
+	switch {
+	case st.DNSListen != "":
+		_, _ = fmt.Fprintf(w, "DNS running on %s (UDP and TCP, answers names under %s)\n", st.DNSListen, proxyDomain)
+	case st.DNSPort != 0:
+		_, _ = fmt.Fprintf(w, "DNS not running: the proxy could not bind 127.0.0.1:%d (names under %s do not resolve via the resolver; free the port, or change [proxy] dns_port and run `jailoc proxy install` again; then restart the proxy with `jailoc proxy stop` and `jailoc proxy`)\n", st.DNSPort, proxyDomain)
+	}
 	if st.CACert != "" {
 		home, _ := os.UserHomeDir()
 		_, _ = fmt.Fprintf(w, "CA certificate: %s\n", shortenHome(st.CACert, home))
@@ -885,7 +908,7 @@ func autoManageProxyOnUp(ctx context.Context, ws *workspace.Resolved, out, errw 
 				return
 			}
 			printSyncedProxy(out, resp.State, resp.Codes, []string{ws.Name})
-			warnMissingProxyHosts(errw, ws)
+			warnProxyNameResolution(errw, ws)
 			return
 		}
 	}
@@ -893,7 +916,7 @@ func autoManageProxyOnUp(ctx context.Context, ws *workspace.Resolved, out, errw 
 		_, _ = color.New(color.FgYellow).Fprintf(errw, "WARNING: could not start background proxy (%v); run `jailoc proxy %s`\n", err, ws.Name)
 		return
 	}
-	warnMissingProxyHosts(errw, ws)
+	warnProxyNameResolution(errw, ws)
 }
 
 // warnMissingProxyHosts warns on errw when /etc/hosts lacks a host name of
@@ -940,7 +963,11 @@ func proxyStatusLabel(ws *workspace.Resolved) string {
 	}
 	if st != nil {
 		if _, ok := st.Workspaces[ws.Name]; ok {
-			return fmt.Sprintf("running on %s (pid %d); %s", st.Listen, st.PID, strings.Join(urls, ", "))
+			label := fmt.Sprintf("running on %s (pid %d); %s", st.Listen, st.PID, strings.Join(urls, ", "))
+			if installed, err := proxyhost.ReadInstallState(proxyInstallStatePath()); err == nil && (installed.ResolverFile || installed.DNSLink) && st.DNSListen == "" {
+				label += "; no DNS listener, so names under " + proxyDomain + " do not resolve (see `jailoc proxy status`)"
+			}
+			return label
 		}
 	}
 	return fmt.Sprintf("proxy stopped (`jailoc proxy %s` starts it); %s", ws.Name, strings.Join(urls, ", "))

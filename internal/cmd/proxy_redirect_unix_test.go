@@ -237,8 +237,8 @@ func TestProxySyncRefusesChangedPortsWithoutChangingScope(t *testing.T) {
 
 func TestProxyStatePortChanges(t *testing.T) {
 	t.Parallel()
-	def := config.ProxyPorts{HTTP: 80, HTTPS: 443}
-	started := proxyState{HTTPPort: 80, HTTPSPort: 443}
+	def := config.ProxyPorts{HTTP: 80, HTTPS: 443, DNS: 5399}
+	started := proxyState{HTTPPort: 80, HTTPSPort: 443, DNSPort: 5399}
 	with := func(f func(*config.ProxyPorts)) config.ProxyPorts { p := def; f(&p); return p }
 	for _, tt := range []struct {
 		name string
@@ -250,9 +250,13 @@ func TestProxyStatePortChanges(t *testing.T) {
 		{"HTTPS authority", started, with(func(p *config.ProxyPorts) { p.HTTPS = 8443 }), []string{"https_port"}},
 		{"HTTP authority", started, with(func(p *config.ProxyPorts) { p.HTTP = 8080 }), []string{"http_port"}},
 		{"both ports", started, with(func(p *config.ProxyPorts) { p.HTTP, p.HTTPS = 8080, 8443 }), []string{"http_port", "https_port"}},
-		{"broker authority", proxyState{HTTPPort: 80, HTTPSPort: 443, ListenerBroker: true}, with(func(p *config.ProxyPorts) { p.HTTPS = 8443 }), []string{"https_port"}},
-		{"state from before ports, defaults", proxyState{}, def, nil},
-		{"state from before ports, authority differs", proxyState{}, with(func(p *config.ProxyPorts) { p.HTTP, p.HTTPS = 8080, 8443 }), []string{"http_port", "https_port"}},
+		{"DNS port", started, with(func(p *config.ProxyPorts) { p.DNS = 5400 }), []string{"dns_port"}},
+		{"DNS port of a proxy that could not bind it", proxyState{HTTPPort: 80, HTTPSPort: 443, DNSPort: 5399}, def, nil},
+		{"state from before the DNS listener, default", proxyState{HTTPPort: 80, HTTPSPort: 443}, def, []string{"dns_port"}},
+		{"state from before the DNS listener, port differs", proxyState{HTTPPort: 80, HTTPSPort: 443}, with(func(p *config.ProxyPorts) { p.DNS = 5400 }), []string{"dns_port"}},
+		{"broker authority", proxyState{HTTPPort: 80, HTTPSPort: 443, DNSPort: 5399, ListenerBroker: true}, with(func(p *config.ProxyPorts) { p.HTTPS = 8443 }), []string{"https_port"}},
+		{"state from before ports, defaults", proxyState{}, def, []string{"dns_port"}},
+		{"state from before ports, authority differs", proxyState{}, with(func(p *config.ProxyPorts) { p.HTTP, p.HTTPS = 8080, 8443 }), []string{"http_port", "https_port", "dns_port"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -360,10 +364,10 @@ func TestProxyInstallRendersConfiguredPorts(t *testing.T) {
 			} else if !strings.Contains(unit, " --uid 501 --http-port 8080 --https-port 8443\n") {
 				t.Errorf("unit lacks the configured ports:\n%s", unit)
 			}
-			if got := proxyInstallSummary(currentProxyHostDeps, h.home, "/usr/local/libexec/jailoc-listener-broker", "/etc/systemd/system/jailoc-listener-broker.service", config.ProxyPorts{HTTP: 8080, HTTPS: 8443}, true, false, 0, proxyhost.Plan{}, systemCAPlan{}, nil, false); !strings.Contains(got, "above 1023") || !strings.Contains(got, "--foreground") {
+			if got := proxyInstallSummary(currentProxyHostDeps, h.home, "/usr/local/libexec/jailoc-listener-broker", "/etc/systemd/system/jailoc-listener-broker.service", config.ProxyPorts{HTTP: 8080, HTTPS: 8443}, true, false, 0, proxyhost.Plan{}, systemCAPlan{}, nil, false, proxyResolutionPlan{mode: resolveHosts}); !strings.Contains(got, "above 1023") || !strings.Contains(got, "--foreground") {
 				t.Errorf("summary for high ports lacks standalone hint:\n%s", got)
 			}
-			if got := proxyInstallSummary(currentProxyHostDeps, h.home, "/usr/local/libexec/jailoc-listener-broker", "/etc/systemd/system/jailoc-listener-broker.service", config.ProxyPorts{HTTP: 80, HTTPS: 443}, true, false, 0, proxyhost.Plan{}, systemCAPlan{}, nil, false); strings.Contains(got, "above 1023") {
+			if got := proxyInstallSummary(currentProxyHostDeps, h.home, "/usr/local/libexec/jailoc-listener-broker", "/etc/systemd/system/jailoc-listener-broker.service", config.ProxyPorts{HTTP: 80, HTTPS: 443}, true, false, 0, proxyhost.Plan{}, systemCAPlan{}, nil, false, proxyResolutionPlan{mode: resolveHosts}); strings.Contains(got, "above 1023") {
 				t.Errorf("summary for privileged ports unexpectedly includes standalone hint:\n%s", got)
 			}
 		})

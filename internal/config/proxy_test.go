@@ -258,8 +258,8 @@ redirect = false
 	if got := cfg.UnknownKeys(); !slices.Equal(got, want) {
 		t.Fatalf("UnknownKeys() = %q, want %q", got, want)
 	}
-	if got := cfg.Proxy.Ports(); got != (ProxyPorts{HTTP: 8080, HTTPS: 443}) {
-		t.Fatalf("Ports() = %+v, want {8080 443}", got)
+	if got := cfg.Proxy.Ports(); got != (ProxyPorts{HTTP: 8080, HTTPS: 443, DNS: DefaultProxyDNSPort}) {
+		t.Fatalf("Ports() = %+v, want {8080 443 5399}", got)
 	}
 }
 
@@ -270,16 +270,24 @@ func TestProxyPorts(t *testing.T) {
 		want    ProxyPorts
 		wantErr string
 	}{
-		{name: "absent uses defaults", in: "", want: ProxyPorts{HTTP: 80, HTTPS: 443}},
-		{name: "empty table uses defaults", in: "[proxy]\n", want: ProxyPorts{HTTP: 80, HTTPS: 443}},
-		{name: "all set", in: "[proxy]\nhttp_port = 8080\nhttps_port = 8443\n", want: ProxyPorts{HTTP: 8080, HTTPS: 8443}},
-		{name: "partly set", in: "[proxy]\nhttps_port = 8443\n", want: ProxyPorts{HTTP: 80, HTTPS: 8443}},
-		{name: "min and max", in: "[proxy]\nhttp_port = 1\nhttps_port = 65535\n", want: ProxyPorts{HTTP: 1, HTTPS: 65535}},
+		{name: "absent uses defaults", in: "", want: ProxyPorts{HTTP: 80, HTTPS: 443, DNS: 5399}},
+		{name: "empty table uses defaults", in: "[proxy]\n", want: ProxyPorts{HTTP: 80, HTTPS: 443, DNS: 5399}},
+		{name: "all set", in: "[proxy]\nhttp_port = 8080\nhttps_port = 8443\n", want: ProxyPorts{HTTP: 8080, HTTPS: 8443, DNS: 5399}},
+		{name: "partly set", in: "[proxy]\nhttps_port = 8443\n", want: ProxyPorts{HTTP: 80, HTTPS: 8443, DNS: 5399}},
+		{name: "min and max", in: "[proxy]\nhttp_port = 1\nhttps_port = 65535\n", want: ProxyPorts{HTTP: 1, HTTPS: 65535, DNS: 5399}},
 		{name: "http_port zero", in: "[proxy]\nhttp_port = 0\n", wantErr: "http_port 0 out of range"},
 		{name: "https_port high", in: "[proxy]\nhttps_port = 65536\n", wantErr: "https_port 65536 out of range"},
 		{name: "pair equal explicit", in: "[proxy]\nhttp_port = 9000\nhttps_port = 9000\n", wantErr: "http_port and https_port must differ"},
 		{name: "http_port equals default https", in: "[proxy]\nhttp_port = 443\n", wantErr: "http_port and https_port must differ"},
 		{name: "https_port equals default http", in: "[proxy]\nhttps_port = 80\n", wantErr: "http_port and https_port must differ"},
+		{name: "dns_port set", in: "[proxy]\ndns_port = 5400\n", want: ProxyPorts{HTTP: 80, HTTPS: 443, DNS: 5400}},
+		{name: "dns_port min and max", in: "[proxy]\ndns_port = 1\n", want: ProxyPorts{HTTP: 80, HTTPS: 443, DNS: 1}},
+		{name: "dns_port zero", in: "[proxy]\ndns_port = 0\n", wantErr: "dns_port 0 out of range"},
+		{name: "dns_port high", in: "[proxy]\ndns_port = 65536\n", wantErr: "dns_port 65536 out of range"},
+		{name: "dns_port equals http_port", in: "[proxy]\nhttp_port = 8080\ndns_port = 8080\n", wantErr: "dns_port 8080 must differ"},
+		{name: "dns_port equals https_port", in: "[proxy]\nhttps_port = 8443\ndns_port = 8443\n", wantErr: "dns_port 8443 must differ"},
+		{name: "dns_port equals default http", in: "[proxy]\nhttps_port = 8443\ndns_port = 80\n", wantErr: "dns_port 80 must differ"},
+		{name: "default dns equals http_port", in: "[proxy]\nhttp_port = 5399\n", wantErr: "dns_port 5399 must differ"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -308,7 +316,7 @@ func TestProxyPorts(t *testing.T) {
 func TestProxyPortsRoundTrip(t *testing.T) {
 	t.Parallel()
 	var cfg Config
-	in := "[proxy]\nhttp_port = 8080\n"
+	in := "[proxy]\nhttp_port = 8080\ndns_port = 5400\n"
 	if _, err := toml.Decode(in, &cfg); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -320,7 +328,7 @@ func TestProxyPortsRoundTrip(t *testing.T) {
 	if _, err := toml.Decode(string(encoded), &rt); err != nil {
 		t.Fatalf("round-trip decode: %v\n%s", err, encoded)
 	}
-	want := ProxyPorts{HTTP: 8080, HTTPS: 443}
+	want := ProxyPorts{HTTP: 8080, HTTPS: 443, DNS: 5400}
 	if got := rt.Proxy.Ports(); got != want {
 		t.Fatalf("round-trip Ports() = %+v, want %+v\n%s", got, want, encoded)
 	}

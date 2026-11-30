@@ -146,21 +146,24 @@ ubuntu_mirror = "http://de.archive.ubuntu.com/ubuntu"
 
 ## `[proxy]`
 
-Host ports of the HTTPS proxy for [`proxy` routes](#proxy). Both keys are optional; the table is global and not set per workspace.
+Host ports of the HTTPS proxy for [`proxy` routes](#proxy). All keys are optional; the table is global and not set per workspace.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `http_port` | integer | `80` | Port browsers use for plain HTTP, and the loopback port that receives the redirect to HTTPS. The listener broker binds it; a proxy without the broker binds it itself. |
 | `https_port` | integer | `443` | Port browsers use for HTTPS, and the loopback port that serves it. The listener broker binds it; a proxy without the broker binds it itself. A value other than 443 appears in every route URL. |
+| `dns_port` | integer | `5399` | Loopback port (`127.0.0.1`) of the proxy's DNS responder, which answers `jailoc.local` and every name below it with loopback addresses. The proxy binds it itself, as your user, with or without the broker. |
 
-- Each port is 1 to 65535, and the two must differ.
-- With the installed listener broker, a root service binds both ports on `127.0.0.1` and `[::1]` and hands each connection to the proxy over a Unix socket; there is no TCP hop between them. `jailoc proxy install` writes the ports into the broker service. After changing them, run `jailoc proxy install` again and restart the proxy (`jailoc proxy stop`, then `jailoc proxy`). The proxy fixes its ports for its lifetime, and refuses a broker that serves other ports.
-- Without the broker, the proxy runs as your user and binds `127.0.0.1` on the same two ports. A user can't bind the reserved ports 80 and 443 on most hosts, so a standalone proxy needs unprivileged ports, such as `http_port = 8080` and `https_port = 8081`. Browsers and the proxy then use the same ports, and nothing needs forwarding. After changing them, restart the proxy. See [set up the host manually](../how-to/proxy-routes.md#set-up-the-host-manually). `jailoc proxy --listen` overrides only the HTTPS bind address.
+- Each port is 1 to 65535, and the three must differ.
+- With the installed listener broker, a root service binds `http_port` and `https_port` on `127.0.0.1` and `[::1]` and hands each connection to the proxy over a Unix socket; there is no TCP hop between them. `jailoc proxy install` writes the ports into the broker service, and `dns_port` into the host's name resolution (the `/etc/resolver/jailoc.local` file on macOS, the `jailoc0` link on Linux with systemd-resolved). After changing any of the three, run `jailoc proxy install` again and restart the proxy (`jailoc proxy stop`, then `jailoc proxy`). The proxy fixes its ports for its lifetime, and refuses a broker that serves other ports.
+- Without the broker, the proxy runs as your user and binds `127.0.0.1` on `http_port` and `https_port`. A user can't bind the reserved ports 80 and 443 on most hosts, so a standalone proxy needs unprivileged ports, such as `http_port = 8080` and `https_port = 8081`. Browsers and the proxy then use the same ports, and nothing needs forwarding. After changing the ports, restart the proxy, and update a manual resolver file or link when `dns_port` changed. See [set up the host manually](../how-to/proxy-routes.md#set-up-the-host-manually). `jailoc proxy --listen` overrides only the HTTPS bind address.
+- When the `dns_port` port is already in use, the proxy prints a warning and keeps serving HTTP and HTTPS. Names that resolve through the DNS responder then don't resolve until the port is free and the proxy restarts. See [name resolution](../how-to/proxy-routes.md#name-resolution).
 
 ```toml
 [proxy]
 http_port = 8080
 https_port = 8081
+dns_port = 5399
 ```
 
 ---

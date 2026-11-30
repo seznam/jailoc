@@ -440,7 +440,8 @@ jailoc proxy stop
 - Each route is served at `https://<route>.<workspace>.jailoc.local`, with `:<https_port>` appended when [`https_port`](configuration.md#proxy-ports) isn't 443. A plain-HTTP `GET` or `HEAD` to the route's host on `http_port` is redirected (`307`) to that URL unless the route sets `https_redirect = false`. The workspace itself answers `GET` and `HEAD` of `/` at `https://<workspace>.jailoc.local/` with `200 OK` and the body `OK`.
 - The proxy refuses to run as root.
 - With the listener broker (`jailoc proxy install`), the proxy serves the broker's `http_port` and `https_port` (80 and 443 by default); the broker binds the reserved ports as root. Without it, the proxy binds `127.0.0.1` on the same `http_port` (redirect) and `https_port` (HTTPS) as your user, so it needs ports your user can bind, such as `http_port = 8080` and `https_port = 8081`. It fails to start when it can't bind them. No forwards are needed; see [set up the host manually](../how-to/proxy-routes.md#set-up-the-host-manually).
-- The ports are set in [`[proxy]`](configuration.md#proxy-ports). After changing `http_port` or `https_port`, run `jailoc proxy install` again when the listener broker is installed, and restart the proxy with `jailoc proxy stop` and `jailoc proxy`.
+- The proxy also answers DNS for `jailoc.local` and every name below it on `127.0.0.1:<dns_port>` (5399 by default), as your user. The resolution that [`jailoc proxy install`](#jailoc-proxy-install) sets up sends only `jailoc.local` queries there, so the names resolve while the background proxy runs. When the port is in use, the proxy warns and keeps serving HTTP and HTTPS.
+- The ports are set in [`[proxy]`](configuration.md#proxy-ports). After changing `http_port`, `https_port` or `dns_port`, run `jailoc proxy install` again when the listener broker is installed, and restart the proxy with `jailoc proxy stop` and `jailoc proxy`.
 - `jailoc up`, `jailoc restart`, `jailoc reload` and `jailoc down` start, update and stop the background proxy for the workspaces they handle. See the [proxy routes how-to](../how-to/proxy-routes.md).
 
 | Flag | Short | Default | Description |
@@ -458,11 +459,14 @@ jailoc proxy install [flags]
 ```
 
 - Installs the `jailoc-listener-broker` embedded in jailoc as a root-owned service on `127.0.0.1` and `[::1]` at `http_port` and `https_port` (80 and 443 by default). The broker hands each connection to the proxy over a Unix socket, with no TCP hop. On macOS the binary is `/Library/PrivilegedHelperTools/jailoc-listener-broker`, run by the `cz.seznam.jailoc.listener-broker` LaunchDaemon. On Linux it is `/usr/local/libexec/jailoc-listener-broker`, run by the `jailoc-listener-broker.service` systemd unit.
-- Syncs `/etc/hosts` so `<workspace>.jailoc.local` and `<route>.<workspace>.jailoc.local` resolve to loopback. jailoc owns only the block between `# BEGIN jailoc proxy hosts` and `# END jailoc proxy hosts`.
+- Sets up resolution of `jailoc.local` names once, in one of three modes. See [name resolution](../how-to/proxy-routes.md#name-resolution).
+    - macOS: writes `/etc/resolver/jailoc.local` (`nameserver 127.0.0.1`, `port <dns_port>`) and flushes the DNS cache. The names reach the proxy's DNS responder.
+    - Linux with systemd-resolved (every `nameserver` in `/etc/resolv.conf` is the stub `127.0.0.53`, with at least one, and an explicit `nsswitch.conf` `hosts` line contains `dns` or `resolve` and has no `mdns4_minimal [NOTFOUND=return]` before it): a `jailoc0` dummy link with address `169.254.53.53/32` and the interface alias `jailoc-proxy-dns`, managed by the root listener broker service. A `jailoc0` without that alias is never changed or removed. It routes only `~jailoc.local` to the responder and has `DefaultRoute=no`, so other lookups never reach jailoc.
+    - Other Linux: syncs `/etc/hosts` so `<workspace>.jailoc.local` and `<route>.<workspace>.jailoc.local` resolve to loopback. jailoc owns only the block between `# BEGIN jailoc proxy hosts` and `# END jailoc proxy hosts`.
 - Trusts the proxy CA certificate `ca.crt` in the system trust store (the keychain on macOS; the Debian, Fedora or Arch store on Linux) and in the NSS databases of Chrome, Chromium and Firefox. NSS databases need `certutil` on `PATH`; without it, import `ca.crt` into Firefox by hand.
 - Lists the planned changes and asks once for confirmation before making them.
 - Configures `jailoc up`, `jailoc restart` and `jailoc proxy` to attach to the listener broker by default.
-- Running it again updates the `/etc/hosts` block to the current workspaces and proxy routes, rewrites the broker service for the current `http_port` and `https_port`, and replaces the trusted CA if `ca.crt` was regenerated. Run it after changing either port.
+- Running it again rewrites the broker service and the resolver file or link for the current `http_port`, `https_port` and `dns_port`, and replaces the trusted CA if `ca.crt` was regenerated. Run it after changing any of the three ports. With the `/etc/hosts` block it also updates the block to the current workspaces and proxy routes; with the resolver file or the `jailoc0` link, new workspaces and routes need no reinstall.
 - Uses the `jailoc-listener-broker` embedded in release builds, or a `jailoc-listener-broker` binary next to `jailoc`. The embedded bytes are installed as they are, not read back from a cache copy.
 - Imports `ca.crt` from a copy of the validated certificate and refuses a `ca.crt` with extra PEM data. A matching system store or NSS entry that `install.json` doesn't record is left as it is and not recorded.
 | Flag | Short | Description |
@@ -477,7 +481,7 @@ Remove what `jailoc proxy install` added.
 jailoc proxy uninstall [flags]
 ```
 
-- Stops the background proxy, then removes the listener broker service and binary, the jailoc block of `/etc/hosts`, and the CA certificate from the system trust store and the NSS databases.
+- Stops the background proxy, then removes the listener broker service and binary, the name resolution that install set up (the `/etc/resolver/jailoc.local` file, the `jailoc0` link, or the jailoc block of `/etc/hosts`), and the CA certificate from the system trust store and the NSS databases.
 - Lists the planned changes and asks once for confirmation before making them.
 - Removes the service files only after launchd or systemd confirms the service is stopped or absent. If it can't, the command fails and keeps `install.json` and the installed files for a retry.
 - Leaves a system store or NSS certificate that `install.json` doesn't record.
@@ -496,7 +500,7 @@ jailoc proxy status
 ```
 
 - Shows the running proxy, its listener and its route URLs.
-- Checks the listener broker, the CA certificate and the `/etc/hosts` entries of the configured workspaces and proxy routes.
+- Checks the listener broker, the CA certificate and the name resolution. It reports the resolution mode (resolver file, `jailoc0` link or `/etc/hosts` block) and, in `/etc/hosts` mode, the entries of the configured workspaces and proxy routes.
 - Reports the CA trust as `verified` (the Linux system store, confirmed by its certificate file) or `recorded by jailoc proxy install, not verified` (the macOS keychain and the NSS databases, which `install.json` records but status doesn't look into).
 
 #### `jailoc proxy stop`
