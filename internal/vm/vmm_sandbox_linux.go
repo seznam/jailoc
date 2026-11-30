@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"unsafe"
@@ -19,8 +20,11 @@ import (
 // of a name with "/" reaches the rest of the host), so a guest that controls
 // its kernel could make the VM process open any file the user can. The
 // runner therefore starts under a Landlock domain that only grants the
-// runtime, the VM's root file system, data directory and disks, and the
-// declared shares (read-only shares read-only).
+// runtime, the VM's root file system and disks, the declared shares
+// (read-only shares read-only), exactly its vm.log and console pipe files
+// (nothing in their directory) and the directory of the network broker's
+// socket. The domain needs Landlock ABI 3 (Linux 6.2) so that it handles
+// truncation: only then do the write grants stop at what they name.
 
 const (
 	llRead     uint64 = unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_READ_DIR
@@ -51,14 +55,19 @@ type confinedSpawner struct {
 	redactor *consoleRedactor
 }
 
-// runnerProbe, when set, runs on the confined thread right after the runner
-// started, so whatever it starts shares the runner's Landlock domain. Only VM
+// runnerProbe, when set, is called before confinement and returns the probe
+// to run on the confined thread right after the runner started, so whatever
+// it starts shares the runner's Landlock domain, plus a finish func that
+// releases what the probe opened outside the domain. Both may be nil. Only VM
 // integration builds set it (vmm_sandbox_probe_linux.go).
-var runnerProbe func(cfg runner.Config, runnerPID int)
+var runnerProbe func(cfg runner.Config) (run func(runnerPID int), finish func())
 
 func (s confinedSpawner) Spawn(ctx context.Context, cfg runner.Config) (runner.ProcessHandle, error) {
 	if len(cfg.VsockPorts) > 0 {
 		return nil, fmt.Errorf("start confined VM runner: vsock ports are not permitted (%d configured)", len(cfg.VsockPorts))
+	}
+	if err := prepareVMLog(cfg.VMLogPath); err != nil {
+		return nil, fmt.Errorf("start confined VM runner: %w", err)
 	}
 	pipePath, waitConsole, err := startConsolePipe(cfg.ConsoleLog, s.redactor)
 	if err != nil {
@@ -67,12 +76,20 @@ func (s confinedSpawner) Spawn(ctx context.Context, cfg runner.Config) (runner.P
 	if pipePath != "" {
 		cfg.ConsoleLog = pipePath
 	}
+	var probe func(runnerPID int)
+	if runnerProbe != nil {
+		var finish func()
+		probe, finish = runnerProbe(cfg)
+		if finish != nil {
+			defer finish()
+		}
+	}
 	var proc *runner.Process
 	err = startConfined(vmmRules(cfg), func() error {
 		var err error
 		proc, err = runner.SpawnProcess(ctx, cfg)
-		if err == nil && runnerProbe != nil {
-			runnerProbe(cfg, proc.PID())
+		if err == nil && probe != nil {
+			probe(proc.PID())
 		}
 		return err
 	})
@@ -83,6 +100,29 @@ func (s confinedSpawner) Spawn(ctx context.Context, cfg runner.Config) (runner.P
 	// The pipe writer stays open until Stop, after the runner has exited, so
 	// the reader cannot see EOF before libkrun opens the pipe.
 	return consoleProcessHandle{ProcessHandle: proc, wait: waitConsole}, nil
+}
+
+// prepareVMLog creates the runner's log file before confinement. The runner
+// opens it with O_CREATE|O_TRUNC, so without this the Landlock domain would
+// have to let it create files in the log directory. O_NOFOLLOW makes a
+// symlink at the path an error instead of a redirect.
+func prepareVMLog(path string) error {
+	if path == "" {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600) //nolint:gosec // G304: jailoc-owned state path
+	if err != nil {
+		return fmt.Errorf("prepare VM log %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat VM log %s: %w", path, err)
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("VM log %s is not a regular file", path)
+	}
+	return nil
 }
 
 // vmmRules lists what the runner of cfg may access.
@@ -132,10 +172,13 @@ func vmmRules(cfg runner.Config) []landlockRule {
 		}
 		rules = append(rules, landlockRule{path: d.HostPath, access: access})
 	}
-	// Runner and console logs.
+	// The runner's log (opened O_CREATE|O_TRUNC; prepareVMLog created it) and
+	// the console pipe (startConsolePipe created it). Exact files only: a
+	// grant on their directory would let the runner create, and with the
+	// read right read, siblings such as the host-written console log.
 	for _, p := range []string{cfg.VMLogPath, cfg.ConsoleLog} {
 		if p != "" {
-			rules = append(rules, landlockRule{path: filepath.Dir(p), access: llRead | llWrite | unix.LANDLOCK_ACCESS_FS_MAKE_REG})
+			rules = append(rules, landlockRule{path: p, access: llWrite})
 		}
 	}
 	// The broker's NIC socket. jailoc configures no vsock ports.
@@ -183,23 +226,30 @@ func restrictThread(rules []landlockRule) error {
 	return nil
 }
 
+// handledForABI returns the file system rights a ruleset of the kernel's
+// Landlock ABI handles. It requires ABI 3: ABI 2 cannot handle TRUNCATE, so
+// the runner could truncate files outside its Landlock write grants.
+func handledForABI(abi uintptr) (uint64, error) {
+	if abi < 3 {
+		return 0, fmt.Errorf("confining the VM process needs Landlock ABI 3 (Linux 6.2 or later), the kernel has ABI %d", abi)
+	}
+	handled := uint64(llBase | unix.LANDLOCK_ACCESS_FS_REFER | unix.LANDLOCK_ACCESS_FS_TRUNCATE)
+	if abi >= 5 {
+		handled |= unix.LANDLOCK_ACCESS_FS_IOCTL_DEV
+	}
+	return handled, nil
+}
+
 // createRuleset creates a ruleset handling every file system right the
 // kernel supports.
 func createRuleset() (fd int, handled uint64, err error) {
 	abi, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
 	if errno != 0 {
-		return -1, 0, fmt.Errorf("confining the VM process needs Landlock (Linux 5.19 or later with Landlock enabled): %w", errno)
+		return -1, 0, fmt.Errorf("confining the VM process needs Landlock (Linux 6.2 or later with Landlock enabled): %w", errno)
 	}
-	// ABI 1 refuses every rename or link across directories.
-	if abi < 2 {
-		return -1, 0, fmt.Errorf("confining the VM process needs Landlock ABI 2 (Linux 5.19 or later), the kernel has ABI %d", abi)
-	}
-	handled = llBase | unix.LANDLOCK_ACCESS_FS_REFER
-	if abi >= 3 {
-		handled |= unix.LANDLOCK_ACCESS_FS_TRUNCATE
-	}
-	if abi >= 5 {
-		handled |= unix.LANDLOCK_ACCESS_FS_IOCTL_DEV
+	handled, err = handledForABI(abi)
+	if err != nil {
+		return -1, 0, err
 	}
 	// Restricting Unix socket connections is newer; use it when available.
 	for _, h := range []uint64{handled | unix.LANDLOCK_ACCESS_FS_RESOLVE_UNIX, handled} {

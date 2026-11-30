@@ -21,22 +21,26 @@ const runnerProbeEnv = "JAILOC_VMINTEGRATION_RUNNER_PROBE"
 
 func init() { runnerProbe = probeRunner }
 
-// probeRunner runs the script from runnerProbeEnv on the confined thread, so
-// the forked shell inherits the runner's Landlock domain. Its output goes to
-// runner-probe.log next to the VM log.
-func probeRunner(cfg runner.Config, runnerPID int) {
+// probeRunner opens runner-probe.log next to the VM log before confinement,
+// since the runner's rules grant no access to its log directory, and returns
+// the probe that runs the script from runnerProbeEnv on the confined thread,
+// so the forked shell inherits the runner's Landlock domain. The shell
+// writes its output to the already open file.
+func probeRunner(cfg runner.Config) (run func(runnerPID int), finish func()) {
 	script := os.Getenv(runnerProbeEnv)
 	if script == "" || cfg.VMLogPath == "" {
-		return
+		return nil, nil
 	}
 	logPath := filepath.Join(filepath.Dir(cfg.VMLogPath), "runner-probe.log")
 	out, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) //nolint:gosec // G304: path derived from the runner's own log dir
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner probe: open log: %v\n", err)
-		return
+		return nil, nil
 	}
-	defer func() { _ = out.Close() }()
+	return func(runnerPID int) { runProbe(out, script, runnerPID) }, func() { _ = out.Close() }
+}
 
+func runProbe(out *os.File, script string, runnerPID int) {
 	resolveUnix := "0"
 	if fd, handled, err := createRuleset(); err == nil {
 		_ = unix.Close(fd) // only the handled rights were needed
