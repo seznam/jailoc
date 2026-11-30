@@ -1522,6 +1522,29 @@ func TestProxyUninstallLeavesServiceOfAnotherUser(t *testing.T) {
 		}
 	})
 
+	t.Run("resolver file of the other user stays", func(t *testing.T) {
+		h := useHostHarness(t, "darwin", hostTestConfig, hostTestOriginal)
+		h.mustRun("install", "--yes")
+		foreign, err := proxyhost.RenderLaunchDaemonPlist("/Library/PrivilegedHelperTools/jailoc-listener-broker", 777)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.files[proxyhost.ServiceUnitPath("darwin")] = foreign
+		resolver := h.files[proxyhost.ResolverFilePath]
+		h.priv = nil
+
+		out := h.mustRun("uninstall", "--yes")
+		for _, call := range h.priv {
+			if _, ok := call.env["JAILOC_RESOLVER_DST"]; ok {
+				t.Errorf("the resolver file of the other user's service is removed:\n%s", call.script)
+			}
+		}
+		if !bytes.Equal(h.files[proxyhost.ResolverFilePath], resolver) {
+			t.Errorf("resolver file = %q, want it unchanged", h.files[proxyhost.ResolverFilePath])
+		}
+		assertContains(t, out, "belongs to another user")
+	})
+
 	t.Run("no privileged step needed", func(t *testing.T) {
 		h := useHostHarness(t, "darwin", hostTestConfig, hostTestOriginal)
 		h.mustRun("install", "--yes")

@@ -74,10 +74,37 @@ func nsswitchHosts(readFile func(string) ([]byte, error)) ([]string, bool) {
 		line, _, _ = strings.Cut(line, "#")
 		db, rest, ok := strings.Cut(line, ":")
 		if ok && strings.TrimSpace(db) == "hosts" {
-			return strings.Fields(rest), true
+			return nsswitchTokens(rest), true
 		}
 	}
 	return nil, false
+}
+
+// nsswitchTokens splits a database line into sources and action lists,
+// keeping a bracketed action list such as "[UNAVAIL=continue NOTFOUND=return]"
+// as one token.
+func nsswitchTokens(s string) []string {
+	var out []string
+	var action []string
+	for _, f := range strings.Fields(s) {
+		switch {
+		case action != nil:
+			action = append(action, f)
+		case strings.HasPrefix(f, "["):
+			action = []string{f}
+		default:
+			out = append(out, f)
+			continue
+		}
+		if strings.HasSuffix(f, "]") {
+			out = append(out, strings.Join(action, " "))
+			action = nil
+		}
+	}
+	if action != nil {
+		out = append(out, strings.Join(action, " "))
+	}
+	return out
 }
 
 func hostsUseResolve(sources []string) bool {
@@ -109,7 +136,15 @@ func mdnsAnswersFirst(sources []string) bool {
 // stops the lookup when the previous source answers "not found".
 func returnsOnNotFound(action string) bool {
 	a := strings.ToLower(action)
-	return strings.HasPrefix(a, "[") && strings.Contains(a, "notfound=return") && !strings.Contains(a, "!notfound")
+	if !strings.HasPrefix(a, "[") {
+		return false
+	}
+	for _, item := range strings.Fields(strings.Trim(a, "[]")) {
+		if item == "notfound=return" {
+			return true
+		}
+	}
+	return false
 }
 
 // FindTool returns the first of the absolute candidate paths that is a

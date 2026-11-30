@@ -264,9 +264,11 @@ func renderSystemdUnit(helperPath string, uid uint32, portArgs []string, dns *Sy
 		b.WriteString("ExecStartPre=-" + dns.IPPath + " link add " + DNSLinkName + " type dummy\n")
 		b.WriteString("ExecStartPre=" + dns.IPPath + " addr replace " + DNSLinkAddr + " dev " + DNSLinkName + "\n")
 		b.WriteString("ExecStartPre=" + dns.IPPath + " link set " + DNSLinkName + " up\n")
-		b.WriteString("ExecStartPre=" + dns.ResolvectlPath + " dns " + DNSLinkName + " 127.0.0.1:" + strconv.Itoa(dns.Port) + "\n")
-		b.WriteString("ExecStartPre=" + dns.ResolvectlPath + " domain " + DNSLinkName + " ~" + ProxyZone + "\n")
+		// Restrict the link to the zone before it gets a DNS server, so no
+		// other query can reach the proxy in between.
 		b.WriteString("ExecStartPre=" + dns.ResolvectlPath + " default-route " + DNSLinkName + " no\n")
+		b.WriteString("ExecStartPre=" + dns.ResolvectlPath + " domain " + DNSLinkName + " ~" + ProxyZone + "\n")
+		b.WriteString("ExecStartPre=" + dns.ResolvectlPath + " dns " + DNSLinkName + " 127.0.0.1:" + strconv.Itoa(dns.Port) + "\n")
 	}
 	b.WriteString("ExecStart=" + strings.Join(append([]string{helperPath, "--uid", strconv.FormatUint(uint64(uid), 10)}, portArgs...), " ") + "\n")
 	if dns != nil {

@@ -83,10 +83,8 @@ func (st proxyState) portChanges(want config.ProxyPorts) []string {
 		if want.HTTPS != config.DefaultProxyHTTPSPort {
 			changed = append(changed, "https_port")
 		}
-		if want.DNS != config.DefaultProxyDNSPort {
-			changed = append(changed, "dns_port")
-		}
-		return changed
+		// It also predates the DNS listener: only a restart starts one.
+		return append(changed, "dns_port")
 	}
 	if st.HTTPPort != want.HTTP {
 		changed = append(changed, "http_port")
@@ -94,13 +92,9 @@ func (st proxyState) portChanges(want config.ProxyPorts) []string {
 	if st.HTTPSPort != want.HTTPS {
 		changed = append(changed, "https_port")
 	}
-	// A proxy from before the DNS listener recorded no DNS port and is
-	// compared on the default, like one from before the ports were configurable.
-	dnsPort := st.DNSPort
-	if dnsPort == 0 {
-		dnsPort = config.DefaultProxyDNSPort
-	}
-	if dnsPort != want.DNS {
+	// A proxy from before the DNS listener recorded no DNS port and runs no
+	// DNS listener, so it needs a restart whatever dns_port is.
+	if st.DNSPort != want.DNS {
 		changed = append(changed, "dns_port")
 	}
 	return changed
@@ -822,7 +816,7 @@ func printSyncedProxy(w io.Writer, st proxyState, codes map[string]string, filte
 	case st.DNSListen != "":
 		_, _ = fmt.Fprintf(w, "DNS running on %s (UDP and TCP, answers names under %s)\n", st.DNSListen, proxyDomain)
 	case st.DNSPort != 0:
-		_, _ = fmt.Fprintf(w, "DNS not running: the proxy could not bind 127.0.0.1:%d (names under %s do not resolve via the resolver; change [proxy] dns_port or free the port, then run `jailoc proxy`)\n", st.DNSPort, proxyDomain)
+		_, _ = fmt.Fprintf(w, "DNS not running: the proxy could not bind 127.0.0.1:%d (names under %s do not resolve via the resolver; free the port, or change [proxy] dns_port and run `jailoc proxy install` again; then restart the proxy with `jailoc proxy stop` and `jailoc proxy`)\n", st.DNSPort, proxyDomain)
 	}
 	if st.CACert != "" {
 		home, _ := os.UserHomeDir()

@@ -252,11 +252,11 @@ func TestProxyStatePortChanges(t *testing.T) {
 		{"both ports", started, with(func(p *config.ProxyPorts) { p.HTTP, p.HTTPS = 8080, 8443 }), []string{"http_port", "https_port"}},
 		{"DNS port", started, with(func(p *config.ProxyPorts) { p.DNS = 5400 }), []string{"dns_port"}},
 		{"DNS port of a proxy that could not bind it", proxyState{HTTPPort: 80, HTTPSPort: 443, DNSPort: 5399}, def, nil},
-		{"state from before the DNS listener, default", proxyState{HTTPPort: 80, HTTPSPort: 443}, def, nil},
+		{"state from before the DNS listener, default", proxyState{HTTPPort: 80, HTTPSPort: 443}, def, []string{"dns_port"}},
 		{"state from before the DNS listener, port differs", proxyState{HTTPPort: 80, HTTPSPort: 443}, with(func(p *config.ProxyPorts) { p.DNS = 5400 }), []string{"dns_port"}},
 		{"broker authority", proxyState{HTTPPort: 80, HTTPSPort: 443, DNSPort: 5399, ListenerBroker: true}, with(func(p *config.ProxyPorts) { p.HTTPS = 8443 }), []string{"https_port"}},
-		{"state from before ports, defaults", proxyState{}, def, nil},
-		{"state from before ports, authority differs", proxyState{}, with(func(p *config.ProxyPorts) { p.HTTP, p.HTTPS = 8080, 8443 }), []string{"http_port", "https_port"}},
+		{"state from before ports, defaults", proxyState{}, def, []string{"dns_port"}},
+		{"state from before ports, authority differs", proxyState{}, with(func(p *config.ProxyPorts) { p.HTTP, p.HTTPS = 8080, 8443 }), []string{"http_port", "https_port", "dns_port"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

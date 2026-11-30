@@ -104,6 +104,17 @@ func TestDetectLinuxResolution(t *testing.T) {
 			wantReason: "mdns_minimal",
 		},
 		{
+			name:       "mdns with NOTFOUND=return after another status",
+			files:      map[string]string{"/etc/resolv.conf": stub, "/etc/nsswitch.conf": "hosts: files mdns4_minimal [UNAVAIL=continue NOTFOUND=return] dns\n"},
+			active:     true,
+			wantReason: "mdns_minimal",
+		},
+		{
+			name:   "mdns with a negated NOTFOUND action is harmless",
+			files:  map[string]string{"/etc/resolv.conf": stub, "/etc/nsswitch.conf": "hosts: files mdns4_minimal [!NOTFOUND=return] dns\n"},
+			active: true, want: true,
+		},
+		{
 			name:       "no reader",
 			nilReader:  true,
 			active:     true,

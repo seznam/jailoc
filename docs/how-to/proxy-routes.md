@@ -53,7 +53,7 @@ The listener broker has to be installed to serve the default 80 and 443: only a 
 | Adding, renaming or removing a route, changing a route's port, `auth` or `https_redirect` | `jailoc reload` for the workspace |
 | Adding a workspace or a route, when [names resolve through the DNS responder](#name-resolution) (macOS, or Linux with the `jailoc0` link) | Nothing else: the responder answers every name under `jailoc.local` |
 | Adding a workspace or a route, when names come from the `/etc/hosts` block | `jailoc proxy install` again |
-| Changing `http_port`, `https_port` or `dns_port` with the listener broker | `jailoc proxy install` again to rewrite the broker service and the resolver file or link. If the proxy isn't running afterward, run `jailoc proxy` or `jailoc up` |
+| Changing `http_port`, `https_port` or `dns_port` with the listener broker | `jailoc proxy install` again to rewrite the broker service and the resolver file or link, then `jailoc proxy`: it notices the changed ports and restarts a running proxy on them |
 | Changing `http_port`, `https_port` or `dns_port` without the broker | `jailoc proxy stop`, then start the proxy again. A manual resolver file or link needs the new `dns_port` too |
 
 `jailoc reload` replaces the guest relay allowlist and updates the background proxy, so a new route works without ending sessions. Connections through a removed route's port are closed.
@@ -205,9 +205,9 @@ CA_DIR=~/.local/share/jailoc/proxy
     sudo ip link add jailoc0 type dummy
     sudo ip addr add 169.254.53.53/32 dev jailoc0
     sudo ip link set jailoc0 up
-    sudo resolvectl dns jailoc0 127.0.0.1:5399
-    sudo resolvectl domain jailoc0 '~jailoc.local'
     sudo resolvectl default-route jailoc0 no
+    sudo resolvectl domain jailoc0 '~jailoc.local'
+    sudo resolvectl dns jailoc0 127.0.0.1:5399
     ```
 
     Any host, a hosts file. List the bare workspace name and every route name in `/etc/hosts`, and add a name after each new route. Check first that no line of yours already carries the marker:

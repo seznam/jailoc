@@ -1541,7 +1541,10 @@ func uninstallProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, err
 	}
 	// The resolver file is removed only when it is still one jailoc wrote.
 	var resolverSHA256 string
-	if prev.ResolverFile {
+	if prev.ResolverFile && unitPresent && !unitOwned {
+		// The file serves the user the service now runs for.
+		warn("not removing %s because the listener broker service %s belongs to another user", proxyhost.ResolverFilePath, unitPath)
+	} else if prev.ResolverFile {
 		cur, rerr := d.readFile(proxyhost.ResolverFilePath)
 		switch {
 		case errors.Is(rerr, os.ErrNotExist):
