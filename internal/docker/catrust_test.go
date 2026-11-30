@@ -3,6 +3,7 @@ package docker
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"reflect"
 	"runtime"
 	"slices"
@@ -720,6 +721,88 @@ func TestPrepareCADockerfileInjectsTrust(t *testing.T) {
 	}
 }
 
+// TestPrepareCADockerfileSkipsFileSourceDonors covers the binary-donor pattern:
+// FROM-only non-Debian stages (here uv, glab and lint) that the Debian final
+// stage only copies files from or mounts keep their FROM untouched, and trust
+// goes into the final stage.
+func TestPrepareCADockerfileSkipsFileSourceDonors(t *testing.T) {
+	t.Parallel()
+	ca := testBuildCA(t)
+	e := &fakeEngine{images: map[string]fakeImage{
+		"ubuntu:26.04":                 {},
+		"ghcr.io/astral-sh/uv:0.8":     {nonDebian: true},
+		"registry.example.com/glab:v1": {nonDebian: true},
+		"registry.example.com/lint:v1": {nonDebian: true},
+	}}
+	dockerfile := []byte(`ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.8
+ARG GLAB_IMAGE=registry.example.com/glab:v1
+ARG LINT_IMAGE=registry.example.com/lint:v1
+FROM ${UV_IMAGE} AS uv
+FROM ${GLAB_IMAGE} AS glab
+FROM ${LINT_IMAGE} AS lint
+FROM ubuntu:26.04
+COPY --from=uv /uv /usr/local/bin/uv
+COPY --from=1 /usr/bin/glab /usr/local/bin/glab
+RUN --mount=type=bind,from=lint,source=/golangci-lint,target=/tmp/golangci-lint /tmp/golangci-lint --version
+RUN uv --version
+`)
+
+	got, err := prepareCADockerfile(context.Background(), e.client(t), dockerfile, nil, ca)
+	if err != nil {
+		t.Fatalf("prepareCADockerfile: %v", err)
+	}
+	want := injectAfterLines(dockerfile, map[int]string{
+		7: caTrustInstructions(ca.Digest(), "", nil, map[string]bool{}),
+	})
+	if !bytes.Equal(got, want) {
+		t.Fatalf("Dockerfile =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestPrepareCADockerfileLogsStageDecisions swaps the default logger, so it
+// does not run in parallel. The records name each stage by alias or index and
+// FROM line, and never carry the base image, which comes from build args.
+func TestPrepareCADockerfileLogsStageDecisions(t *testing.T) {
+	var out bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		},
+	})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	ca := testBuildCA(t)
+	e := &fakeEngine{images: map[string]fakeImage{
+		"ubuntu:26.04":                       {},
+		"registry.example.com/donor:v1":      {nonDebian: true},
+		"registry.example.com/tool-secret:1": {nonDebian: true},
+	}}
+	dockerfile := []byte(`ARG DONOR_IMAGE=registry.example.com/donor:v1
+ARG TOOL_IMAGE=registry.example.com/tool-secret:1
+FROM ${DONOR_IMAGE}
+FROM ${TOOL_IMAGE} AS tool
+FROM ubuntu:26.04
+COPY --from=0 /bin/donor /usr/local/bin/donor
+COPY --from=tool /bin/tool /usr/local/bin/tool
+`)
+
+	if _, err := prepareCADockerfile(context.Background(), e.client(t), dockerfile, nil, ca); err != nil {
+		t.Fatalf("prepareCADockerfile: %v", err)
+	}
+	want := `level=DEBUG msg="skipping CA trust install, stage only supplies files" stage=0 from_line=3
+level=DEBUG msg="skipping CA trust install, stage only supplies files" stage=tool from_line=4
+level=DEBUG msg="checking stage base for Debian/Ubuntu" stage=2 from_line=5 final=true
+`
+	if got := out.String(); got != want {
+		t.Fatalf("log =\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestPrepareCADockerfileUsesBuildArgs(t *testing.T) {
 	t.Parallel()
 	ca := testBuildCA(t)
@@ -771,6 +854,21 @@ func TestPrepareCADockerfileRejects(t *testing.T) {
 			"unused non-Debian stage before Debian final stage",
 			"FROM busybox:1.36.1 AS unused\nFROM ubuntu:26.04\nRUN true\n",
 			[]string{`stage "unused"`, "busybox:1.36.1", "supports Debian/Ubuntu build stages only"},
+		},
+		{
+			"referenced empty donor with ONBUILD",
+			"FROM node:20 AS donor\nFROM ubuntu:26.04\nCOPY --from=donor /a /a\n",
+			[]string{`stage "donor"`, "node:20", "ONBUILD", "ca_bundle = false"},
+		},
+		{
+			"referenced empty non-Debian donor that is also a FROM parent",
+			"FROM busybox:1.36.1 AS donor\nFROM donor AS child\nRUN true\nFROM ubuntu:26.04\nCOPY --from=donor /a /a\n",
+			[]string{`stage "donor"`, "busybox:1.36.1", "supports Debian/Ubuntu build stages only", "ca_bundle = false"},
+		},
+		{
+			"non-Debian final stage with a bare FROM",
+			"FROM ubuntu:26.04 AS tool\nFROM busybox:1.36.1\n",
+			[]string{`stage "1"`, "busybox:1.36.1", "supports Debian/Ubuntu build stages only", "ca_bundle = false"},
 		},
 		{
 			"unsupported frontend",

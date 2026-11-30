@@ -162,7 +162,7 @@ func ResolveAndLayerImage(ctx context.Context, cfg *config.Config, ws *workspace
 			return "", nil, err
 		}
 
-		slog.Debug("building workspace layer", "base", chain[len(chain)-1], "dockerfile", ws.Dockerfile)
+		slog.Debug("building workspace layer", "base", chain[len(chain)-1])
 		start = time.Now()
 		final, err := docker.BuildOverlayImage(ctx, chain[len(chain)-1], *ws, ca)
 		if err != nil {

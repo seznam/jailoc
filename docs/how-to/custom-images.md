@@ -129,7 +129,7 @@ ca_bundle = "~/certs/company-ca.pem"
 The next image build (`jailoc up` of a stopped workspace, or `jailoc restart`) then runs every image, including each stage of your Dockerfiles, in a builder VM, and the tools in your `RUN` steps (`apt`, `curl`, `git`, `uv`, Node.js and `npm`) trust the bundle on Debian and Ubuntu. The host Docker daemon and its trust settings are left alone.
 
 - With `builder = "docker"`, the build fails before it starts, also with `isolated_build`. Set `builder = "auto"` or `"vm"`.
-- Every stage must be Debian or Ubuntu with a shell. A stage jailoc can't set up fails the build with an error, as do classic builders and custom Dockerfile frontends.
+- Use Debian or Ubuntu with a shell for each stage except [file-source stages](../reference/configuration.md#image-builds-with-a-ca-bundle), such as a stage with only `FROM` that provides binaries through `COPY --from`. A stage jailoc can't set up fails the build, as do classic builders and custom Dockerfile frontends.
 - Base images and `COPY --from` images from other registries must be available from a registry; an image that exists only in the host Docker daemon makes the build fail. Push it to a registry.
 - Builds that need a private network need `isolated_build = true` with the hosts in `allowed_hosts` or `allowed_networks`; the shared builder VM reaches public addresses only.
 - jailoc adds client variables (`SSL_CERT_FILE` and similar) only where the base image and your Dockerfile set none. A variable you set wins, so make it point at `/etc/ssl/certs/ca-certificates.crt` or remove it. A client that pins its own roots can't be fixed by jailoc.

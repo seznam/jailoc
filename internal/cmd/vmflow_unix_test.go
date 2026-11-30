@@ -116,30 +116,31 @@ func TestUseHostDocker(t *testing.T) {
 		forwardCA bool
 		hostErr   error
 		want      bool
+		wantWhy   string
 		wantErr   bool
 		wantMsg   []string
 	}{
-		{name: "auto default uses host", builder: "", want: true},
-		{name: "auto uses host", builder: config.BuilderAuto, want: true},
-		{name: "auto falls back to vm", builder: config.BuilderAuto, hostErr: unusable},
-		{name: "docker uses host", builder: config.BuilderDocker, want: true},
+		{name: "auto default uses host", builder: "", want: true, wantWhy: "host Docker available"},
+		{name: "auto uses host", builder: config.BuilderAuto, want: true, wantWhy: "host Docker available"},
+		{name: "auto falls back to vm", builder: config.BuilderAuto, hostErr: unusable, wantWhy: "host Docker unavailable"},
+		{name: "docker uses host", builder: config.BuilderDocker, want: true, wantWhy: "host Docker available"},
 		{name: "docker without host fails", builder: config.BuilderDocker, hostErr: unusable, wantErr: true},
-		{name: "vm never uses host", builder: config.BuilderVM},
-		{name: "isolated build uses its vm", builder: config.BuilderDocker, isolated: true},
-		{name: "auto with CA routes to builder vm", builder: config.BuilderAuto, forwardCA: true},
-		{name: "default with CA routes to builder vm", builder: "", forwardCA: true},
-		{name: "vm with CA", builder: config.BuilderVM, forwardCA: true},
+		{name: "vm never uses host", builder: config.BuilderVM, wantWhy: `[vm] builder = "vm"`},
+		{name: "isolated build uses its vm", builder: config.BuilderDocker, isolated: true, wantWhy: "isolated_build"},
+		{name: "auto with CA routes to builder vm", builder: config.BuilderAuto, forwardCA: true, wantWhy: "ca_bundle"},
+		{name: "default with CA routes to builder vm", builder: "", forwardCA: true, wantWhy: "ca_bundle"},
+		{name: "vm with CA", builder: config.BuilderVM, forwardCA: true, wantWhy: `[vm] builder = "vm"`},
 		{name: "docker with CA is rejected", builder: config.BuilderDocker, forwardCA: true, wantErr: true, wantMsg: []string{`builder = "auto"`, "ca_bundle = false"}},
 		{name: "docker with CA and unusable host is rejected", builder: config.BuilderDocker, forwardCA: true, hostErr: unusable, wantErr: true, wantMsg: []string{"ca_bundle = false"}},
 		{name: "isolated docker with CA is rejected", builder: config.BuilderDocker, isolated: true, forwardCA: true, wantErr: true, wantMsg: []string{`builder = "auto"`, "ca_bundle = false"}},
-		{name: "isolated auto with CA uses its vm", builder: config.BuilderAuto, isolated: true, forwardCA: true},
+		{name: "isolated auto with CA uses its vm", builder: config.BuilderAuto, isolated: true, forwardCA: true, wantWhy: "isolated_build"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := useHostDocker(tt.builder, tt.isolated, tt.forwardCA, tt.hostErr)
-			if (err != nil) != tt.wantErr || got != tt.want {
-				t.Fatalf("useHostDocker = %v, %v; want %v, error %v", got, err, tt.want, tt.wantErr)
+			got, why, err := useHostDocker(tt.builder, tt.isolated, tt.forwardCA, tt.hostErr)
+			if (err != nil) != tt.wantErr || got != tt.want || why != tt.wantWhy {
+				t.Fatalf("useHostDocker = %v, %q, %v; want %v, %q, error %v", got, why, err, tt.want, tt.wantWhy, tt.wantErr)
 			}
 			for _, msg := range tt.wantMsg {
 				if !strings.Contains(err.Error(), msg) {
@@ -593,6 +594,133 @@ func TestLogsVMFollowsUp(t *testing.T) {
 	}
 }
 
+func TestLogsVMBuilder(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	shared := &workspace.Resolved{Name: "shared"}
+	isolated := &workspace.Resolved{Name: "isolated", IsolatedBuild: true}
+	sharedLog := filepath.Join(builderStateDir(shared), "supervisor.log")
+	isolatedLog := filepath.Join(builderStateDir(isolated), "supervisor.log")
+	// Each workspace has the other kind of builder log as a decoy: the shared
+	// log for the isolated one.
+	decoyInShared := filepath.Join(vmStateDir(shared.Name), "builder", "supervisor.log")
+	writeLogFile(t, sharedLog, "shared one\nshared two\n")
+	writeLogFile(t, decoyInShared, "decoy isolated\n")
+	writeLogFile(t, isolatedLog, "isolated one\n")
+
+	logs := func(ws *workspace.Resolved) (string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		err := logsVM(context.Background(), ws, false, &out)
+		return out.String(), err
+	}
+
+	// A builder log alone is no evidence that the workspace started, unless
+	// it is the workspace's own.
+	if out, err := logs(shared); err == nil {
+		t.Fatalf("logsVM = %q, nil; want the no VM logs error with only the shared builder log", out)
+	}
+	if out, err := logs(isolated); err != nil || out != "[builder] isolated one\n" {
+		t.Fatalf("logsVM = %q, %v; want the isolated builder log", out, err)
+	}
+
+	for _, ws := range []*workspace.Resolved{shared, isolated} {
+		stateDir := vmStateDir(ws.Name)
+		writeLogFile(t, upLogPath(stateDir), "up\n")
+		writeLogFile(t, filepath.Join(stateDir, "supervisor.log"), "supervisor\n")
+		writeLogFile(t, filepath.Join(stateDir, "microvm", "console.log"), "console\n")
+	}
+	if out, err := logs(shared); err != nil || out != "up\n[shared builder] shared one\n[shared builder] shared two\nsupervisor\nconsole\n" {
+		t.Fatalf("logsVM = %q, %v; want the shared builder log between up and supervisor logs", out, err)
+	}
+	if out, err := logs(isolated); err != nil || out != "up\n[builder] isolated one\nsupervisor\nconsole\n" {
+		t.Fatalf("logsVM = %q, %v; want the isolated builder log between up and supervisor logs", out, err)
+	}
+
+	// Without a builder log the output is what it was.
+	if err := os.Remove(sharedLog); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := logs(shared); err != nil || out != "up\nsupervisor\nconsole\n" {
+		t.Fatalf("logsVM = %q, %v; want no builder lines", out, err)
+	}
+}
+
+func TestLogsVMFollowsBuilder(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := &workspace.Resolved{Name: "follow-builder", IsolatedBuild: true}
+	upLog := upLogPath(vmStateDir(ws.Name))
+	builderLog := filepath.Join(builderStateDir(ws), "supervisor.log")
+	writeLogFile(t, upLog, "up\n")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := &syncBuffer{}
+	done := make(chan error, 1)
+	go func() { done <- logsVM(ctx, ws, true, out) }()
+
+	waitFor := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for strings.Count(out.String(), want) != 1 {
+			if time.Now().After(deadline) {
+				t.Fatalf("output %q does not hold %q once", out.String(), want)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	appendLog := func(data string) {
+		t.Helper()
+		f, err := os.OpenFile(builderLog, os.O_APPEND|os.O_WRONLY, 0) //nolint:gosec // G304: test temp dir
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		if _, err := f.WriteString(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor("up\n")
+
+	// The builder log appears after the follower started; a line written in
+	// parts is prefixed once.
+	writeLogFile(t, builderLog, "start\npart")
+	waitFor("[builder] start\n[builder] part")
+	appendLog("ial\nnext\n")
+	waitFor("[builder] partial\n[builder] next\n")
+
+	// The next build truncates the log and starts it afresh.
+	writeLogFile(t, builderLog, "again\n")
+	waitFor("[builder] again\n")
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("logsVM: %v", err)
+	}
+}
+
+type errWriter struct{ err error }
+
+func (w errWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestPrefixWriter(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	w := &prefixWriter{w: &out, prefix: "[p] "}
+	for _, part := range []string{"a", "b\nc", "", "d\n\ne", "\n"} {
+		if n, err := w.Write([]byte(part)); err != nil || n != len(part) {
+			t.Fatalf("Write(%q) = %d, %v; want %d, nil", part, n, err, len(part))
+		}
+	}
+	if got, want := out.String(), "[p] ab\n[p] cd\n[p] \n[p] e\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+
+	want := errors.New("closed")
+	failing := &prefixWriter{w: errWriter{err: want}, prefix: "[p] "}
+	if _, err := failing.Write([]byte("x\n")); !errors.Is(err, want) {
+		t.Fatalf("Write error = %v, want %v", err, want)
+	}
+}
+
 // syncBuffer is a bytes.Buffer that one goroutine writes while another
 // reads it.
 type syncBuffer struct {
@@ -1008,7 +1136,7 @@ func TestBuildWorkspaceImageCAForwardingFollowsImageStrategy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			forwardCA := buildsImage(cfg, tt.ws) && ca != nil
-			got, err := useHostDocker(tt.builder, tt.ws.IsolatedBuild, forwardCA, nil)
+			got, _, err := useHostDocker(tt.builder, tt.ws.IsolatedBuild, forwardCA, nil)
 			if (err != nil) != tt.wantErr || got != tt.want {
 				t.Fatalf("useHostDocker = %v, %v; want %v, error %v", got, err, tt.want, tt.wantErr)
 			}

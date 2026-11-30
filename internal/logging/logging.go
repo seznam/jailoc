@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 const maxLogSize = 5 * 1024 * 1024 // 5MB
@@ -12,22 +13,96 @@ const maxLogSize = 5 * 1024 * 1024 // 5MB
 // logFile tracks the current log file so repeated Init() calls do not leak FDs.
 var logFile *os.File
 
+// LevelTrace is the level below slog.LevelDebug that -vvv enables on the
+// terminal. Log it with slog.Log(ctx, logging.LevelTrace, ...). It is never
+// written to the log file.
+const LevelTrace = slog.LevelDebug - 4
+
 // base is the handler Init installed, which Tee keeps writing to.
 var base slog.Handler
 
-// Init sets up file-based slog logging at ~/.cache/jailoc/jailoc.log.
-// On any failure it falls back to a discard handler and returns nil.
-// Never errors, never panics, never writes to stderr/stdout.
-func Init() error {
+// term is the terminal stream's writer, gated so MuteTerminal can pause it.
+var term gatedWriter
+
+// gatedWriter serializes writes to the terminal and lets MuteTerminal pause
+// them. mu is held for the whole of a write, so a mute that has returned
+// guarantees no terminal write is in flight and none starts until it is lifted.
+type gatedWriter struct {
+	mu    sync.Mutex
+	w     io.Writer
+	muted int
+}
+
+func (g *gatedWriter) Write(p []byte) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.muted > 0 {
+		return len(p), nil
+	}
+	return g.w.Write(p)
+}
+
+// Init sets up the default slog logger: DEBUG and above to
+// ~/.cache/jailoc/jailoc.log and, when verbosity > 0, also to w (1 Info and
+// above, 2 Debug, 3 or more LevelTrace). If the log file is unavailable the
+// terminal stream still works; with neither, records are discarded.
+// Call it once at startup, before Tee. Never errors, never panics, never
+// writes to stderr/stdout on its own.
+func Init(w io.Writer, verbosity int) error {
+	handlers := make([]slog.Handler, 0, 2)
+	if f := openLogFile(); f != nil {
+		handlers = append(handlers, slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	if verbosity > 0 && w != nil {
+		term.mu.Lock()
+		term.w = w
+		term.mu.Unlock()
+		handlers = append(handlers, slog.NewTextHandler(&term, &slog.HandlerOptions{
+			Level:       terminalLevel(verbosity),
+			ReplaceAttr: traceLabel,
+		}))
+	}
+
+	switch len(handlers) {
+	case 0:
+		base = slog.NewTextHandler(io.Discard, nil)
+	case 1:
+		base = handlers[0]
+	default:
+		base = slog.NewMultiHandler(handlers...)
+	}
+	slog.SetDefault(slog.New(base))
+	return nil
+}
+
+func terminalLevel(verbosity int) slog.Level {
+	switch {
+	case verbosity >= 3:
+		return LevelTrace
+	case verbosity == 2:
+		return slog.LevelDebug
+	default:
+		return slog.LevelInfo
+	}
+}
+
+// traceLabel renders LevelTrace as TRACE instead of DEBUG-4.
+func traceLabel(_ []string, a slog.Attr) slog.Attr {
+	if l, ok := a.Value.Any().(slog.Level); ok && a.Key == slog.LevelKey && l == LevelTrace {
+		a.Value = slog.StringValue("TRACE")
+	}
+	return a
+}
+
+// openLogFile rotates and opens the log file, or returns nil if it cannot.
+func openLogFile() *os.File {
 	if logFile != nil {
 		_ = logFile.Close()
 		logFile = nil
 	}
 
 	logPath := logFilePath()
-
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o750); err != nil {
-		setDiscard()
 		return nil
 	}
 
@@ -40,14 +115,25 @@ func Init() error {
 
 	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o640) //nolint:gosec // G304: path derived from os.UserHomeDir(), not user input
 	if err != nil {
-		setDiscard()
 		return nil
 	}
-
 	logFile = f
-	base = slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug})
-	slog.SetDefault(slog.New(base))
-	return nil
+	return f
+}
+
+// MuteTerminal pauses the terminal stream Init set up, for example while an
+// interactive session owns the terminal, until the returned function is
+// called. The log file and any Tee keep logging. When it returns, no terminal
+// write is in flight. Mutes nest.
+func MuteTerminal() (restore func()) {
+	term.mu.Lock()
+	term.muted++
+	term.mu.Unlock()
+	return func() {
+		term.mu.Lock()
+		term.muted--
+		term.mu.Unlock()
+	}
 }
 
 // Tee makes the default logger also write the records at Info level and
@@ -70,9 +156,4 @@ func logFilePath() string {
 		return filepath.Join(os.TempDir(), "jailoc", "jailoc.log")
 	}
 	return filepath.Join(home, ".cache", "jailoc", "jailoc.log")
-}
-
-func setDiscard() {
-	base = slog.NewTextHandler(io.Discard, nil)
-	slog.SetDefault(slog.New(base))
 }

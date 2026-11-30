@@ -3,6 +3,7 @@ package docker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
@@ -11,6 +12,8 @@ import (
 	bkclient "github.com/moby/buildkit/client"
 	"github.com/moby/moby/api/types/build"
 	dockerclient "github.com/moby/moby/client"
+
+	"github.com/seznam/jailoc/internal/logging"
 )
 
 // TestLogBuildSteps swaps the default logger, so it does not run in
@@ -46,6 +49,50 @@ func TestLogBuildSteps(t *testing.T) {
 		if strings.Count(got, want) != 1 {
 			t.Errorf("log %q does not hold %q once", got, want)
 		}
+	}
+}
+
+// TestDisplayBuildKitStreamMutesTerminalLogs swaps the default logger and the
+// terminal stream, so it does not run in parallel. While the progress display
+// owns stderr, the build step records stay out of the terminal stream, but
+// the Tee, like the log file, still gets them; afterwards the terminal stream
+// is back.
+func TestDisplayBuildKitStreamMutesTerminalLogs(t *testing.T) {
+	var term, tee bytes.Buffer
+	t.Setenv("HOME", t.TempDir())
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	if err := logging.Init(&term, 2); err != nil {
+		t.Fatalf("logging.Init: %v", err)
+	}
+	t.Cleanup(logging.Tee(&tee))
+
+	completed := time.Unix(1, 0)
+	solve := bkclient.SolveStatus{Vertexes: []*bkclient.Vertex{{
+		Digest: "sha256:a", Name: "RUN x", Completed: &completed,
+	}}}
+	status, err := solve.Marshal()[0].MarshalVT()
+	if err != nil {
+		t.Fatalf("marshal status: %v", err)
+	}
+	msg, err := json.Marshal(map[string]any{"id": "moby.buildkit.trace", "aux": status})
+	if err != nil {
+		t.Fatalf("marshal message: %v", err)
+	}
+
+	if err := displayBuildKitStream(context.Background(), bytes.NewReader(append(msg, '\n'))); err != nil {
+		t.Fatalf("displayBuildKitStream: %v", err)
+	}
+	if got := term.String(); got != "" {
+		t.Errorf("terminal during display = %q, want empty", got)
+	}
+	if got := tee.String(); strings.Count(got, "build step finished") != 1 {
+		t.Errorf("tee = %q, want one build step record", got)
+	}
+
+	slog.Info("after display")
+	if got := term.String(); strings.Count(got, "after display") != 1 {
+		t.Errorf("terminal after display = %q, want the record back", got)
 	}
 }
 

@@ -16,6 +16,9 @@ jailoc [command] [flags]
 | `--workspace` | `-w` | `default` | Target workspace name. Overrides path-based auto-detection where applicable. |
 | `--no-color` | | `false` | Disable colored output. |
 | `--config` | | `$JAILOC_CONFIG`, else `~/.config/jailoc/config.toml` | Configuration file to use. See [configuration file location](configuration.md#file-location). |
+| `--verbose` | `-v` | off | Print diagnostic output to standard error. Repeatable: `-v` shows major steps, timings, the image builder choice and when VM supervisors start, become ready or begin stopping. `-vv` adds debug details such as CA stage checks and supervisor reuse, restart or startup failure. `-vvv` adds trace details such as SIGTERM delivery. Each level includes the lower ones. Standard output and log file levels are unchanged. |
+
+Verbosity doesn't stream detached supervisor or guest output. See [`jailoc logs`](#jailoc-logs) for which log files the CLI displays.
 
 ### Workspace resolution
 
@@ -61,7 +64,7 @@ jailoc [path] [flags]
 | `--continue` | `-c` | Start a session that continues the agent's last conversation. |
 | `--session ID` | `-s` | Start a session that continues the agent conversation with this ID. |
 | `--detach-keys KEYS` | | Key sequence that detaches from the session, for example `ctrl-a,d`. Overrides [`detach_keys`](configuration.md#top-level-fields). Default `ctrl-b,d`. |
-| `--version` | `-v` | Print the jailoc version. |
+| `--version` | `-V` | Print the jailoc version. |
 
 Mutually exclusive flags:
 
@@ -257,19 +260,22 @@ Columns: workspace and its agent, whether its VM is running, the agent sessions 
 
 ### `jailoc logs`
 
-Print the logs of a workspace.
+Print the workspace logs and the supervisor log for its selected builder VM, if present.
 
 ```text
 jailoc logs [workspace] [flags]
 ```
 
-Prints three logs, in this order:
+Prints these logs, in this order:
 
 1. The log of the workspace's last `jailoc up` (`up.log`): its steps with their durations, Docker pulls, builds and build steps, image size and conversion.
-2. The VM supervisor log.
-3. The guest console log.
+2. The builder VM supervisor log, when the builder has one. Each line starts with `[shared builder] ` for the shared builder or `[builder] ` for the workspace's `isolated_build` builder.
+3. The workspace VM supervisor log.
+4. The workspace guest console log.
 
-When `jailoc up` failed before the VM started, only its log is printed, ending with the error.
+The shared builder serves every workspace, so its log can come from an earlier build or another workspace's. A shared builder log alone doesn't count as workspace logs: without the workspace's own logs the command reports that there are none. An isolated builder's log does count. The builder's guest console log isn't included; see [Builder VM disk is full](../how-to/troubleshooting.md#builder-vm-disk-is-full) for its path.
+
+When `jailoc up` fails before the workspace VM starts, check `up.log` for the error even if there are no supervisor or console logs for that attempt.
 
 | Flag | Short | Description |
 |------|-------|-------------|
@@ -277,7 +283,7 @@ When `jailoc up` failed before the VM started, only its log is printed, ending w
 
 With `--follow`:
 
-- It keeps printing what is added to all three logs, from a running `jailoc up` and its image build through the VM boot.
+- It keeps printing what is added to all of these logs, from a running `jailoc up` and its image build through the VM boot.
 - A log that the next `jailoc up` or VM start begins afresh is printed again from its start.
 
 ---

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"net/netip"
@@ -25,6 +26,7 @@ import (
 	"github.com/seznam/jailoc/internal/agent"
 	"github.com/seznam/jailoc/internal/config"
 	"github.com/seznam/jailoc/internal/guestbin"
+	"github.com/seznam/jailoc/internal/logging"
 	"github.com/seznam/jailoc/internal/netbroker"
 	"github.com/seznam/jailoc/internal/vm"
 	"github.com/seznam/jailoc/internal/workspace"
@@ -84,7 +86,9 @@ func runningVM(stateDir string) (*vm.State, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !st.Ready || !processAlive(st.PID) {
+	alive := processAlive(st.PID)
+	if !st.Ready || !alive {
+		slog.Debug("no running supervisor", "pid", st.PID, "ready", st.Ready, "alive", alive)
 		return nil, nil
 	}
 	return st, nil
@@ -112,9 +116,16 @@ func startSupervisor(ctx context.Context, spec vm.Spec, label string) (*vm.State
 		return nil, err
 	}
 	if st != nil {
-		if old, err := vm.ReadSpec(spec.StateDir); err == nil && sameVMSpec(*old, spec) {
+		old, readErr := vm.ReadSpec(spec.StateDir)
+		if readErr == nil && sameVMSpec(*old, spec) {
+			slog.Debug("reusing running supervisor", "kind", spec.Kind, "workspace", spec.Workspace, "pid", st.PID)
 			return st, nil
 		}
+		reason := "configuration changed"
+		if readErr != nil {
+			reason = "running spec unreadable"
+		}
+		slog.Debug("restarting supervisor", "kind", spec.Kind, "workspace", spec.Workspace, "pid", st.PID, "reason", reason)
 		_, _ = color.New(color.FgYellow).Printf("%s configuration changed, restarting it...\n", label)
 		if err := stopSupervisor(spec.StateDir); err != nil {
 			return nil, err
@@ -137,12 +148,20 @@ func startSupervisor(ctx context.Context, spec vm.Spec, label string) (*vm.State
 	_ = os.Remove(vm.StateFile(spec.StateDir))
 
 	_, _ = color.New(color.FgCyan).Printf("Starting %s...\n", label)
+	slog.Log(ctx, logging.LevelTrace, "starting detached supervisor", "kind", spec.Kind, "workspace", spec.Workspace, "log", logPath)
 	sup := exec.Command(exe, "vm-supervise", spec.StateDir) //nolint:gosec // G204: re-executes jailoc itself
 	sup.Stdout, sup.Stderr = logFile, logFile
 	sup.Env = supervisorEnv(os.Environ(), configFlag)
 	sup.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := sup.Start(); err != nil {
 		return nil, fmt.Errorf("start vm supervisor: %w", err)
+	}
+	started := time.Now()
+	supPID := sup.Process.Pid
+	slog.Info("supervisor spawned", "kind", spec.Kind, "workspace", spec.Workspace, "pid", supPID, "log", logPath)
+	notReady := func(reason string, extra ...any) {
+		args := []any{"kind", spec.Kind, "workspace", spec.Workspace, "pid", supPID, "reason", reason, "elapsed", time.Since(started).Round(time.Millisecond), "log", logPath}
+		slog.Debug("supervisor not ready", append(args, extra...)...)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- sup.Wait() }()
@@ -154,11 +173,14 @@ func startSupervisor(ctx context.Context, spec vm.Spec, label string) (*vm.State
 	for {
 		select {
 		case <-ctx.Done():
+			notReady("canceled", "requested_signal", "SIGTERM")
 			_ = sup.Process.Signal(syscall.SIGTERM)
 			return nil, fmt.Errorf("start vm: %w", ctx.Err())
 		case err := <-exited:
+			notReady("supervisor exited")
 			return nil, fmt.Errorf("vm supervisor exited (%v): %s", err, vmFailure(spec.StateDir, logPath))
 		case <-deadline.C:
+			notReady("timeout", "requested_signal", "SIGTERM")
 			_ = sup.Process.Signal(syscall.SIGTERM)
 			return nil, fmt.Errorf("vm not ready after %s: %s", vmStartTimeout, vmFailure(spec.StateDir, logPath))
 		case <-tick.C:
@@ -167,9 +189,11 @@ func startSupervisor(ctx context.Context, spec vm.Spec, label string) (*vm.State
 				continue
 			}
 			if st.Ready {
+				slog.Info("supervisor ready", "kind", spec.Kind, "workspace", spec.Workspace, "pid", st.PID, "broker_pid", st.BrokerPID, "elapsed", time.Since(started).Round(time.Millisecond))
 				return st, nil
 			}
 			if st.Error != "" {
+				notReady("supervisor reported error")
 				return nil, fmt.Errorf("start vm: %s", vmFailure(spec.StateDir, logPath))
 			}
 		}
@@ -195,15 +219,28 @@ func stopSupervisor(stateDir string) error {
 	if err != nil || !processAlive(st.PID) {
 		return nil
 	}
-	if err := syscall.Kill(st.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("stop vm supervisor: %w", err)
+	slog.Info("stopping supervisor", "pid", st.PID, "state_dir", stateDir)
+	stopStart := time.Now()
+	termErr := syscall.Kill(st.PID, syscall.SIGTERM)
+	if termErr != nil && !errors.Is(termErr, syscall.ESRCH) {
+		return fmt.Errorf("stop vm supervisor: %w", termErr)
+	}
+	if termErr == nil {
+		slog.Log(context.Background(), logging.LevelTrace, "sent SIGTERM to supervisor", "pid", st.PID, "timeout", vmStopTimeout)
 	}
 	deadline := time.Now().Add(vmStopTimeout)
 	for processAlive(st.PID) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if processAlive(st.PID) {
-		_ = syscall.Kill(st.PID, syscall.SIGKILL)
+	if !processAlive(st.PID) {
+		slog.Debug("supervisor stopped", "pid", st.PID, "elapsed", time.Since(stopStart).Round(time.Millisecond))
+		return nil
+	}
+	slog.Debug("supervisor still running after SIGTERM timeout", "pid", st.PID, "timeout", vmStopTimeout)
+	if err := syscall.Kill(st.PID, syscall.SIGKILL); err != nil {
+		slog.Debug("SIGKILL not delivered to supervisor", "pid", st.PID, "error", err)
+	} else {
+		slog.Debug("sent SIGKILL to supervisor", "pid", st.PID)
 	}
 	return nil
 }

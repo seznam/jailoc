@@ -35,6 +35,14 @@ The log lists the duration of each step: image builds, the import into the VM im
 grep -E 'step (finished|failed)' ~/.cache/jailoc/jailoc.log | tail -n 30
 ```
 
+To watch the steps as they run, add `-v` to the command. Each extra `v` raises the detail, and the output goes to standard error:
+
+```bash
+jailoc up <workspace> -vv
+```
+
+`-v` shows major steps, timings, the image builder choice and when VM supervisors start, become ready or begin stopping. `-vv` adds debug details such as CA stage checks and why a supervisor was reused, restarted or didn't become ready. `-vvv` adds trace details such as SIGTERM delivery. For the detached logs, use `jailoc logs` as described below. `--version` prints the version, with `-V` as its short form.
+
 ### Read the workspace logs
 
 ```bash
@@ -42,7 +50,7 @@ jailoc logs <workspace>
 jailoc logs -f <workspace>   # follow
 ```
 
-The output starts with the records of the workspace's last `jailoc up` (`up.log`), followed by the supervisor and guest console logs with the boot timings.
+The output starts with the workspace's last `jailoc up` (`up.log`), followed by the builder supervisor log, the workspace supervisor log and the workspace guest console log, when available. Builder lines start with `[shared builder] ` or, for an `isolated_build` workspace, `[builder] `. The shared builder log can come from another workspace's build. For the builder's guest console, see [Builder VM disk is full](#builder-vm-disk-is-full).
 
 ### Find the VM state files
 
@@ -263,7 +271,7 @@ The first matching image source wins, and a failure there is fatal. Common reaso
 - the shared builder VM pulling from a registry on a private network: it doesn't use the workspace's network rules. Set `isolated_build = true` and allow the registry in the workspace's network settings. If you allow it by hostname and it resolves to a private address, see [Reach internal hosts by name](network-access.md#reach-internal-hosts-by-name) for `internal_zones`;
 - a selected [`ca_bundle`](../reference/configuration.md#image-builds-with-a-ca-bundle) with `[vm] builder = "docker"`: set `builder = "auto"` or `"vm"`;
 - a selected `ca_bundle` with a base or `COPY --from` image that exists only in the host Docker daemon: push it to a registry the builder reaches;
-- a selected `ca_bundle` with a stage that isn't Debian or Ubuntu, has no shell, or needs a classic builder or custom Dockerfile frontend: use a supported stage or disable `ca_bundle` for the workspace;
+- a selected `ca_bundle` with a stage that doesn't meet the [CA build requirements](../reference/configuration.md#image-builds-with-a-ca-bundle), or with a classic builder or custom Dockerfile frontend: use a supported stage and frontend or disable `ca_bundle` for the workspace;
 - a `ca_bundle` file over 500 KiB where it is passed as a build secret: reduce it to the roots you need;
 - a client in a `RUN` step that still fails with a certificate error although `ca_bundle` is selected: the base image or Dockerfile sets a variable such as `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE`, or the client pins its own roots. jailoc keeps those settings. Point the variable at `/etc/ssl/certs/ca-certificates.crt` or remove it.
 
@@ -281,7 +289,7 @@ See the [Image resolution reference](../reference/image-resolution.md).
 
 **Symptom:** a build in a builder VM fails with `no space left on device`, or `jailoc up` fails while the builder VM starts, naming the builder's console log.
 
-**Diagnose:** the builder VM keeps its own logs, separate from `jailoc logs`, which covers workspaces only:
+**Diagnose:** `jailoc logs` prints the builder's supervisor log. The builder's guest console and state file are separate files:
 
 | Builder | Directory |
 |---------|-----------|

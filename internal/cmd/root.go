@@ -32,6 +32,7 @@ var continueFlag bool
 var newSessionFlag bool
 var attachSessionFlag string
 var detachKeysFlag string
+var verbosityFlag int
 
 var rootCmd = &cobra.Command{
 	Use:          "jailoc [path]",
@@ -39,7 +40,7 @@ var rootCmd = &cobra.Command{
 	SilenceUsage: true,
 	Args:         cobra.MaximumNArgs(1),
 	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-		_ = logging.Init()
+		_ = logging.Init(cmd.ErrOrStderr(), verbosityFlag)
 		slog.Info("jailoc started", "version", appVersion)
 		if noColor, _ := cmd.Flags().GetBool("no-color"); noColor {
 			color.NoColor = true
@@ -135,6 +136,9 @@ func init() {
 	rootCmd.PersistentFlags().StringVarP(&workspaceFlag, "workspace", "w", "default", "workspace name")
 	rootCmd.PersistentFlags().StringVar(&configFlag, "config", "", "configuration file (default: $"+config.PathEnv+", else ~/.config/jailoc/config.toml)")
 	rootCmd.PersistentFlags().Bool("no-color", false, "disable colored output")
+	rootCmd.PersistentFlags().CountVarP(&verbosityFlag, "verbose", "v", "log to stderr: -v info, -vv debug, -vvv trace")
+	// Root-local, so self-update keeps its own --version release tag flag.
+	rootCmd.Flags().BoolP("version", "V", false, "print the jailoc version")
 	rootCmd.Flags().StringVarP(&sessionFlag, "session", "s", "", "session ID to continue")
 	rootCmd.Flags().BoolVarP(&continueFlag, "continue", "c", false, "continue the last session")
 	rootCmd.Flags().BoolVar(&newSessionFlag, "new", false, "start a new agent session instead of attaching to the running one")
