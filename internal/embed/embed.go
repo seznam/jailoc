@@ -12,6 +12,9 @@ var dockerLayerBytes []byte
 //go:embed assets/desktop.Dockerfile
 var desktopLayerBytes []byte
 
+//go:embed assets/selkies-clipboard.py
+var selkiesClipboardPatch string
+
 //go:embed assets/tui-opencode1.js
 var tuiPluginOpenCode1JS []byte
 
@@ -35,8 +38,11 @@ func Dockerfile() []byte { return dockerfileBytes }
 func DockerLayer() []byte { return dockerLayerBytes }
 
 // DesktopLayer returns the embedded desktop layer: a RUN fragment that installs
-// the VNC desktop packages as root on a Debian or Ubuntu base image.
+// the Selkies desktop packages as root on a Debian or Ubuntu base image.
 func DesktopLayer() []byte { return desktopLayerBytes }
+
+// SelkiesClipboardPatch adapts the bundled clipboard codec to the proxy CSP.
+func SelkiesClipboardPatch() string { return selkiesClipboardPatch }
 
 // TUIPluginOpenCode1JS returns the embedded TUI plugin JavaScript for
 // OpenCode 1.

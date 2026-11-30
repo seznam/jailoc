@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -402,7 +403,7 @@ func BuildDesktopImage(ctx context.Context, base string, cas ...*BuildCA) (strin
 		return "", fmt.Errorf("build desktop image: %w", err)
 	}
 	return buildLayerImage(ctx, base, "jailoc-desktop", "desktop", proxyBuildArgs(), func(user string) []byte {
-		return desktopLayerDockerfile(embed.DesktopLayer(), user)
+		return desktopLayerDockerfile(embed.DesktopLayer(), embed.SelkiesClipboardPatch(), user)
 	}, ca)
 }
 
@@ -523,7 +524,7 @@ func dockerLayerDockerfile(stages []byte, user string) []byte {
 
 // desktopLayerDockerfile runs run, the RUN fragment of the desktop layer, on
 // BASE as root, restoring the user.
-func desktopLayerDockerfile(run []byte, user string) []byte {
+func desktopLayerDockerfile(run []byte, clipboardPatch, user string) []byte {
 	var b strings.Builder
 	b.WriteString(layerHead + "FROM ${BASE}\n")
 	switchUser := asRoot(user)
@@ -535,6 +536,8 @@ func desktopLayerDockerfile(run []byte, user string) []byte {
 	if !bytes.HasSuffix(run, []byte("\n")) {
 		b.WriteString("\n")
 	}
+	patch, _ := json.Marshal([3]string{"python3", "-c", clipboardPatch}) // strings always marshal
+	fmt.Fprintf(&b, "RUN %s\n", patch)
 	if switchUser {
 		fmt.Fprintf(&b, "USER %s\n", user)
 	}

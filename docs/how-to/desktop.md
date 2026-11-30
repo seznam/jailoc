@@ -25,7 +25,7 @@ memory = "6g"
 - `enable_desktop` defaults to `false`. It can be set in `[defaults]` and per workspace.
 - With `enable_desktop = true`, the route `desktop` exists on its own and serves the Selkies web client on guest port 6080. `desktop` is reserved: a `proxy` table can't define a route with that name. Other routes work as described in [Proxy Routes](proxy-routes.md#configure-proxy-routes).
 - Software rendering is CPU-bound: start from `cpu = 4` and `memory = "6g"`.
-- Apply the change with `jailoc restart` for the workspace. `jailoc reload` doesn't start or stop a desktop.
+- Apply the change with `jailoc restart` for the workspace. `jailoc reload` doesn't start or stop a desktop, but still applies changes to ordinary proxy routes.
 
 The guest port is fixed. With the desktop enabled, 6080 (the Selkies server, on guest loopback, speaking HTTP and WebSockets) is reserved. You can't use it in `ports`, `host_ports`, or a custom proxy route. The desktop needs no `allowed_hosts` or `allowed_networks` entries and listens on no other port. Port 6081 is reserved for the proxy relay in every workspace. See [`enable_desktop`](../reference/configuration.md#enable_desktop).
 
@@ -47,6 +47,8 @@ The `desktop` route follows the same proxy rules as any other: `https_port`, `ht
 
 - Images jailoc builds (the embedded Dockerfile, a `[base] dockerfile`, or `defaults.image` with a workspace overlay) get a stock desktop layer when `enable_desktop` is on. The layer supports Ubuntu 24.04 and 26.04 and Debian bookworm and trixie, on `amd64` and `arm64`. It installs `apt` packages and the pinned upstream Selkies 2.2.1 package, which the build verifies against a checksum before installing.
 - An image you set explicitly (`image`, or `defaults.image` without an overlay) gets no layer and must contain the desktop itself: `Xvfb`, `openbox`, `dbus-run-session`, `xterm` and the `selkies` server with its bundled web client. On Debian or Ubuntu the first four come from the packages `xvfb`, `openbox`, `dbus-x11` and `xterm`. Selkies 2.2.1 comes from its [upstream releases](https://github.com/selkies-project/selkies/releases). As with `dockerd` for `enable_docker`, `jailoc up` checks the image on the host for these programs and fails before the VM boots, naming what is missing. It doesn't check the web client: if that is absent, the desktop doesn't become ready. See [Image Resolution](../reference/image-resolution.md#desktop-layer-steps-2-4-and-5).
+
+The stock layer adapts Selkies' text clipboard to run without browser workers. With an explicit image, the web client must support worker-free clipboard operation as well; the proxy blocks workers on all routes.
 
 ## Run a browser in the desktop
 

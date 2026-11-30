@@ -102,6 +102,7 @@ Added when `enable_desktop` is on:
 
 - The stock `apt` packages `xvfb`, `openbox`, `dbus-x11`, `xterm`, `fonts-dejavu-core`, `x11-utils`, `x11-xserver-utils` and `xauth`, and the upstream Selkies 2.2.1 package with its bundled web client, are installed as root in a layer on top of the Docker layer (or the base image when it is skipped). The layer is tagged `jailoc-desktop:<content-hash>`, and its hash also covers the base image ID.
 - The Selkies package is downloaded from the upstream GitHub release for the base image's distribution and architecture and verified against a pinned SHA-256 checksum before it is installed. The supported bases are Ubuntu 24.04 and 26.04 and Debian bookworm and trixie, each on `amd64` and `arm64`.
+- The layer adapts the bundled text clipboard codec to run without browser workers. An explicit image needs a worker-free client for clipboard sync through the proxy.
 - The base image must be Debian or Ubuntu based; the build fails when `apt-get` is missing.
 - No browser is installed.
 

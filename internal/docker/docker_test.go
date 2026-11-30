@@ -183,7 +183,8 @@ func TestDesktopLayerDockerfile(t *testing.T) {
 	t.Parallel()
 
 	const fragment = "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n    apt-get update\n"
-	layer := "ARG JAILOC_CLEAN_CACHES\n" + fragment
+	const clipboardPatch = "print('patch')"
+	layer := "ARG JAILOC_CLEAN_CACHES\n" + fragment + "RUN [\"python3\",\"-c\",\"print('patch')\"]\n"
 	head := layerHead + "FROM ${BASE}\n"
 	tests := []struct {
 		user string
@@ -198,7 +199,7 @@ func TestDesktopLayerDockerfile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run("user="+tt.user, func(t *testing.T) {
 			t.Parallel()
-			if got := string(desktopLayerDockerfile([]byte(fragment), tt.user)); got != tt.want {
+			if got := string(desktopLayerDockerfile([]byte(fragment), clipboardPatch, tt.user)); got != tt.want {
 				t.Fatalf("desktopLayerDockerfile() =\n%s\nwant\n%s", got, tt.want)
 			}
 		})
@@ -208,7 +209,7 @@ func TestDesktopLayerDockerfile(t *testing.T) {
 func TestDesktopLayerDockerfileEmbedded(t *testing.T) {
 	t.Parallel()
 
-	got := string(desktopLayerDockerfile(embed.DesktopLayer(), "agent"))
+	got := string(desktopLayerDockerfile(embed.DesktopLayer(), embed.SelkiesClipboardPatch(), "agent"))
 	for _, want := range []string{"USER root\nARG " + cleanCachesArg + "\n", "xvfb", "selkies-2.2.1-${distro}-${arch}.deb", "Debian or Ubuntu"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("desktop Dockerfile does not contain %q:\n%s", want, got)
