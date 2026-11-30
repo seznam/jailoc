@@ -165,8 +165,12 @@ func Resolve(cfg *config.Config, name string) (*Resolved, error) {
 	}
 
 	buildContext := ""
-	if ws.BuildContext != "" {
-		expanded, err := expandPath(ws.BuildContext)
+	contextSource := ws.BuildContext
+	if contextSource == "" && strings.TrimSpace(ws.Dockerfile) != "" {
+		contextSource = cfg.Defaults.BuildContext
+	}
+	if contextSource != "" {
+		expanded, err := expandPath(contextSource)
 		if err != nil {
 			return nil, err
 		}

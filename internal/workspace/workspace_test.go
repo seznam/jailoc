@@ -2339,3 +2339,90 @@ func TestResolveProxyPorts(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultBuildContextInheritance(t *testing.T) {
+	t.Parallel()
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir failed: %v", err)
+	}
+
+	tests := []struct {
+		name string
+		toml string
+		want string
+	}{
+		{
+			name: "inherited by a workspace Dockerfile and expanded",
+			toml: `
+[defaults]
+build_context = "~/shared-ctx"
+
+[workspaces.default]
+paths = ["/data/workspace"]
+dockerfile = "https://example.com/overlay.Dockerfile"
+`,
+			want: filepath.Join(home, "shared-ctx"),
+		},
+		{
+			name: "workspace build_context wins",
+			toml: `
+[defaults]
+build_context = "~/shared-ctx"
+
+[workspaces.default]
+paths = ["/data/workspace"]
+dockerfile = "https://example.com/overlay.Dockerfile"
+build_context = "/data/local-ctx"
+`,
+			want: "/data/local-ctx",
+		},
+		{
+			name: "ignored without a Dockerfile",
+			toml: `
+[defaults]
+build_context = "~/shared-ctx"
+
+[workspaces.default]
+paths = ["/data/workspace"]
+`,
+			want: "",
+		},
+		{
+			name: "ignored by an explicit workspace image",
+			toml: `
+[defaults]
+build_context = "~/shared-ctx"
+
+[workspaces.default]
+paths = ["/data/workspace"]
+image = "registry.example.com/ws:1"
+`,
+			want: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(path, []byte(tt.toml), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			cfg, err := config.LoadFrom(path)
+			if err != nil {
+				t.Fatalf("LoadFrom returned error: %v", err)
+			}
+
+			resolved, err := workspace.Resolve(cfg, "default")
+			if err != nil {
+				t.Fatalf("Resolve returned error: %v", err)
+			}
+			if resolved.BuildContext != tt.want {
+				t.Fatalf("build context mismatch: got %q want %q", resolved.BuildContext, tt.want)
+			}
+		})
+	}
+}

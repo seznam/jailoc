@@ -472,6 +472,7 @@ type Defaults struct {
 	AllowedNetworks   []string                 `toml:"allowed_networks,omitempty"`
 	Secrets           Secrets                  `toml:"secrets,omitempty"`
 	Image             string                   `toml:"image,omitempty"`
+	BuildContext      string                   `toml:"build_context,omitempty"`
 	SSHAuthSock       bool                     `toml:"ssh_auth_sock,omitempty"`
 	GPGAgent          bool                     `toml:"gpg_agent,omitempty"`
 	GitConfig         *bool                    `toml:"git_config,omitempty"`
