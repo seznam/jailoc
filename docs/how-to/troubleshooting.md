@@ -260,7 +260,7 @@ The first matching image source wins, and a failure there is fatal. Common reaso
 - a URL Dockerfile returning an HTTP error;
 - a local Dockerfile path that doesn't exist;
 - `[vm] builder = "docker"` without a usable host Docker daemon;
-- the shared builder VM pulling from a private registry it can't reach (use `isolated_build = true` with the host in `allowed_hosts`);
+- the shared builder VM pulling from a registry on a private network: it doesn't use the workspace's network rules. Set `isolated_build = true` and allow the registry in the workspace's network settings. If you allow it by hostname and it resolves to a private address, see [Reach internal hosts by name](network-access.md#reach-internal-hosts-by-name) for `internal_zones`;
 - a selected [`ca_bundle`](../reference/configuration.md#image-builds-with-a-ca-bundle) with `[vm] builder = "docker"`: set `builder = "auto"` or `"vm"`;
 - a selected `ca_bundle` with a base or `COPY --from` image that exists only in the host Docker daemon: push it to a registry the builder reaches;
 - a selected `ca_bundle` with a stage that isn't Debian or Ubuntu, has no shell, or needs a classic builder or custom Dockerfile frontend: use a supported stage or disable `ca_bundle` for the workspace;
@@ -268,6 +268,8 @@ The first matching image source wins, and a failure there is fatal. Common reaso
 - a client in a `RUN` step that still fails with a certificate error although `ca_bundle` is selected: the base image or Dockerfile sets a variable such as `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE`, or the client pins its own roots. jailoc keeps those settings. Point the variable at `/etc/ssl/certs/ca-certificates.crt` or remove it.
 
 **Diagnose:**
+
+If a registry pull in a builder VM reports `connection refused` or a timeout, check `broker.jsonl` in the [builder's state directory](#builder-vm-disk-is-full). Look for a denial or a `dial-error` for the registry destination; the TCP error alone doesn't distinguish them.
 
 ```bash
 grep -Ei "image|pull|build|dockerfile" ~/.cache/jailoc/jailoc.log
