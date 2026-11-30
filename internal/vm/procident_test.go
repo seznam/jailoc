@@ -5,10 +5,12 @@ package vm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stacklok/go-microvm/runner"
@@ -167,6 +169,37 @@ func TestRunnerAlive(t *testing.T) {
 		{"legacy record without identity", func(t *testing.T, d string) {
 			writeRunnerState(t, d, true, self)
 		}, true},
+		{"identity recorded before the state is published", func(t *testing.T, d string) {
+			if err := os.MkdirAll(microVMDataDir(d), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := recordRunnerIdentity(microVMDataDir(d), self); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"identity recorded before the state is published, runner exited", func(t *testing.T, d string) {
+			pid := exitedPID(t)
+			if err := os.MkdirAll(microVMDataDir(d), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(microVMDataDir(d), runnerIdentityFile), []byte(`{"pid":`+itoa(pid)+`,"identity":"x"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"identity of the runner replaced after the state was published", func(t *testing.T, d string) {
+			writeRunnerState(t, d, true, exitedPID(t))
+			if err := recordRunnerIdentity(microVMDataDir(d), self); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"record without an identity", func(t *testing.T, d string) {
+			if err := os.MkdirAll(microVMDataDir(d), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(microVMDataDir(d), runnerIdentityFile), []byte(`{"pid":`+itoa(self)+`}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
 		{"runner exited", func(t *testing.T, d string) {
 			pid := exitedPID(t)
 			writeRunnerState(t, d, true, pid)
@@ -190,6 +223,109 @@ func TestRunnerAlive(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Errorf("RunnerAlive() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// writeSpawnIntentFor writes the spawn intent of a supervisor that has pid and
+// identity, in the current boot unless rewriteSpawnBoot changes it.
+func writeSpawnIntentFor(t *testing.T, stateDir string, pid int, identity string) {
+	t.Helper()
+	boot, err := processIdentity(1)
+	if err != nil {
+		t.Fatalf("processIdentity(1): %v", err)
+	}
+	if identity == "" {
+		if identity, err = processIdentity(pid); err != nil {
+			t.Fatalf("processIdentity(%d): %v", pid, err)
+		}
+	}
+	if err := os.MkdirAll(microVMDataDir(stateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRecord(microVMDataDir(stateDir), spawnIntentFile, spawnIntent{PID: pid, Identity: identity, Boot: boot}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rewriteSpawnBoot(t *testing.T, stateDir, boot string) {
+	t.Helper()
+	in, err := readRecord[spawnIntent](microVMDataDir(stateDir), spawnIntentFile)
+	if err != nil || in == nil {
+		t.Fatalf("read spawn intent: %v, %v", in, err)
+	}
+	in.Boot = boot
+	if err := writeRecord(microVMDataDir(stateDir), spawnIntentFile, in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A runner that spawned before its identity was recorded leaves only the
+// intent: it must not pass for no runner while the supervisor that wrote it
+// cannot say how the spawn ended.
+func TestRunnerAliveSpawnIntent(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		setup     func(t *testing.T, stateDir string)
+		want      bool
+		wantError string
+	}{
+		{"spawn in flight", func(t *testing.T, d string) {
+			writeSpawnIntentFor(t, d, os.Getpid(), "")
+		}, true, ""},
+		{"supervisor gone in the same boot", func(t *testing.T, d string) {
+			writeSpawnIntentFor(t, d, exitedPID(t), "x")
+		}, false, "a runner may still run"},
+		{"PID of the supervisor reused", func(t *testing.T, d string) {
+			other, err := processIdentity(liveChild(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeSpawnIntentFor(t, d, os.Getpid(), other)
+		}, false, "a runner may still run"},
+		{"supervisor gone before a reboot", func(t *testing.T, d string) {
+			writeSpawnIntentFor(t, d, exitedPID(t), "x")
+			rewriteSpawnBoot(t, d, "an earlier boot")
+		}, false, ""},
+		{"supervisor gone, boot not recorded", func(t *testing.T, d string) {
+			writeSpawnIntentFor(t, d, exitedPID(t), "x")
+			rewriteSpawnBoot(t, d, "")
+		}, false, "a runner may still run"},
+		{"unreadable intent", func(t *testing.T, d string) {
+			if err := os.MkdirAll(microVMDataDir(d), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(microVMDataDir(d), spawnIntentFile), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, false, "parse"},
+		{"intent left behind by a spawn that recorded its runner", func(t *testing.T, d string) {
+			writeSpawnIntentFor(t, d, exitedPID(t), "x")
+			if err := os.WriteFile(filepath.Join(microVMDataDir(d), runnerIdentityFile), []byte(`{"pid":`+itoa(exitedPID(t))+`,"identity":"x"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, false, ""},
+		{"intent next to the state of a live runner", func(t *testing.T, d string) {
+			writeSpawnIntentFor(t, d, exitedPID(t), "x")
+			writeRunnerState(t, d, true, os.Getpid())
+		}, true, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			tt.setup(t, dir)
+			got, err := RunnerAlive(dir)
+			if tt.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("RunnerAlive() = %v, %v; want an error containing %q", got, err, tt.wantError)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Errorf("RunnerAlive() = %v, %v; want %v", got, err, tt.want)
 			}
 		})
 	}
@@ -233,9 +369,9 @@ func TestIdentitySpawnerRecordsRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := readRunnerIdentity(dataDir, child)
-	if err != nil || got != want {
-		t.Errorf("recorded identity = %q, %v; want %q", got, err, want)
+	got, err := readRunnerRecord(dataDir)
+	if err != nil || got == nil || got.PID != child || got.Identity != want {
+		t.Errorf("recorded identity = %+v, %v; want PID %d identity %q", got, err, child, want)
 	}
 }
 
@@ -257,6 +393,92 @@ func TestIdentitySpawnerDropsStaleRecordOnFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Errorf("stale runner identity remains: %v", err)
+	}
+}
+
+// observingSpawner records what the data directory held while the runner was
+// being spawned.
+type observingSpawner struct {
+	dataDir  string
+	pid      int
+	err      error
+	intent   *spawnIntent
+	identity *runnerIdentity
+}
+
+func (o *observingSpawner) Spawn(context.Context, runner.Config) (runner.ProcessHandle, error) {
+	o.intent, _ = readRecord[spawnIntent](o.dataDir, spawnIntentFile)
+	o.identity, _ = readRecord[runnerIdentity](o.dataDir, runnerIdentityFile)
+	if o.err != nil {
+		return nil, o.err
+	}
+	return fakeRunner{pid: o.pid}, nil
+}
+
+func TestIdentitySpawnerBracketsTheSpawn(t *testing.T) {
+	t.Parallel()
+	selfID, err := processIdentity(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name         string
+		spawnErr     error
+		wantIdentity bool
+		wantIntent   bool
+	}{
+		{"runner started", nil, true, false},
+		{"spawn failed", errors.New("no runner binary"), false, false},
+		{"runner identity cannot be written", nil, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dataDir := microVMDataDir(t.TempDir())
+			if err := os.MkdirAll(dataDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// A record of an earlier runner is gone before the new spawn.
+			if err := os.WriteFile(filepath.Join(dataDir, runnerIdentityFile), []byte(`{"pid":1234,"identity":"old"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			next := &observingSpawner{dataDir: dataDir, pid: liveChild(t), err: tt.spawnErr}
+			if tt.wantIntent {
+				if err := os.Mkdir(filepath.Join(dataDir, runnerIdentityFile+".tmp"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := identitySpawner{next: next, dataDir: dataDir}.Spawn(context.Background(), runner.Config{})
+			if (err != nil) != (tt.spawnErr != nil) {
+				t.Fatalf("Spawn() error = %v, want error %v", err, tt.spawnErr)
+			}
+			if next.intent == nil || next.intent.PID != os.Getpid() || next.intent.Identity != selfID {
+				t.Errorf("intent during the spawn = %+v, want this process", next.intent)
+			}
+			if next.identity != nil {
+				t.Errorf("identity during the spawn = %+v, want the earlier record dropped", next.identity)
+			}
+			intent, err := readRecord[spawnIntent](dataDir, spawnIntentFile)
+			if err != nil || (intent != nil) != tt.wantIntent {
+				t.Errorf("intent after the spawn = %+v, %v; want recorded %v", intent, err, tt.wantIntent)
+			}
+			rec, err := readRecord[runnerIdentity](dataDir, runnerIdentityFile)
+			if err != nil || (rec != nil) != tt.wantIdentity {
+				t.Errorf("identity after the spawn = %+v, %v; want recorded %v", rec, err, tt.wantIdentity)
+			}
+		})
+	}
+}
+
+func TestIdentitySpawnerRefusesWithoutIntent(t *testing.T) {
+	t.Parallel()
+	dataDir := filepath.Join(t.TempDir(), "missing")
+	next := &observingSpawner{dataDir: dataDir, pid: os.Getpid()}
+	if _, err := (identitySpawner{next: next, dataDir: dataDir}).Spawn(context.Background(), runner.Config{}); err == nil {
+		t.Fatal("Spawn() without a place for the intent = nil error, want the spawn refused")
+	}
+	if next.intent != nil || next.identity != nil {
+		t.Error("the runner was spawned without an intent recorded")
 	}
 }
 

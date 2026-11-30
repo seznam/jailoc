@@ -69,104 +69,210 @@ func (s *State) SupervisorAlive() (bool, error) {
 
 // runnerIdentityFile in the go-microvm data directory records the identity of
 // the runner process, next to the PID go-microvm records in its own state.
-const runnerIdentityFile = "runner-identity.json"
+//
+// spawnIntentFile records, before the runner starts, which process is about
+// to start it. The runner's PID is unknown until it exists, and go-microvm
+// publishes it only after the spawn returns, so a supervisor that stops
+// inside that interval leaves a runner no other record names. The intent
+// stands for that runner until the identity record replaces it.
+const (
+	runnerIdentityFile = "runner-identity.json"
+	spawnIntentFile    = "runner-spawn.json"
+)
 
 type runnerIdentity struct {
 	PID      int    `json:"pid"`
 	Identity string `json:"identity"`
 }
 
-// identitySpawner records the identity of the runner right after it started,
-// before go-microvm learns its PID, so the record cannot describe a later
-// process.
+// spawnIntent names the process that is spawning the runner, and the boot it
+// did so in: the identity of PID 1 differs after a reboot, which ends every
+// process that was running.
+type spawnIntent struct {
+	PID      int    `json:"pid"`
+	Identity string `json:"identity"`
+	Boot     string `json:"boot"`
+}
+
+// identitySpawner brackets the spawn of the runner with its records: the
+// intent before it starts, the identity right after, before go-microvm learns
+// the PID, so the record cannot describe a later process.
+//
+// A Spawner that returns an error has started no runner that outlives the
+// call: both confined spawners and runner.SpawnProcess fail before the runner
+// starts or reap what they started. The intent is dropped when the runner is
+// known to be gone or its identity has replaced the intent.
 type identitySpawner struct {
 	next    runner.Spawner
 	dataDir string
 }
 
 func (s identitySpawner) Spawn(ctx context.Context, cfg runner.Config) (runner.ProcessHandle, error) {
+	if err := writeSpawnIntent(s.dataDir); err != nil {
+		return nil, fmt.Errorf("record VM runner spawn: %w", err)
+	}
 	h, err := s.next.Spawn(ctx, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("spawn VM runner: %w", err)
+		return nil, errors.Join(fmt.Errorf("spawn VM runner: %w", err), clearSpawnIntent(s.dataDir))
 	}
-	if err := recordRunnerIdentity(s.dataDir, h.PID()); err != nil {
-		// Without it the runner counts as a legacy record: its PID alone
-		// decides whether it is alive, which errs on the side of alive.
+	if err := recordRunnerIdentity(s.dataDir, h.PID()); err != nil && !errors.Is(err, errProcessGone) {
 		slog.Warn("could not record the VM runner identity", "pid", h.PID(), "error", err)
+		return h, nil // keep the intent until the runner's state can be confirmed
+	}
+	if err := clearSpawnIntent(s.dataDir); err != nil {
+		// The identity record, when written, outranks the intent.
+		slog.Warn("could not remove the VM runner spawn intent", "error", err)
 	}
 	return h, nil
 }
 
-func recordRunnerIdentity(dataDir string, pid int) error {
-	path := filepath.Join(dataDir, runnerIdentityFile)
-	// A record of an earlier runner must not survive a failure below: its
-	// identity would not match this runner.
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+// writeSpawnIntent records this process as the spawner of the next runner. It
+// first drops the identity record of an earlier runner, so that no record
+// but the intent can describe the runner about to start, and it fails when it
+// cannot: the spawn must not start a runner nothing records.
+func writeSpawnIntent(dataDir string) error {
+	identity, err := processIdentity(os.Getpid())
+	if err != nil {
+		return fmt.Errorf("read own process identity: %w", err)
+	}
+	// Without a boot witness the intent does not expire with a reboot; that
+	// errs on the side of a runner that may run, so the error is not fatal.
+	boot, _ := processIdentity(1)
+	if err := os.Remove(filepath.Join(dataDir, runnerIdentityFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove stale runner identity: %w", err)
 	}
-	id, err := processIdentity(pid)
-	if err != nil {
-		return fmt.Errorf("read runner identity: %w", err)
-	}
-	data, err := json.Marshal(runnerIdentity{PID: pid, Identity: id})
-	if err != nil {
-		return fmt.Errorf("encode runner identity: %w", err)
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return fmt.Errorf("write runner identity: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("write runner identity: %w", err)
+	return writeRecord(dataDir, spawnIntentFile, spawnIntent{PID: os.Getpid(), Identity: identity, Boot: boot})
+}
+
+func clearSpawnIntent(dataDir string) error {
+	if err := os.Remove(filepath.Join(dataDir, spawnIntentFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove runner spawn intent: %w", err)
 	}
 	return nil
 }
 
-// readRunnerIdentity returns the identity recorded for pid, or "" when none
-// is recorded for that PID.
-func readRunnerIdentity(dataDir string, pid int) (string, error) {
-	root, err := os.OpenRoot(dataDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
+func recordRunnerIdentity(dataDir string, pid int) error {
+	id, err := processIdentity(pid)
 	if err != nil {
-		return "", fmt.Errorf("open runner state directory: %w", err)
+		return fmt.Errorf("read runner identity: %w", err)
 	}
-	defer func() { _ = root.Close() }()
-	data, err := root.ReadFile(runnerIdentityFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read runner identity: %w", err)
-	}
-	var rec runnerIdentity
-	if err := json.Unmarshal(data, &rec); err != nil {
-		return "", fmt.Errorf("parse runner identity: %w", err)
-	}
-	if rec.PID != pid {
-		return "", nil
-	}
-	return rec.Identity, nil
+	return writeRecord(dataDir, runnerIdentityFile, runnerIdentity{PID: pid, Identity: id})
 }
 
-// RunnerAlive reports whether the VM runner that go-microvm records as
-// active for the VM in stateDir still runs. The runner keeps the virtio-fs
-// shares of the guest until it exits, also after the supervisor that started
-// it is gone. A PID that now belongs to another process does not count.
+// writeRecord atomically replaces the file name in dataDir with v as JSON.
+func writeRecord(dataDir, name string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", name, err)
+	}
+	path := filepath.Join(dataDir, name)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	return nil
+}
+
+// readRecord returns the JSON file name in dataDir as a T, or nil when the
+// file does not exist. An unreadable file is an error.
+func readRecord[T any](dataDir, name string) (*T, error) {
+	root, err := os.OpenRoot(dataDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open runner state directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	data, err := root.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", name, err)
+	}
+	var v T
+	if err := json.Unmarshal(data, &v); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", name, err)
+	}
+	return &v, nil
+}
+
+// readRunnerRecord returns the identity record of the runner in dataDir, or
+// nil when none is recorded or it does not name a process: an identity is
+// what makes the record proof of a runner, and PIDs 0 and 1 are never one.
+// An unreadable record is an error.
+func readRunnerRecord(dataDir string) (*runnerIdentity, error) {
+	rec, err := readRecord[runnerIdentity](dataDir, runnerIdentityFile)
+	if err != nil || rec == nil || rec.PID <= 1 || rec.Identity == "" {
+		return nil, err
+	}
+	return rec, nil
+}
+
+// spawnInterrupted reports whether the spawn intent in dataDir stands for a
+// runner that may run. The spawning process still being alive means the spawn
+// is in flight. After it is gone the intent expires only with a reboot: the
+// runner's PID was never recorded, so no process check can tell that it
+// exited, and the error says how to check and clear the intent by hand.
+func spawnInterrupted(dataDir string) (bool, error) {
+	in, err := readRecord[spawnIntent](dataDir, spawnIntentFile)
+	if err != nil || in == nil {
+		return false, err
+	}
+	alive, err := processLive(in.PID, in.Identity)
+	if err != nil || alive {
+		return alive, err
+	}
+	if boot, err := processIdentity(1); in.Boot != "" && err == nil && boot != in.Boot {
+		return false, nil
+	}
+	path := filepath.Join(dataDir, spawnIntentFile)
+	return false, fmt.Errorf("the supervisor of an earlier start stopped while it started the VM runner, so a runner may still run: look for a process named jailoc-<workspace> (jailoc-builder for the builder) with the host process tools and stop it, then remove %s", path)
+}
+
+// RunnerAlive reports whether the VM runner in stateDir still runs. The
+// runner keeps the virtio-fs shares of the guest until it exits, also after
+// the supervisor that started it is gone. A PID that now belongs to another
+// process does not count.
+//
+// The identity record is written when the runner spawns, before go-microvm
+// publishes its state, so a live process it names proves a runner on its
+// own. Without such a proof, the state go-microvm records as active decides:
+// by its PID alone when the record names another PID or none. With neither
+// record, a spawn intent that nothing finished keeps the answer open
+// (spawnInterrupted).
 func RunnerAlive(stateDir string) (bool, error) {
 	dataDir := microVMDataDir(stateDir)
+	rec, err := readRunnerRecord(dataDir)
+	if err != nil {
+		return false, err
+	}
+	if rec != nil {
+		alive, err := processLive(rec.PID, rec.Identity)
+		if err != nil || alive {
+			return alive, err
+		}
+	}
 	st, err := state.NewManager(dataDir).Load()
 	if err != nil {
 		return false, fmt.Errorf("read runner state: %w", err)
 	}
-	if !st.Active || st.PID <= 1 {
-		return false, nil
+	if st.Active && st.PID > 1 {
+		identity := ""
+		if rec != nil && rec.PID == st.PID {
+			identity = rec.Identity
+		}
+		if alive, err := processLive(st.PID, identity); err != nil || alive {
+			return alive, err
+		}
 	}
-	identity, err := readRunnerIdentity(dataDir, st.PID)
-	if err != nil {
-		return false, err
+	if rec != nil {
+		return false, nil // the spawn finished: an intent left behind is stale
 	}
-	return processLive(st.PID, identity)
+	return spawnInterrupted(dataDir)
 }
