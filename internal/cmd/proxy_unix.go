@@ -114,13 +114,14 @@ func newProxyCmd() *cobra.Command {
 			"Each route is https://<route>.<workspace>.jailoc.local (with :<https_port> unless that is 443); https://<workspace>.jailoc.local answers \"OK\" and shows the host setup works; routes with auth = true are protected by a one-time login code, printed once when the route is added.\n" +
 			"Plain http:// requests to a route host on http_port are redirected to its https:// URL unless the route sets https_redirect = false; the redirect never reaches a route's login or app.\n" +
 			"jailoc generates and reuses a local CA and leaf certificate in ~/.local/share/jailoc/proxy; the CA is limited to names under jailoc.local.\n" +
-			"The proxy starts no VM, opens no browser and changes no host setting: make the names resolve to the listen address\n" +
-			"(for example with /etc/hosts entries) and trust ~/.local/share/jailoc/proxy/ca.crt in your browser.\n" +
+			"The proxy starts no VM, opens no browser and changes no host setting. It answers DNS queries for every name under jailoc.local itself, on 127.0.0.1 at the\n" +
+			"[proxy] dns_port (5399 by default, UDP and TCP; a taken port only costs the resolver, the routes still work), so make the host resolver ask it\n" +
+			"(`jailoc proxy install` does) or add /etc/hosts entries, and trust ~/.local/share/jailoc/proxy/ca.crt in your browser.\n" +
 			"The proxy never raises its privileges. Without the listener broker it binds 127.0.0.1 on the same [proxy] https_port and\n" +
 			"http_port the URLs use (443 and 80 by default), which an unprivileged user usually cannot bind: run `jailoc proxy install` for the\n" +
 			"listener broker, or set both ports above 1023 (for example http_port = 8080, https_port = 8443). --listen moves only the HTTPS bind,\n" +
 			"to another loopback address; the redirect stays on http_port at that address's IP, and you forward the browser ports to what it binds.\n" +
-			"Changing the [proxy] ports needs `jailoc proxy install` again for the listener broker and a proxy restart (`jailoc proxy` does it).\n\n" +
+			"Changing the [proxy] ports needs `jailoc proxy install` again for the host setup and a proxy restart (`jailoc proxy` does it).\n\n" +
 			"Without workspace arguments the proxy serves every running workspace that has routes. Naming a workspace that is\n" +
 			"not running, has no routes, or whose running VM does not match its configuration is an error.\n" +
 			"A proxy serves the VM boots it started with: when a VM stops or is replaced, its routes close.\n\n" +
@@ -228,6 +229,15 @@ func runProxy(cmd *cobra.Command, args []string, opts proxyOptions) error {
 	defer func() { _ = httpLn.Close() }()
 	mgr.listen = httpsLn.Addr().String()
 	mgr.redirectListen = httpLn.Addr().String()
+	// The DNS listener is a convenience for name resolution, not part of
+	// serving the routes: a port that is taken costs only the resolver.
+	var dnsWarning string
+	dns, dnsErr := startProxyDNS(runCtx, ports.DNS, cmd.ErrOrStderr())
+	if dnsErr != nil {
+		dnsWarning = proxyDNSBindWarning(ports.DNS, dnsErr)
+		_, _ = io.WriteString(cmd.ErrOrStderr(), dnsWarning)
+	}
+	mgr.dnsListen = dns.listenAddr()
 
 	ctrlLn, sockPath, cleanupCtrl, err := openProxyControlListener()
 	if err != nil {
@@ -248,13 +258,14 @@ func runProxy(cmd *cobra.Command, args []string, opts proxyOptions) error {
 	go mgr.serveControl(ctrlLn)
 
 	bannerOut := cmd.OutOrStdout()
-	ep := proxyEndpoints{httpsAddr: httpsLn.Addr(), httpAddr: httpLn.Addr(), httpPort: ports.HTTP, httpsPort: ports.HTTPS}
+	ep := proxyEndpoints{httpsAddr: httpsLn.Addr(), httpAddr: httpLn.Addr(), httpPort: ports.HTTP, httpsPort: ports.HTTPS, dnsAddr: mgr.dnsListen}
 	startupPipe := startupBannerWriter()
 	if startupPipe != nil {
 		var buf bytes.Buffer
 		if notes.Len() > 0 {
 			_, _ = buf.Write(notes.Bytes())
 		}
+		_, _ = buf.WriteString(dnsWarning)
 		printProxyBannerWithCA(&buf, ep, caPath, targets, codes)
 		_, _ = startupPipe.Write(buf.Bytes())
 		_ = startupPipe.Close()
@@ -266,6 +277,7 @@ func runProxy(cmd *cobra.Command, args []string, opts proxyOptions) error {
 	cancelRun(nil)
 	cleanupCtrl()
 	watchers.Wait()
+	dns.wait()
 	switch {
 	case errors.Is(context.Cause(runCtx), errProxyNoVMs):
 		return errProxyNoVMs
@@ -540,6 +552,8 @@ func proxyChanges(ws *workspace.Resolved, g *guest.Config) []string {
 type proxyEndpoints struct {
 	httpsAddr, httpAddr net.Addr
 	httpPort, httpsPort int
+	// dnsAddr is where the DNS listener is bound, "" when it is not running.
+	dnsAddr string
 }
 
 // printProxyBanner prints each route's URL and its login code once, on w.
@@ -553,6 +567,9 @@ func printProxyBanner(w io.Writer, ep proxyEndpoints, targets []proxyTarget, cod
 func printProxyBannerWithCA(w io.Writer, ep proxyEndpoints, caPath string, targets []proxyTarget, codes map[string]string) {
 	_, _ = fmt.Fprintf(w, "Proxy listening on %s (loopback only)\n", ep.httpsAddr)
 	_, _ = fmt.Fprintf(w, "HTTP redirect listening on %s (loopback only)\n", ep.httpAddr)
+	if ep.dnsAddr != "" {
+		_, _ = fmt.Fprintf(w, "DNS listening on %s (UDP and TCP, loopback only; answers names under %s)\n", ep.dnsAddr, proxyDomain)
+	}
 	if caPath != "" {
 		home, _ := os.UserHomeDir()
 		_, _ = fmt.Fprintf(w, "CA certificate: %s\n", shortenHome(caPath, home))
