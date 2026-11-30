@@ -136,7 +136,7 @@ sudo usermod -aG kvm "$USER"
 
 **Fix:**
 
-- On Linux, use Linux 5.19 or later and check that `landlock` appears in `/sys/kernel/security/lsm`; if it doesn't, add it to the `lsm=` kernel parameter and reboot. See [How to install jailoc](installation.md#check-your-platform).
+- On Linux, use a kernel with Landlock ABI 3 or later (Linux 6.2+) and check that `landlock` appears in `/sys/kernel/security/lsm`; if it doesn't, add it to the `lsm=` kernel parameter and reboot. See [How to install jailoc](installation.md#check-your-platform).
 - On macOS, read the exact error in `supervisor.log`. The profile is applied with `sandbox_init`, which Apple marks as deprecated but which remains available on current macOS; deprecation alone does not explain this error. Check the nested error for runner configuration or permission problems, and report unexplained failures in a [GitHub issue](https://github.com/seznam/jailoc/issues).
 
 ## VM doesn't become ready
@@ -308,6 +308,10 @@ If the error names two nested read-write shares instead of a build input, change
 `jailoc reload` and `jailoc up` on a running workspace print a `WARNING` instead when the running VM's read-write shares expose build inputs; the affected builds are refused until the shares change and the workspace is restarted. Check the exposed files before the next build: removing the share does not undo what the guest changed.
 
 `workspace "p" is being started by another jailoc process` means a second `jailoc up` or `jailoc restart` of the same workspace runs; wait for the first one.
+
+If the error says `the earlier VM still runs`, wait for its supervisor and runner to exit. If the VM is not ready or has lost its supervisor, `jailoc down` cannot stop it. Use the state directory named in the error to identify the remaining VM processes with your host's process tools and stop them before retrying. A purge also refuses while either process is alive.
+
+If the error names `runner-spawn.json`, jailoc could not confirm whether the earlier start left a runner. Check for a runner for that workspace with your host's process tools and stop it if found. Remove only the `runner-spawn.json` file named in the error after confirming the runner has exited. Until then, starts and purges that depend on this state can be refused.
 
 A build context with more than 500,000 entries is refused; set a smaller `build_context`. See [Keep build inputs out of read-write shares](custom-images.md#keep-build-inputs-out-of-read-write-shares) and [Build inputs and read-write shares](../reference/image-resolution.md#build-inputs-and-read-write-shares).
 
