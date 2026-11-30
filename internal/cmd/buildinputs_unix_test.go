@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -984,8 +985,8 @@ func TestLiveWorkspaces(t *testing.T) {
 	ws := func(name string) string { return filepath.Join(root, "workspaces", name) }
 	guest := func(name string) []workspaceShare {
 		return []workspaceShare{
-			{workspace: name, share: vm.Share{HostPath: vm.GuestDataDir(ws(name))}},
-			{workspace: name, share: vm.Share{HostPath: vm.BootRootDir(ws(name))}},
+			{workspace: name, share: vm.Share{HostPath: vm.GuestDataDir(ws(name))}, state: ws(name)},
+			{workspace: name, share: vm.Share{HostPath: vm.BootRootDir(ws(name))}, state: ws(name)},
 		}
 	}
 	fakeWorkspaceVM(t, root, "a", os.Getpid(), vm.Share{HostPath: "/x", GuestPath: "/x"}, vm.Share{HostPath: "/y", GuestPath: "/y", ReadOnly: true})
@@ -1230,16 +1231,125 @@ func TestCheckVMAdmission(t *testing.T) {
 		t.Fatal("checkVMAdmission() with a Dockerfile in the boot root = nil, want it refused")
 	}
 	assertContains(t, err.Error(), "lies in the read-write share "+vm.BootRootDir(filepath.Join(root, "workspaces", "app")))
+}
 
-	// A VM left from an earlier start of the workspace keeps its old shares
-	// until the new start stops it, after the build.
-	root = t.TempDir()
-	fakeWorkspaceVM(t, root, "app", os.Getpid(), vm.Share{HostPath: own, GuestPath: own})
-	err = checkVMAdmission(&config.Config{}, ws, []vm.Share{{HostPath: own, GuestPath: own, ReadOnly: true}}, root)
-	if err == nil {
-		t.Fatal("checkVMAdmission() with an earlier VM of the workspace = nil, want its shares to count")
+// fakeOrphanRunner records a VM runner with pid in the go-microvm state of
+// stateDir.
+func fakeOrphanRunner(t *testing.T, stateDir string, pid int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(stateDir, "microvm"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	assertContains(t, err.Error(), "lies in the read-write share "+own)
+	runner := []byte(`{"version":1,"active":true,"pid":` + strconv.Itoa(pid) + `}`)
+	if err := os.WriteFile(filepath.Join(stateDir, "microvm", "go-microvm-state.json"), runner, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stateFiles returns the content of every file under dir by relative path.
+func stateFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(p) //nolint:gosec // G304: test fixture path
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		files[rel] = string(data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// A replacement waits for both processes of the earlier VM: either one keeps
+// serving its shares, whatever the new start proposes.
+func TestCheckVMAdmissionEarlierVM(t *testing.T) {
+	t.Parallel()
+	own := t.TempDir()
+	proposed := []vm.Share{{HostPath: t.TempDir(), GuestPath: "/p"}}
+	ws := &workspace.Resolved{Name: "app"}
+	tests := []struct {
+		name    string
+		setup   func(t *testing.T, root string)
+		refused bool
+	}{
+		{"supervisor alive", func(t *testing.T, root string) {
+			fakeWorkspaceVM(t, root, "app", os.Getpid(), vm.Share{HostPath: own, GuestPath: own})
+		}, true},
+		{"runner alive without a supervisor", func(t *testing.T, root string) {
+			fakeWorkspaceVM(t, root, "app", 0, vm.Share{HostPath: own, GuestPath: own})
+			fakeOrphanRunner(t, filepath.Join(root, "workspaces", "app"), os.Getpid())
+		}, true},
+		{"both alive", func(t *testing.T, root string) {
+			fakeWorkspaceVM(t, root, "app", os.Getpid(), vm.Share{HostPath: own, GuestPath: own})
+			fakeOrphanRunner(t, filepath.Join(root, "workspaces", "app"), os.Getpid())
+		}, true},
+		{"both gone", func(t *testing.T, root string) {
+			fakeWorkspaceVM(t, root, "app", 0, vm.Share{HostPath: own, GuestPath: own})
+		}, false},
+		{"no earlier VM", func(*testing.T, string) {}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			tt.setup(t, root)
+			before := stateFiles(t, root)
+			err := checkVMAdmission(&config.Config{}, ws, proposed, root)
+			if !maps.Equal(before, stateFiles(t, root)) {
+				t.Error("checkVMAdmission() changed the records of the earlier VM")
+			}
+			if !tt.refused {
+				if err != nil {
+					t.Fatalf("checkVMAdmission() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("checkVMAdmission() = nil, want the earlier VM refused")
+			}
+			assertContains(t, err.Error(), "the earlier VM still runs")
+			assertContains(t, err.Error(), "host process tools")
+		})
+	}
+}
+
+// The early admission of a start refuses an earlier VM before it records
+// anything, so the records of that VM stay as they are.
+func TestAdmitVMRefusesEarlierVM(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	own := t.TempDir()
+	fakeWorkspaceVM(t, vmRootDir(), "app", 0, vm.Share{HostPath: own, GuestPath: own})
+	fakeOrphanRunner(t, vmStateDir("app"), os.Getpid())
+	before := stateFiles(t, vmStateDir("app"))
+	shares := []vm.Share{{HostPath: t.TempDir(), GuestPath: "/p"}}
+	lock, err := admitVM(t.Context(), &config.Config{}, &workspace.Resolved{Name: "app"}, shares)
+	if err == nil {
+		_ = lock.Close()
+		t.Fatal("admitVM() with an earlier runner alive = nil error, want the start refused")
+	}
+	assertContains(t, err.Error(), "the earlier VM still runs")
+	if !maps.Equal(before, stateFiles(t, vmStateDir("app"))) {
+		t.Error("admitVM() changed the records of the earlier VM")
+	}
+	if _, err := os.Stat(filepath.Join(vmStateDir("app"), admissionFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("admitVM() recorded an admission for a refused start: %v", err)
+	}
+	release, err := holdStartLock(vmStateDir("app"), "app")
+	if err != nil {
+		t.Fatalf("start lock after the refused start: %v", err)
+	}
+	_ = release.Close()
 }
 
 func TestCheckExportPaths(t *testing.T) {
@@ -1395,4 +1505,240 @@ func TestWarnBuildInputExposure(t *testing.T) {
 	if out.Len() != 0 {
 		t.Errorf("warnBuildInputExposure() = %q, want no warning", out.String())
 	}
+}
+
+// vmStateTree creates the state directory of workspace name under a fresh
+// "workspaces" directory, and "microvm" in it when microvm is set. The guest
+// data directory and the boot root stay missing, as before the first boot.
+func vmStateTree(t *testing.T, root, name string, microvm bool) string {
+	t.Helper()
+	state := filepath.Join(root, "workspaces", name)
+	dirs := []string{state, filepath.Join(state, "home")}
+	if microvm {
+		dirs = append(dirs, filepath.Join(state, "microvm"))
+	}
+	writeBuildInputTree(t, dirs, nil)
+	return state
+}
+
+// TestCheckBuildInputsMissingVMRoots pins that a build input below the
+// missing guest data directory or boot root of a VM counts as in it, whatever
+// its spelling: the names of a missing path carry no identity to compare on
+// a case-insensitive file system. Paths that exist beside them are fine. The
+// cases do not depend on the case sensitivity of the file system.
+func TestCheckBuildInputsMissingVMRoots(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "workspaces", "other")
+	writeBuildInputTree(t, []string{other}, nil)
+	file := func(p string) []buildInput { return []buildInput{{kind: inputDockerfile, path: p}} }
+	ctx := func(p string) []buildInput { return []buildInput{{kind: inputContext, path: p, dir: true}} }
+
+	tests := []struct {
+		name    string
+		microvm bool
+		inputs  func(state string) []buildInput
+		wantErr string
+	}{
+		{"Dockerfile in the missing guest directory", false, func(s string) []buildInput { return file(s + "/guest/Dockerfile") }, "lies in the read-write share"},
+		{"Dockerfile in the missing guest directory spelled with other case", false, func(s string) []buildInput { return file(s + "/Guest/Dockerfile") }, "lies in the read-write share"},
+		{"context equal to the missing guest directory spelled with other case", false, func(s string) []buildInput { return ctx(s + "/GUEST") }, "lies in the read-write share"},
+		{"Dockerfile in the missing boot root and microvm", false, func(s string) []buildInput { return file(s + "/MicroVM/Rootfs-Work/Dockerfile") }, "lies in the read-write share"},
+		{"Dockerfile in the missing boot root under microvm", true, func(s string) []buildInput { return file(s + "/microvm/ROOTFS-WORK/Dockerfile") }, "lies in the read-write share"},
+		{"context equal to the missing boot root spelled with other case", true, func(s string) []buildInput { return ctx(s + "/MICROVM/rootfs-work") }, "lies in the read-write share"},
+		{"Dockerfile beside the guest directory in the state directory", false, func(s string) []buildInput { return file(s + "/home/Dockerfile") }, ""},
+		{"context equal to a state directory directory beside", false, func(s string) []buildInput { return ctx(s + "/home") }, ""},
+		{"Dockerfile in the state directory of another workspace", false, func(string) []buildInput { return file(other + "/Dockerfile") }, ""},
+		{"Dockerfile outside the state tree", false, func(string) []buildInput { return file(dir + "/Dockerfile") }, ""},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := filepath.Join(dir, strconv.Itoa(i))
+			state := vmStateTree(t, root, "app", tt.microvm)
+			err := checkBuildInputs("app", tt.inputs(state), vmExports("app", state, nil))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("checkBuildInputs() = nil, want %q", tt.wantErr)
+			}
+			assertContains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+// TestCheckExportPathsMissingVMRoots pins that a read-write share below a
+// missing guest data directory or boot root of another workspace counts as in
+// it and can be moved by it, in either spelling, while two workspaces whose
+// roots are all missing, a state directory included, do not conflict.
+func TestCheckExportPathsMissingVMRoots(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	share := func(name, p string) []workspaceShare {
+		return []workspaceShare{{workspace: name, share: vm.Share{HostPath: p}}}
+	}
+
+	t.Run("nested share is refused", func(t *testing.T) {
+		t.Parallel()
+		state := vmStateTree(t, filepath.Join(dir, "nested"), "app", true)
+		for _, p := range []string{state + "/guest/proj", state + "/Guest/Proj", state + "/microvm/ROOTFS-WORK/proj"} {
+			err := checkExportPaths(share("lib", p), vmExports("app", state, nil))
+			if err == nil {
+				t.Fatalf("checkExportPaths(%q) = nil, want the share in the missing root refused", p)
+			}
+			assertContains(t, err.Error(), "can be moved by that workspace")
+		}
+	})
+	t.Run("exact root and sibling are fine", func(t *testing.T) {
+		t.Parallel()
+		state := vmStateTree(t, filepath.Join(dir, "exact"), "app", false)
+		for _, p := range []string{state + "/guest", state + "/home/proj", dir + "/exact/proj"} {
+			if err := checkExportPaths(share("lib", p), vmExports("app", state, nil)); err != nil {
+				t.Errorf("checkExportPaths(%q) = %v, want nil", p, err)
+			}
+		}
+	})
+	// Each case owns its fixture: the second start has no state directory yet
+	// in one, which another case must not have created.
+	for _, tt := range []struct {
+		name     string
+		bStateOK bool
+	}{{"concurrent starts with missing roots", true}, {"concurrent starts, second without state directory", false}} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := filepath.Join(dir, strings.ReplaceAll(tt.name, " ", "-"))
+			a := vmStateTree(t, root, "a", false)
+			b := filepath.Join(root, "workspaces", "b")
+			if tt.bStateOK {
+				b = vmStateTree(t, root, "b", false)
+			}
+			ea, eb := vmExports("a", a, nil), vmExports("b", b, nil)
+			if err := checkExportPaths(eb, ea); err != nil {
+				t.Errorf("checkExportPaths(b, a) = %v, want nil", err)
+			}
+			if err := checkExportPaths(ea, eb); err != nil {
+				t.Errorf("checkExportPaths(a, b) = %v, want nil", err)
+			}
+			inputs := []buildInput{{kind: inputContext, path: filepath.Join(root, "proj"), dir: true}}
+			if err := checkBuildInputs("b", inputs, ea); err != nil {
+				t.Errorf("checkBuildInputs(b, a) = %v, want nil", err)
+			}
+			if err := checkBuildInputs("a", inputs, eb); err != nil {
+				t.Errorf("checkBuildInputs(a, b) = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// TestWritableRootBootRootReplaced pins that the boot root of a VM still
+// matches after go-microvm removes "microvm" and recreates it, which also
+// replaces the directory the root was sampled in or at: the root is located
+// from the state directory by names and by the identity of what exists now,
+// not by the identity sampled before. An existing directory beside the root
+// is not taken for it.
+func TestWritableRootBootRootReplaced(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		// sampled lists the directories of the VM when the roots are sampled.
+		sampled []string
+	}{
+		{"microvm existed without the boot root", []string{"microvm"}},
+		{"boot root existed", []string{"microvm", "microvm/rootfs-work"}},
+		{"nothing of microvm existed", nil},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			state := vmStateTree(t, filepath.Join(dir, strconv.Itoa(i)), "app", false)
+			for _, d := range tt.sampled {
+				writeBuildInputTree(t, []string{filepath.Join(state, d)}, nil)
+			}
+			roots, err := writableRoots(vmExports("app", state, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// What the boot does: microvm goes, microvm comes back, and the boot
+			// root has not been filled yet.
+			if err := os.RemoveAll(filepath.Join(state, "microvm")); err != nil {
+				t.Fatal(err)
+			}
+			writeBuildInputTree(t, []string{filepath.Join(state, "microvm", "cache")}, nil)
+			boot := vm.BootRootDir(state)
+			for _, r := range roots {
+				if r.export.share.HostPath != boot {
+					continue
+				}
+				for _, p := range []string{
+					boot + "/Dockerfile",
+					state + "/MicroVM/Rootfs-Work/Dockerfile",
+					state + "/microvm/Other/Dockerfile",
+				} {
+					if !r.holds(p) {
+						t.Errorf("holds(%q) = false after the boot replaced microvm, want true", p)
+					}
+				}
+				for _, p := range []string{
+					state + "/home/Dockerfile",
+					state + "/home/Missing/Dockerfile",
+					state + "/microvm/cache/Dockerfile",
+					state + "/microvm",
+					state,
+				} {
+					if r.holds(p) {
+						t.Errorf("holds(%q) = true, want false: not in the boot root", p)
+					}
+				}
+				return
+			}
+			t.Fatal("the boot root is not among the writable roots")
+		})
+	}
+}
+
+// TestCheckBuildInputsMissingBootRootCaseInsensitive pins that an input to
+// the boot root below an existing "microvm" directory, spelled in other case,
+// conflicts on a case-insensitive file system. It skips on a case-sensitive
+// one.
+func TestCheckBuildInputsMissingBootRootCaseInsensitive(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, "workspaces", "app")
+	writeBuildInputTree(t, []string{filepath.Join(state, "MicroVM")}, nil)
+	physical, err := os.Stat(filepath.Join(state, "MicroVM"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := os.Stat(filepath.Join(state, "microvm"))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		t.Skip("the temporary directory is on a case-sensitive filesystem")
+	case err != nil:
+		t.Fatal(err)
+	case !os.SameFile(physical, probe):
+		t.Skip("the temporary directory is on a filesystem that does not fold case")
+	}
+	inputs := []buildInput{{kind: inputDockerfile, path: filepath.Join(state, "MICROVM", "Rootfs-Work", "Dockerfile")}}
+	err = checkBuildInputs("app", inputs, vmExports("app", state, nil))
+	if err == nil {
+		t.Fatal("checkBuildInputs() = nil, want the boot root spelled in other case to count")
+	}
+	assertContains(t, err.Error(), "lies in the read-write share")
 }
