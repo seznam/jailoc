@@ -30,7 +30,34 @@ const (
 	SystemdServiceName = "jailoc-listener-broker.service"
 	// NSSCertNickname is the nickname of the proxy CA in NSS databases.
 	NSSCertNickname = "jailoc proxy CA"
+	// ResolverFilePath is the macOS resolver file that routes ProxyZone to the
+	// proxy's DNS listener.
+	ResolverFilePath = "/etc/resolver/" + ProxyZone
+	// DNSLinkName is the dummy network link the Linux service creates so
+	// systemd-resolved can route ProxyZone to the proxy's DNS listener without
+	// sending any other query there.
+	DNSLinkName = "jailoc0"
+	// DNSLinkAddr is the address of DNSLinkName; without an address
+	// systemd-resolved gives the link no DNS scope.
+	DNSLinkAddr = "169.254.53.53/32"
 )
+
+// resolverMarker is the first line of the resolver file jailoc writes, so
+// that uninstall and reinstall never touch a file jailoc did not create.
+const resolverMarker = "# jailoc proxy resolver"
+
+// RenderResolverFile renders the macOS /etc/resolver file that sends queries
+// for ProxyZone to the proxy's DNS listener on 127.0.0.1:dnsPort.
+func RenderResolverFile(dnsPort int) []byte {
+	return []byte(resolverMarker + "\nnameserver 127.0.0.1\nport " + strconv.Itoa(dnsPort) + "\n")
+}
+
+// IsJailocResolverFile reports whether b is a resolver file written by
+// RenderResolverFile, judged by its first line.
+func IsJailocResolverFile(b []byte) bool {
+	first, _, _ := bytes.Cut(b, []byte("\n"))
+	return string(bytes.TrimSuffix(first, []byte("\r"))) == resolverMarker
+}
 
 const (
 	debianCADir    = "/usr/local/share/ca-certificates"
@@ -153,31 +180,98 @@ func RenderLaunchDaemonPlist(helperPath string, uid uint32, optionalPorts ...int
 	return b.Bytes(), nil
 }
 
+// SystemdDNS configures the DNS link management of the systemd unit: the
+// proxy's DNS listener port and the absolute paths of the tools the unit runs
+// as root.
+type SystemdDNS struct {
+	Port           int
+	IPPath         string
+	ResolvectlPath string
+}
+
+// systemdUnsafe reports whether ExecStart parsing would interpret r in a path.
+func systemdUnsafe(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune(`"'\%$;`, r)
+}
+
+// validate checks the DNS settings of a systemd unit.
+func (d SystemdDNS) validate() error {
+	if d.Port < 1 || d.Port > 65535 {
+		return fmt.Errorf("DNS port %d out of range 1-65535", d.Port)
+	}
+	for _, t := range []struct{ name, path string }{{"ip", d.IPPath}, {"resolvectl", d.ResolvectlPath}} {
+		if !filepath.IsAbs(t.path) {
+			return fmt.Errorf("%s path %q is not absolute", t.name, t.path)
+		}
+		if strings.ContainsFunc(t.path, systemdUnsafe) {
+			return fmt.Errorf("%s path %q contains a character systemd would interpret", t.name, t.path)
+		}
+	}
+	return nil
+}
+
 // RenderSystemdUnit renders the systemd unit that runs the listener broker
 // for uid and restarts it when it exits. optionalPorts is empty or the HTTP
 // port followed by the HTTPS port; see brokerPortArgs.
 func RenderSystemdUnit(helperPath string, uid uint32, optionalPorts ...int) ([]byte, error) {
-	if err := validateServiceArgs(helperPath, uid); err != nil {
-		return nil, fmt.Errorf("render systemd unit: %w", err)
-	}
 	portArgs, err := brokerPortArgs(optionalPorts)
 	if err != nil {
 		return nil, fmt.Errorf("render systemd unit: %w", err)
 	}
+	return renderSystemdUnit(helperPath, uid, portArgs, nil)
+}
+
+// RenderSystemdUnitWithDNS is RenderSystemdUnit for the given HTTP and HTTPS
+// ports that, when dns is not nil, also makes the service own the dummy link
+// DNSLinkName: it is created and pointed at the proxy's DNS listener before
+// the broker starts and removed after it stops. A nil dns renders the same
+// unit as RenderSystemdUnit with both ports.
+func RenderSystemdUnitWithDNS(helperPath string, uid uint32, httpPort, httpsPort int, dns *SystemdDNS) ([]byte, error) {
+	portArgs, err := brokerPortArgs([]int{httpPort, httpsPort})
+	if err != nil {
+		return nil, fmt.Errorf("render systemd unit: %w", err)
+	}
+	return renderSystemdUnit(helperPath, uid, portArgs, dns)
+}
+
+func renderSystemdUnit(helperPath string, uid uint32, portArgs []string, dns *SystemdDNS) ([]byte, error) {
+	if err := validateServiceArgs(helperPath, uid); err != nil {
+		return nil, fmt.Errorf("render systemd unit: %w", err)
+	}
 	// ExecStart splits on whitespace and expands quotes, escapes and
 	// specifiers, so a path using any of them would run a different file.
-	if strings.ContainsFunc(helperPath, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune(`"'\%$;`, r)
-	}) {
+	if strings.ContainsFunc(helperPath, systemdUnsafe) {
 		return nil, fmt.Errorf("render systemd unit: helper path %q contains a character systemd would interpret", helperPath)
+	}
+	if dns != nil {
+		if err := dns.validate(); err != nil {
+			return nil, fmt.Errorf("render systemd unit: %w", err)
+		}
 	}
 	var b strings.Builder
 	b.WriteString("[Unit]\n")
 	b.WriteString("Description=jailoc proxy listener broker\n")
+	if dns != nil {
+		// resolvectl needs systemd-resolved up when the link is configured.
+		b.WriteString("Wants=systemd-resolved.service\n")
+		b.WriteString("After=systemd-resolved.service\n")
+	}
 	b.WriteString("\n")
 	b.WriteString("[Service]\n")
 	b.WriteString("Type=simple\n")
+	if dns != nil {
+		// The leading "-" lets a link left behind by a crash not fail the start.
+		b.WriteString("ExecStartPre=-" + dns.IPPath + " link add " + DNSLinkName + " type dummy\n")
+		b.WriteString("ExecStartPre=" + dns.IPPath + " addr replace " + DNSLinkAddr + " dev " + DNSLinkName + "\n")
+		b.WriteString("ExecStartPre=" + dns.IPPath + " link set " + DNSLinkName + " up\n")
+		b.WriteString("ExecStartPre=" + dns.ResolvectlPath + " dns " + DNSLinkName + " 127.0.0.1:" + strconv.Itoa(dns.Port) + "\n")
+		b.WriteString("ExecStartPre=" + dns.ResolvectlPath + " domain " + DNSLinkName + " ~" + ProxyZone + "\n")
+		b.WriteString("ExecStartPre=" + dns.ResolvectlPath + " default-route " + DNSLinkName + " no\n")
+	}
 	b.WriteString("ExecStart=" + strings.Join(append([]string{helperPath, "--uid", strconv.FormatUint(uint64(uid), 10)}, portArgs...), " ") + "\n")
+	if dns != nil {
+		b.WriteString("ExecStopPost=-" + dns.IPPath + " link del " + DNSLinkName + "\n")
+	}
 	b.WriteString("Restart=always\n")
 	b.WriteString("RestartSec=1\n")
 	b.WriteString("\n")
@@ -213,6 +307,14 @@ type InstallState struct {
 	// earlier proxy CA after a rotation; NSSDatabases lists only those
 	// where the current CA is installed.
 	PendingNSSDatabases []string `json:"pending_nss_databases,omitempty"`
+	// ResolverFile records that install wrote the macOS resolver file
+	// ResolverFilePath.
+	ResolverFile bool `json:"resolver_file,omitempty"`
+	// DNSLink records that the Linux service unit manages the dummy link
+	// DNSLinkName.
+	DNSLink bool `json:"dns_link,omitempty"`
+	// DNSPort is the DNS listener port the resolver file or link points at.
+	DNSPort int `json:"dns_port,omitempty"`
 }
 
 // HasAnything reports whether st records any change to revert.
@@ -230,7 +332,9 @@ func (st InstallState) HasAnything() bool {
 		st.ServiceUnitPath != "" ||
 		len(st.PendingKeychainSHA1s) > 0 ||
 		len(st.PendingNSSCertSHA256s) > 0 ||
-		len(st.PendingNSSDatabases) > 0
+		len(st.PendingNSSDatabases) > 0 ||
+		st.ResolverFile ||
+		st.DNSLink
 }
 
 // ReadInstallState reads the install state at path. A missing file yields
