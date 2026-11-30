@@ -364,7 +364,8 @@ func throughShare(name string, t pathTrace, roots []writableRoot) error {
 
 // checkExportPaths rejects a read-write export in exports whose path runs
 // through a symbolic link or a detour that a read-write export of another
-// workspace in others lets its guest change. The runner keeps what it
+// workspace in others lets its guest change, or whose parent directory lies
+// in such an export; the same root is fine. The runner keeps what it
 // exported at boot, but the checks resolve the path again, so they would
 // look at the wrong directory. checkNestedShares covers the shares of one
 // workspace.
@@ -387,6 +388,14 @@ func checkExportPaths(exports, others []workspaceShare) error {
 		name := fmt.Sprintf("the read-write share %s of workspace %q", e.share.HostPath, e.workspace)
 		if err := throughShare(name, t, roots); err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		// The other workspace can rename the nested directory because it
+		// has write access to its parent, even when neither path uses links.
+		parent := filepath.Dir(t.real)
+		if i := slices.IndexFunc(roots, func(r writableRoot) bool { return parent != t.real && inDir(parent, r.real, r.info) }); i >= 0 {
+			r := roots[i]
+			errs = append(errs, fmt.Errorf("%s lies in the read-write share %s of workspace %q and can be moved by that workspace", name, r.export.share.HostPath, r.export.workspace))
 		}
 	}
 	return errors.Join(errs...)
@@ -439,17 +448,18 @@ const buildInputsRemedy = "keep build inputs out of read-write shares: share dir
 // admitVM checks under the admission lock that the VM of ws may start with
 // shares (checkVMAdmission) and records its shares and build inputs, so the
 // checks of other workspaces see them while it builds, boots and runs. It
-// holds the start lock of ws, which marks the record as current, until
-// release; a second start of ws fails.
-func admitVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved, shares []vm.Share) (release func(), err error) {
+// returns the start lock of ws, which marks the record as current, held until
+// the caller closes it; a second start of ws fails. The detached supervisor
+// inherits the lock (startSupervisor) and keeps it until the VM is ready.
+func admitVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved, shares []vm.Share) (startLock *os.File, err error) {
 	stateDir := vmStateDir(ws.Name)
 	err = withAdmissionLock(ctx, func() error {
-		unlock, err := holdStartLock(stateDir, ws.Name)
+		lock, err := holdStartLock(stateDir, ws.Name)
 		if err != nil {
 			return err
 		}
 		if err := checkVMAdmission(cfg, ws, shares, vmRootDir()); err != nil {
-			unlock()
+			_ = lock.Close()
 			return err
 		}
 		inputs, err := effectiveBuildInputs(cfg, ws)
@@ -457,13 +467,13 @@ func admitVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved, sh
 			err = writeAdmission(stateDir, shares, inputs)
 		}
 		if err != nil {
-			unlock()
+			_ = lock.Close()
 			return err
 		}
-		release = unlock
+		startLock = lock
 		return nil
 	})
-	return release, err
+	return startLock, err
 }
 
 // checkVMAdmission rejects starting the VM of ws with shares under root when
@@ -622,11 +632,13 @@ func liveWorkspaces(root, except string) ([]liveWorkspace, error) {
 			continue
 		}
 		name, stateDir := e.Name(), filepath.Join(dir, e.Name())
-		running, err := vmAlive(stateDir)
+		// The lock first: the supervisor keeps it until its state is ready,
+		// so a start that is not holding it any more is visible as running.
+		starting, err := startLockHeld(stateDir)
 		if err != nil {
 			return nil, fmt.Errorf("workspace %q: %w", name, err)
 		}
-		starting, err := startLockHeld(stateDir)
+		running, err := vmAlive(stateDir)
 		if err != nil {
 			return nil, fmt.Errorf("workspace %q: %w", name, err)
 		}
@@ -680,11 +692,11 @@ func earlierVM(name, stateDir string) ([]liveWorkspace, error) {
 // stateDir is deleted, so a start that builds, boots or runs keeps the
 // record the checks of other workspaces read.
 func lockPurge(stateDir, name string) (release func(), err error) {
-	release, err = holdStartLock(stateDir, name)
+	lock, err := holdStartLock(stateDir, name)
 	if err != nil {
 		return nil, fmt.Errorf("purge workspace %q: %w", name, err)
 	}
-	return release, nil
+	return func() { _ = lock.Close() }, nil
 }
 
 // checkVMGone fails while the supervisor or the runner of the VM of
@@ -702,21 +714,21 @@ func checkVMGone(stateDir, name string) error {
 }
 
 // vmAlive reports whether the supervisor or the runner of the VM in stateDir
-// is alive. A runner can outlive its supervisor and keeps the shares.
+// is alive. A runner can outlive its supervisor and keeps the shares. A
+// recorded PID that now belongs to another process does not count.
 func vmAlive(stateDir string) (bool, error) {
 	st, err := vm.ReadState(stateDir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
 		return false, fmt.Errorf("read VM state: %w", err)
-	case processAlive(st.PID):
-		return true, nil
+	default:
+		alive, err := st.SupervisorAlive()
+		if err != nil || alive {
+			return alive, err
+		}
 	}
-	pid, err := vm.RunnerPID(stateDir)
-	if err != nil {
-		return false, err
-	}
-	return processAlive(pid), nil
+	return vm.RunnerAlive(stateDir)
 }
 
 // admissionFile in a VM state directory records the shares and build inputs
@@ -774,9 +786,12 @@ func readAdmission(stateDir string) (admissionRecord, error) {
 // stateDir. It lives next to the state directory, like the reload lock.
 func startLockPath(stateDir string) string { return stateDir + ".start.lock" }
 
-// holdStartLock takes the start lock of workspace name without waiting.
-// Callers hold the admission lock, so startLockHeld never races with it.
-func holdStartLock(stateDir, name string) (release func(), err error) {
+// holdStartLock takes the start lock of workspace name without waiting. The
+// lock lives as long as an open descriptor of the file does: release it only
+// by closing the file, never with an explicit unlock, which would also drop
+// the lock of a child that inherited the descriptor. Callers hold the
+// admission lock, so startLockHeld never races with it.
+func holdStartLock(stateDir, name string) (*os.File, error) {
 	path := startLockPath(stateDir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create directory of the start lock of workspace %q: %w", name, err)
@@ -792,7 +807,7 @@ func holdStartLock(stateDir, name string) (release func(), err error) {
 		}
 		return nil, fmt.Errorf("take start lock of workspace %q: %w", name, err)
 	}
-	return func() { _ = f.Close() }, nil // closing the descriptor releases the flock
+	return f, nil
 }
 
 // startLockHeld reports whether a jailoc process holds the start lock of the

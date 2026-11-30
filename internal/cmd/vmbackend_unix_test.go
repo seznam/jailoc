@@ -27,6 +27,8 @@ import (
 	"github.com/seznam/jailoc/internal/netbroker"
 	"github.com/seznam/jailoc/internal/vm"
 	"github.com/seznam/jailoc/internal/workspace"
+	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 func TestVMMemoryMiB(t *testing.T) {
@@ -1812,36 +1814,87 @@ func TestSameVMSpecDetectsCABundleDigest(t *testing.T) {
 // scripted state and never boots a VM. The value is the scenario.
 const fakeSupervisorEnv = "JAILOC_TEST_FAKE_SUPERVISOR"
 
+// fakeSupervisorGate is the file in the state directory that lets the
+// "lockready" supervisor publish its ready state.
+const fakeSupervisorGate = "gate"
+
 // init runs before TestMain, so a fake supervisor never reaches the tests.
 func init() {
 	mode := os.Getenv(fakeSupervisorEnv)
-	if mode == "" || len(os.Args) != 3 || os.Args[1] != "vm-supervise" {
+	if mode == "" || len(os.Args) < 3 || os.Args[1] != "vm-supervise" {
 		return
 	}
+	dir := os.Args[2]
 	var st *vm.State
+	var lock *os.File
+	if len(os.Args) == 4 {
+		// Like vm.Run, the supervisor owns the inherited start lock.
+		var err error
+		cmd := &cobra.Command{}
+		cmd.Flags().Bool(inheritStartLockFlag, true, "")
+		if lock, err = adoptStartLock(cmd, dir); err != nil || os.Args[3] != "--"+inheritStartLockFlag {
+			os.Exit(5)
+		}
+		if flags, err := unix.FcntlInt(lock.Fd(), unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC == 0 {
+			os.Exit(6) // a broker or runner would inherit the lock
+		}
+	}
 	switch mode {
 	case "ready":
 		st = &vm.State{PID: os.Getpid(), BrokerPID: 4242, Ready: true}
-	case "fail":
+	case "fail", "lockfail":
 		st = &vm.State{PID: os.Getpid(), Error: "boom"}
+	case "lockready":
+		if writeScriptedState(dir, &vm.State{PID: os.Getpid()}) != nil {
+			os.Exit(4)
+		}
+		waitForFakeSupervisorGate(dir)
+		st = &vm.State{PID: os.Getpid(), Ready: true}
 	case "exit":
 		os.Exit(3)
 	}
-	if st != nil {
-		root, err := os.OpenRoot(os.Args[2])
-		if err != nil {
-			os.Exit(4)
-		}
-		data, err := json.Marshal(st)
-		if err == nil {
-			err = root.WriteFile(vm.StateFile("."), data, 0o600)
-		}
-		if closeErr := root.Close(); err != nil || closeErr != nil {
-			os.Exit(4)
-		}
+	if st != nil && writeScriptedState(dir, st) != nil {
+		os.Exit(4)
+	}
+	if mode == "lockready" {
+		_ = lock.Close() // published: the start lock is not needed any more
+	}
+	if mode == "lockfail" {
+		os.Exit(3)
 	}
 	time.Sleep(2 * time.Minute) // ends with SIGTERM from the test; the bound limits a leak
 	os.Exit(0)
+}
+
+// waitForFakeSupervisorGate returns once the test creates the gate file in
+// dir; the wait is bounded to two minutes.
+func waitForFakeSupervisorGate(dir string) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		os.Exit(4)
+	}
+	defer func() { _ = root.Close() }()
+	for range 2400 {
+		if _, err := root.Stat(fakeSupervisorGate); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func writeScriptedState(dir string, st *vm.State) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(st)
+	if err == nil {
+		err = root.WriteFile(vm.StateFile("."), data, 0o600)
+	}
+	if closeErr := root.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 // captureLifecycleLogs swaps the default logger for one that records every
@@ -1889,7 +1942,7 @@ func TestSupervisorLifecycleLogs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	st, err := startSupervisor(ctx, spec, "VM for lifecycle")
+	st, err := startSupervisor(ctx, spec, "VM for lifecycle", nil)
 	if err != nil {
 		t.Fatalf("startSupervisor: %v", err)
 	}
@@ -1900,7 +1953,7 @@ func TestSupervisorLifecycleLogs(t *testing.T) {
 	}
 
 	logs.Reset()
-	if _, err := startSupervisor(ctx, spec, "VM for lifecycle"); err != nil {
+	if _, err := startSupervisor(ctx, spec, "VM for lifecycle", nil); err != nil {
 		t.Fatalf("reuse: %v", err)
 	}
 	assertLogLine(t, logs.String(), "DEBUG", "reusing running supervisor", "workspace=lifecycle", fmt.Sprintf("pid=%d", st.PID))
@@ -1913,7 +1966,7 @@ func TestSupervisorLifecycleLogs(t *testing.T) {
 	logs.Reset()
 	changed := spec
 	changed.MemoryMiB = 1024
-	st2, err := startSupervisor(ctx, changed, "VM for lifecycle")
+	st2, err := startSupervisor(ctx, changed, "VM for lifecycle", nil)
 	if err != nil {
 		t.Fatalf("restart: %v", err)
 	}
@@ -1972,7 +2025,7 @@ func TestStartSupervisorNotReadyLogs(t *testing.T) {
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			if _, err := startSupervisor(ctx, spec, "VM for lifecycle"); err == nil {
+			if _, err := startSupervisor(ctx, spec, "VM for lifecycle", nil); err == nil {
 				t.Fatal("startSupervisor succeeded, want a failure")
 			}
 			assertLogLine(t, logs.String(), "INFO", "supervisor spawned", "workspace=lifecycle")
@@ -1984,6 +2037,109 @@ func TestStartSupervisorNotReadyLogs(t *testing.T) {
 				t.Errorf("failure logged a ready record or the returned error text:\n%s", logs)
 			}
 		})
+	}
+}
+
+// waitUntil polls cond until it holds or the bounded wait ends.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func startLockIsHeld(t *testing.T, stateDir string) func() bool {
+	t.Helper()
+	return func() bool {
+		held, err := startLockHeld(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+}
+
+// The start lock goes to the supervisor alone and stays visible after the
+// starting process released its descriptor, until the supervisor is ready.
+func TestStartSupervisorHandsOverStartLock(t *testing.T) {
+	spec := fakeSupervisorSpec(t, "lockready")
+	lock, err := holdStartLock(spec.StateDir, spec.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := startSupervisor(ctx, spec, "VM for lifecycle", lock)
+		done <- err
+	}()
+
+	held := startLockIsHeld(t, spec.StateDir)
+	waitUntil(t, "the supervisor to publish its first state", func() bool {
+		st, err := vm.ReadState(spec.StateDir)
+		return err == nil && st.PID != 0 && !st.Ready
+	})
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !held() {
+		t.Fatal("start lock released with the starting process before the supervisor was ready")
+	}
+	if _, err := holdStartLock(spec.StateDir, spec.Workspace); err == nil {
+		t.Fatal("holdStartLock() while the supervisor boots = nil error, want the second start refused")
+	}
+	if err := os.WriteFile(filepath.Join(spec.StateDir, fakeSupervisorGate), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("startSupervisor: %v", err)
+	}
+	waitUntil(t, "the ready supervisor to release the start lock", func() bool { return !held() })
+}
+
+func TestStartSupervisorStartLockFollowsFailure(t *testing.T) {
+	spec := fakeSupervisorSpec(t, "lockfail")
+	lock, err := holdStartLock(spec.StateDir, spec.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if _, err := startSupervisor(ctx, spec, "VM for lifecycle", lock); err == nil {
+		t.Fatal("startSupervisor succeeded, want a failure")
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the failed supervisor to release the start lock", func() bool { return !startLockIsHeld(t, spec.StateDir)() })
+}
+
+func TestCheckStartLock(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "workspaces", "app")
+	lock, err := holdStartLock(stateDir, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	if got, err := checkStartLock(lock, stateDir); err != nil || got != lock {
+		t.Errorf("checkStartLock(start lock file) = %v, %v; want it accepted", got, err)
+	}
+
+	other, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := checkStartLock(other, stateDir); err == nil {
+		_ = got.Close()
+		t.Error("checkStartLock(other file) = nil error, want it refused")
+	}
+	if _, err := checkStartLock(nil, stateDir); err == nil {
+		t.Error("checkStartLock(nil) = nil error, want it refused")
 	}
 }
 

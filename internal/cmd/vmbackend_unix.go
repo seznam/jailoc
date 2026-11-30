@@ -46,10 +46,19 @@ var vmSuperviseCmd = &cobra.Command{
 	Args:         cobra.ExactArgs(1),
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// First, before anything can start a child that would inherit it.
+		startLock, err := adoptStartLock(cmd, args[0])
+		if err != nil {
+			return err
+		}
 		spec, err := vm.ReadSpec(args[0])
 		if err != nil {
+			if startLock != nil {
+				_ = startLock.Close()
+			}
 			return fmt.Errorf("read vm spec: %w", err)
 		}
+		spec.StartLock = startLock
 		spec.Log = os.Stderr
 		if spec.Kind == vm.KindWorkspace {
 			spec.ReloadUpstreamCA = upstreamCAReloader(spec.StateDir, spec.Workspace)
@@ -58,8 +67,61 @@ var vmSuperviseCmd = &cobra.Command{
 	},
 }
 
+// inheritStartLockFlag tells vm-supervise that startSupervisor passed it the
+// start lock of the workspace as its first extra file.
+const inheritStartLockFlag = "inherit-start-lock"
+
+// startLockFD is the descriptor of the first extra file of a child process.
+const startLockFD = 3
+
 func init() {
+	vmSuperviseCmd.Flags().Bool(inheritStartLockFlag, false, "the start lock is inherited as descriptor 3 (internal)")
+	_ = vmSuperviseCmd.Flags().MarkHidden(inheritStartLockFlag)
 	rootCmd.AddCommand(vmSuperviseCmd)
+}
+
+// adoptStartLock returns the start lock of the VM in stateDir that the
+// supervisor inherited, or nil when startSupervisor passed none. The
+// descriptor is closed on exec at once, so only this process keeps the lock:
+// the broker and the runner it starts do not inherit it.
+func adoptStartLock(cmd *cobra.Command, stateDir string) (*os.File, error) {
+	inherited, err := cmd.Flags().GetBool(inheritStartLockFlag)
+	if err != nil || !inherited {
+		return nil, err
+	}
+	syscall.CloseOnExec(startLockFD)
+	return checkStartLock(os.NewFile(startLockFD, "start-lock"), stateDir)
+}
+
+// checkStartLock returns f when it is the start lock file of stateDir and
+// closes it otherwise.
+func checkStartLock(f *os.File, stateDir string) (*os.File, error) {
+	if f == nil {
+		return nil, errors.New("no start lock descriptor inherited")
+	}
+	have, err := f.Stat()
+	if err == nil {
+		var want os.FileInfo
+		want, err = statStartLock(stateDir)
+		if err == nil && !os.SameFile(have, want) {
+			err = errors.New("not the start lock file")
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("check inherited start lock: %w", err)
+	}
+	return f, nil
+}
+
+func statStartLock(stateDir string) (os.FileInfo, error) {
+	path := startLockPath(stateDir)
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Stat(filepath.Base(path))
 }
 
 func setDockerHost(socket string) (func(), error) {
@@ -86,7 +148,10 @@ func runningVM(stateDir string) (*vm.State, error) {
 	if err != nil {
 		return nil, err
 	}
-	alive := processAlive(st.PID)
+	alive, err := st.SupervisorAlive()
+	if err != nil {
+		return nil, fmt.Errorf("check VM supervisor: %w", err)
+	}
 	if !st.Ready || !alive {
 		slog.Debug("no running supervisor", "pid", st.PID, "ready", st.Ready, "alive", alive)
 		return nil, nil
@@ -110,7 +175,11 @@ func processAlive(pid int) bool {
 
 // startSupervisor makes sure a VM runs with spec: an unchanged running VM is
 // reused, a changed one is restarted. It returns once the VM is ready.
-func startSupervisor(ctx context.Context, spec vm.Spec, label string) (*vm.State, error) {
+//
+// A non-nil startLock, the start lock of the workspace, is inherited by the
+// detached supervisor alone: it keeps the lock until it publishes its ready
+// state or exits, even when this process is interrupted and exits first.
+func startSupervisor(ctx context.Context, spec vm.Spec, label string, startLock *os.File) (*vm.State, error) {
 	st, err := runningVM(spec.StateDir)
 	if err != nil {
 		return nil, err
@@ -149,7 +218,14 @@ func startSupervisor(ctx context.Context, spec vm.Spec, label string) (*vm.State
 
 	_, _ = color.New(color.FgCyan).Printf("Starting %s...\n", label)
 	slog.Log(ctx, logging.LevelTrace, "starting detached supervisor", "kind", spec.Kind, "workspace", spec.Workspace, "log", logPath)
-	sup := exec.Command(exe, "vm-supervise", spec.StateDir) //nolint:gosec // G204: re-executes jailoc itself
+	args := []string{"vm-supervise", spec.StateDir}
+	if startLock != nil {
+		args = append(args, "--"+inheritStartLockFlag)
+	}
+	sup := exec.Command(exe, args...) //nolint:gosec // G204: re-executes jailoc itself
+	if startLock != nil {
+		sup.ExtraFiles = []*os.File{startLock} // descriptor startLockFD in the child
+	}
 	sup.Stdout, sup.Stderr = logFile, logFile
 	sup.Env = supervisorEnv(os.Environ(), configFlag)
 	sup.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -213,10 +289,18 @@ func supervisorEnv(environ []string, flagPath string) []string {
 	return append(env, config.PathEnv+"="+config.ConfigPath())
 }
 
-// stopSupervisor stops the VM supervisor of stateDir and waits for it.
+// stopSupervisor stops the VM supervisor of stateDir and waits for it. It
+// signals the recorded PID only while it still belongs to the supervisor.
 func stopSupervisor(stateDir string) error {
 	st, err := vm.ReadState(stateDir)
-	if err != nil || !processAlive(st.PID) {
+	if err != nil {
+		return nil
+	}
+	alive, err := st.SupervisorAlive()
+	if err != nil {
+		return fmt.Errorf("stop vm supervisor: %w", err)
+	}
+	if !alive {
 		return nil
 	}
 	slog.Info("stopping supervisor", "pid", st.PID, "state_dir", stateDir)
@@ -229,10 +313,13 @@ func stopSupervisor(stateDir string) error {
 		slog.Log(context.Background(), logging.LevelTrace, "sent SIGTERM to supervisor", "pid", st.PID, "timeout", vmStopTimeout)
 	}
 	deadline := time.Now().Add(vmStopTimeout)
-	for processAlive(st.PID) && time.Now().Before(deadline) {
+	for alive && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
+		if alive, err = st.SupervisorAlive(); err != nil {
+			return fmt.Errorf("stop vm supervisor: %w", err)
+		}
 	}
-	if !processAlive(st.PID) {
+	if !alive {
 		slog.Debug("supervisor stopped", "pid", st.PID, "elapsed", time.Since(stopStart).Round(time.Millisecond))
 		return nil
 	}

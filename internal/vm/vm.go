@@ -32,7 +32,7 @@ import (
 	"github.com/stacklok/go-microvm/hypervisor/libkrun"
 	"github.com/stacklok/go-microvm/image"
 	propnet "github.com/stacklok/go-microvm/net"
-	"github.com/stacklok/go-microvm/state"
+	"github.com/stacklok/go-microvm/runner"
 	"go.opentelemetry.io/otel"
 )
 
@@ -173,6 +173,9 @@ type Spec struct {
 	ReloadUpstreamCA func(ctx context.Context) error `json:"-"`
 	// Log receives lifecycle messages and the broker's output.
 	Log io.Writer `json:"-"`
+	// StartLock is the inherited start lock of the workspace; Run closes it
+	// when it publishes the ready state or fails, whichever comes first.
+	StartLock *os.File `json:"-"`
 }
 
 // HostService relays guest connections to the gateway's GuestPort to the
@@ -247,6 +250,9 @@ type State struct {
 	Ready        bool      `json:"ready"`
 	Error        string    `json:"error,omitempty"`
 	Updated      time.Time `json:"updated"`
+	// Identity tells the supervisor from a later process with the same PID
+	// (processIdentity). Empty in states of older supervisors.
+	Identity string `json:"identity,omitempty"`
 }
 
 // ReadState returns the supervisor state, or os.ErrNotExist.
@@ -295,8 +301,21 @@ func Run(ctx context.Context, spec Spec) (err error) {
 		return d
 	}
 	otel.SetTracerProvider(stepTracer{})
+	releaseStart := func() {
+		if spec.StartLock != nil {
+			_ = spec.StartLock.Close() // closing the descriptor releases the flock
+			spec.StartLock = nil
+		}
+	}
+	defer releaseStart()
 	workspace := spec.Kind == KindWorkspace
 	st := State{PID: os.Getpid()}
+	if id, idErr := processIdentity(st.PID); idErr != nil {
+		// The state stays a legacy record: its PID alone decides liveness.
+		logf("supervisor identity unavailable: %v", idErr)
+	} else {
+		st.Identity = id
+	}
 	sockets := supervisorSockets(spec)
 	if workspace {
 		st.SSHSocket = SSHSocket(spec.StateDir)
@@ -454,6 +473,7 @@ func Run(ctx context.Context, spec Spec) (err error) {
 		stopBoth()
 		return err
 	}
+	releaseStart()
 	logf("%s ready after %s", spec.Kind, step())
 
 	// CA changes the broker reports from now on reach the running guest;
@@ -565,9 +585,11 @@ func commonOptions(spec Spec, redactor *consoleRedactor) []microvm.Option {
 	if spec.LibDir != "" {
 		backend = append(backend, libkrun.WithLibDir(spec.LibDir))
 	}
-	if s := vmmSpawner(redactor); s != nil {
-		backend = append(backend, libkrun.WithSpawner(s))
+	spawner := vmmSpawner(redactor)
+	if spawner == nil {
+		spawner = runner.DefaultSpawner{}
 	}
+	backend = append(backend, libkrun.WithSpawner(identitySpawner{next: spawner, dataDir: microVMDataDir(spec.StateDir)}))
 	opts := []microvm.Option{
 		microvm.WithName("jailoc-" + spec.Workspace),
 		microvm.WithCPUs(spec.CPUs),
@@ -797,21 +819,6 @@ func microVMDataDir(stateDir string) string { return filepath.Join(stateDir, "mi
 // the guest can change anything inside it.
 func BootRootDir(stateDir string) string {
 	return filepath.Join(microVMDataDir(stateDir), "rootfs-work")
-}
-
-// RunnerPID returns the PID of the VM runner that go-microvm records as
-// active for the VM in stateDir, or 0 when none is. The runner keeps the
-// virtio-fs shares of the guest until it exits, also after the supervisor
-// that started it is gone.
-func RunnerPID(stateDir string) (int, error) {
-	st, err := state.NewManager(microVMDataDir(stateDir)).Load()
-	if err != nil {
-		return 0, fmt.Errorf("read runner state: %w", err)
-	}
-	if !st.Active || st.PID <= 1 {
-		return 0, nil
-	}
-	return st.PID, nil
 }
 
 // GuestReadOnlyDir is the per-VM directory the workspace VM mounts

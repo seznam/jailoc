@@ -96,12 +96,13 @@ func runUpVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved) (e
 		return err
 	}
 	// Before the build reads its inputs; repeated under the admission lock
-	// at boot. The start lock is held until the VM runs or the start fails.
-	releaseStart, err := admitVM(ctx, cfg, ws, shares)
+	// at boot. The start lock is held until the VM runs or the start fails;
+	// the detached supervisor inherits it and keeps it until it is ready.
+	startLock, err := admitVM(ctx, cfg, ws, shares)
 	if err != nil {
 		return err
 	}
-	defer releaseStart()
+	defer func() { _ = startLock.Close() }()
 	if err := claimProfile(ws); err != nil {
 		return fmt.Errorf("workspace %q: %w", ws.Name, err)
 	}
@@ -180,7 +181,7 @@ func runUpVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved) (e
 		if err := checkVMAdmission(cfg, ws, shares, vmRootDir()); err != nil {
 			return err
 		}
-		if _, err := startSupervisor(ctx, spec, "VM for workspace "+ws.Name); err != nil {
+		if _, err := startSupervisor(ctx, spec, "VM for workspace "+ws.Name, startLock); err != nil {
 			return fmt.Errorf("start vm for workspace %q: %w", ws.Name, err)
 		}
 		return nil
@@ -295,7 +296,7 @@ func buildWorkspaceImage(ctx context.Context, cfg *config.Config, ws *workspace.
 		spec.Workspace = ws.Name + "-builder"
 	}
 	start := time.Now()
-	st, err := startSupervisor(ctx, spec, label)
+	st, err := startSupervisor(ctx, spec, label, nil)
 	if err != nil {
 		return "", fmt.Errorf("start image builder: %w", err)
 	}

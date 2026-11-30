@@ -684,11 +684,11 @@ func fakeWorkspaceVM(t *testing.T, root, name string, pid int, shares ...vm.Shar
 func fakeStartingWorkspace(t *testing.T, root, name string, shares []vm.Share, inputs []buildInput) {
 	t.Helper()
 	stateDir := filepath.Join(root, "workspaces", name)
-	release, err := holdStartLock(stateDir, name)
+	lock, err := holdStartLock(stateDir, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(release)
+	t.Cleanup(func() { _ = lock.Close() })
 	if err := writeAdmission(stateDir, shares, inputs); err != nil {
 		t.Fatal(err)
 	}
@@ -955,7 +955,7 @@ func TestStartLock(t *testing.T) {
 	if held, err := startLockHeld(stateDir); err != nil || held {
 		t.Fatalf("startLockHeld() before any start = %v, %v; want false", held, err)
 	}
-	release, err := holdStartLock(stateDir, "app")
+	lock, err := holdStartLock(stateDir, "app")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -967,7 +967,9 @@ func TestStartLock(t *testing.T) {
 	} else {
 		assertContains(t, err.Error(), "being started by another jailoc process")
 	}
-	release()
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if held, err := startLockHeld(stateDir); err != nil || held {
 		t.Fatalf("startLockHeld() after the start = %v, %v; want false", held, err)
 	}
@@ -1265,7 +1267,9 @@ func TestCheckExportPaths(t *testing.T) {
 		exports []workspaceShare
 		wantErr string
 	}{
-		{"nested share", []workspaceShare{share("b", filepath.Join(work, "sub"))}, ""},
+		{"nested share", []workspaceShare{share("b", filepath.Join(work, "sub"))}, `the read-write share ` + filepath.Join(work, "sub") + ` of workspace "b" lies in the read-write share ` + work + ` of workspace "a"`},
+		{"disjoint share", []workspaceShare{share("b", target)}, ""},
+		{"read-only nested share", []workspaceShare{{workspace: "b", share: vm.Share{HostPath: filepath.Join(work, "sub"), ReadOnly: true}}}, ""},
 		{"same share", []workspaceShare{share("b", work)}, ""},
 		{"share through a link in another share", []workspaceShare{share("b", filepath.Join(work, "link"))}, `the read-write share ` + filepath.Join(work, "link") + ` of workspace "b" runs through the symbolic link "` + filepath.Join(work, "link") + `" inside the read-write share ` + work + ` of workspace "a"`},
 		{"share through a detour in another share", []workspaceShare{share("b", work+"/sub/../../target")}, `runs through "` + filepath.Join(work, "sub") + `" inside the read-write share ` + work},
@@ -1300,6 +1304,37 @@ func TestCheckExportPaths(t *testing.T) {
 	fakeWorkspaceVM(t, root, "a", os.Getpid(), vm.Share{HostPath: filepath.Join(work, "link"), GuestPath: "/l"})
 	if err := checkVMAdmission(&config.Config{}, ws, []vm.Share{{HostPath: work, GuestPath: "/w"}}, root); err == nil {
 		t.Error("checkVMAdmission() with a share holding a link a running workspace exports through = nil, want it refused")
+	}
+
+	// A share inside the root of another running workspace is refused in
+	// both start orders; an exact shared root and a disjoint one are not.
+	nested := filepath.Join(work, "sub")
+	admission := []struct {
+		name    string
+		live    string
+		share   string
+		wantErr string
+	}{
+		{"new share inside a live root", work, nested, `the read-write share ` + nested + ` of workspace "b" lies in the read-write share ` + work + ` of workspace "a"`},
+		{"live share inside a new root", nested, work, `the read-write share ` + nested + ` of workspace "a" lies in the read-write share ` + work + ` of workspace "b"`},
+		{"same root", work, work, ""},
+		{"disjoint roots", work, target, ""},
+	}
+	for _, tt := range admission {
+		root := t.TempDir()
+		fakeWorkspaceVM(t, root, "a", os.Getpid(), vm.Share{HostPath: tt.live, GuestPath: "/w"})
+		err := checkVMAdmission(&config.Config{}, ws, []vm.Share{{HostPath: tt.share, GuestPath: "/s"}}, root)
+		if tt.wantErr == "" {
+			if err != nil {
+				t.Errorf("checkVMAdmission() %s = %v, want nil", tt.name, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("checkVMAdmission() %s = nil, want %q", tt.name, tt.wantErr)
+			continue
+		}
+		assertContains(t, err.Error(), tt.wantErr)
 	}
 }
 
