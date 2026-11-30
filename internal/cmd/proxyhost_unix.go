@@ -53,6 +53,9 @@ type proxyHostDeps struct {
 	brokerBinary func() ([]byte, error)
 	dirExists    func(string) bool
 	lookPath     func(string) (string, error)
+	// findTool returns the absolute path of the first of the candidates that
+	// is an executable file, for the tools a root-run service unit names.
+	findTool func(name string, candidates ...string) (string, error)
 	// runPrivileged runs script as root with env set in its environment. The
 	// script is constant text: paths travel in env, never in the script.
 	runPrivileged func(ctx context.Context, script string, env []string) error
@@ -64,8 +67,11 @@ type proxyHostDeps struct {
 	// probeBroker checks that the listener broker answers and serves the
 	// HTTP and HTTPS ports of ports.
 	probeBroker func(ctx context.Context, ports config.ProxyPorts) error
+	// probeDNS checks that the proxy's DNS listener on 127.0.0.1:port
+	// answers a query for a name under the proxy zone.
+	probeDNS func(ctx context.Context, port int) error
 	// readFile reads an installed system file: the listener broker binary
-	// and its service unit.
+	// and its service unit, the resolver file and the resolver configuration.
 	readFile func(string) ([]byte, error)
 	// checkDestDir verifies that the directories above an install
 	// destination are trusted to hold root-owned files.
@@ -92,6 +98,8 @@ var defaultProxyHostDeps = proxyHostDeps{
 	brokerBinary:     defaultProxyBrokerBinary,
 	dirExists:        func(p string) bool { fi, err := os.Stat(p); return err == nil && fi.IsDir() },
 	lookPath:         exec.LookPath,
+	findTool:         proxyhost.FindTool,
+	probeDNS:         probeProxyDNS,
 	runPrivileged:    runProxyPrivileged,
 	runCommand:       runProxyUserCommand,
 	runCommandOutput: runProxyUserCommandOutput,
@@ -355,17 +363,18 @@ install_file() {
 			fi
 		elif [ -L "$3" ] || [ ! -f "$3" ] || [ "$(hash_file "$3")" != "$5" ]; then
 			rm -f "$3.jailoc-new"
-			echo "jailoc: $3 is not the certificate jailoc expected; leaving it untouched" >&2
+			echo "jailoc: $3 is not the file jailoc expected; leaving it untouched" >&2
 			exit 1
 		fi
 	fi
 	mv -f "$3.jailoc-new" "$3"
 }
 # remove_ca_file DST SHA256: remove DST, unless it exists and is not the
-# certificate jailoc installed there: it then belongs to another user.
+# file jailoc installed there (certificate or resolver file): it then belongs
+# to another user.
 remove_ca_file() {
 	if [ -L "$1" ] || { [ -e "$1" ] && { [ ! -f "$1" ] || [ "$(hash_file "$1")" != "$2" ]; }; }; then
-		echo "jailoc: $1 is not the certificate jailoc installed; leaving it untouched" >&2
+		echo "jailoc: $1 is not the file jailoc installed; leaving it untouched" >&2
 		exit 1
 	fi
 	rm -f "$1"
@@ -399,30 +408,57 @@ write_hosts() {
 }
 `
 
+// proxyInstallSteps is what the privileged part of `jailoc proxy install`
+// does.
+type proxyInstallSteps struct {
+	goos string
+	// service installs and restarts the listener broker service; an
+	// unchanged, running one is left alone so that active proxy sessions
+	// survive a repeated install.
+	service bool
+	hosts   bool
+	// resolverFile writes the macOS resolver file of the proxy zone and
+	// flushes the DNS cache.
+	resolverFile bool
+	// dropDNSLink removes the DNS link of an earlier install whose service
+	// no longer manages it.
+	dropDNSLink bool
+	store       *proxyhost.LinuxCAStore
+}
+
+// proxyDNSCacheFlush makes macOS resolve with the resolver files as they are
+// now. Failing to flush only delays the effect, so it never ends the script.
+const proxyDNSCacheFlush = "dscacheutil -flushcache || true\nkillall -HUP mDNSResponder || true\n"
+
+// proxyDropDNSLink removes the DNS link when it exists: the service unit
+// removes its own link when it stops, but not one an earlier unit created.
+const proxyDropDNSLink = `if command -v ip >/dev/null 2>&1; then ip link del "$JAILOC_DNS_LINK" >/dev/null 2>&1 || true; fi` + "\n"
+
 // proxyInstallScript is the privileged part of `jailoc proxy install`.
-// withService installs and restarts the listener broker service; an
-// unchanged, running one is left alone so that active proxy sessions survive
-// a repeated install.
-func proxyInstallScript(goos string, withService, withHosts bool, store *proxyhost.LinuxCAStore) string {
+func proxyInstallScript(steps proxyInstallSteps) string {
 	var b strings.Builder
 	b.WriteString(proxyPrivilegedHelpers)
 	b.WriteString("acquire_host_lock\n")
-	if withService {
+	if steps.service {
 		b.WriteString(`check_prev_file "$JAILOC_UNIT_DST" "$JAILOC_UNIT_PREV_SHA256"` + "\n")
 		b.WriteString(`install_file 0755 "$JAILOC_HELPER_SRC" "$JAILOC_HELPER_DST" "$JAILOC_HELPER_SHA256"` + "\n")
 		b.WriteString(`install_file 0644 "$JAILOC_UNIT_SRC" "$JAILOC_UNIT_DST" "$JAILOC_UNIT_SHA256" "$JAILOC_UNIT_PREV_SHA256"` + "\n")
 	}
-	if withHosts {
+	if steps.hosts {
 		b.WriteString(`write_hosts "$JAILOC_HOSTS_SRC" "$JAILOC_HOSTS_SHA256" "$JAILOC_HOSTS_DST"` + "\n")
 	}
-	if store != nil {
-		b.WriteString(`install_file 0644 "$JAILOC_CA_SRC" "$JAILOC_CA_DST" "$JAILOC_CA_SHA256" "$JAILOC_CA_PREV_SHA256"` + "\n")
-		b.WriteString(shellJoin(store.UpdateCmd) + "\n")
+	if steps.resolverFile {
+		b.WriteString(`install_file 0644 "$JAILOC_RESOLVER_SRC" "$JAILOC_RESOLVER_DST" "$JAILOC_RESOLVER_SHA256" "$JAILOC_RESOLVER_PREV_SHA256"` + "\n")
+		b.WriteString(proxyDNSCacheFlush)
 	}
-	if !withService {
+	if steps.store != nil {
+		b.WriteString(`install_file 0644 "$JAILOC_CA_SRC" "$JAILOC_CA_DST" "$JAILOC_CA_SHA256" "$JAILOC_CA_PREV_SHA256"` + "\n")
+		b.WriteString(shellJoin(steps.store.UpdateCmd) + "\n")
+	}
+	if !steps.service {
 		return b.String()
 	}
-	switch goos {
+	switch steps.goos {
 	case "darwin":
 		b.WriteString(`launchctl bootout "system/$JAILOC_SERVICE_LABEL" >/dev/null 2>&1 || true` + "\n")
 		b.WriteString(`launchctl bootstrap system "$JAILOC_UNIT_DST"` + "\n")
@@ -431,6 +467,9 @@ func proxyInstallScript(goos string, withService, withHosts bool, store *proxyho
 		b.WriteString("systemctl daemon-reload\n")
 		b.WriteString(`systemctl enable "$JAILOC_SERVICE_NAME"` + "\n")
 		b.WriteString(`systemctl restart "$JAILOC_SERVICE_NAME"` + "\n")
+		if steps.dropDNSLink {
+			b.WriteString(proxyDropDNSLink)
+		}
 	}
 	return b.String()
 }
@@ -483,19 +522,34 @@ const proxyStopServiceLinux = `stop_service() {
 }
 `
 
+// proxyUninstallSteps is what the privileged part of `jailoc proxy
+// uninstall` does.
+type proxyUninstallSteps struct {
+	goos string
+	// service stops and removes the listener broker service and binary; it is
+	// false when the installed service belongs to another user.
+	service bool
+	hosts   bool
+	// resolverFile removes the macOS resolver file of the proxy zone and
+	// flushes the DNS cache.
+	resolverFile bool
+	// dnsLink removes the DNS link the service unit managed, in case its stop
+	// did not.
+	dnsLink bool
+	store   *proxyhost.LinuxCAStore
+}
+
 // proxyUninstallScript is the privileged part of `jailoc proxy uninstall`.
-// withService stops and removes the listener broker service and binary; it is
-// false when the installed service belongs to another user.
-func proxyUninstallScript(goos string, withService, withHosts bool, store *proxyhost.LinuxCAStore) string {
+func proxyUninstallScript(steps proxyUninstallSteps) string {
 	var b strings.Builder
 	b.WriteString(proxyPrivilegedHelpers)
 	b.WriteString("acquire_host_lock\n")
-	if withService {
+	if steps.service {
 		b.WriteString(`check_prev_file "$JAILOC_UNIT_DST" "$JAILOC_UNIT_PREV_SHA256"` + "\n")
 		// The service must be confirmed stopped, or absent, before its files
 		// go: a failure here ends the script, so the unit, the binary, the
 		// hosts block and the CA stay for the next uninstall.
-		switch goos {
+		switch steps.goos {
 		case "darwin":
 			b.WriteString(proxyStopServiceDarwin)
 			b.WriteString("stop_service\n")
@@ -505,16 +559,23 @@ func proxyUninstallScript(goos string, withService, withHosts bool, store *proxy
 			b.WriteString("stop_service\n")
 			b.WriteString(`rm -f "$JAILOC_UNIT_DST"` + "\n")
 			b.WriteString("systemctl daemon-reload\n")
+			if steps.dnsLink {
+				b.WriteString(proxyDropDNSLink)
+			}
 		}
 		b.WriteString(`rm -f "$JAILOC_HELPER_DST"` + "\n")
 		b.WriteString(`rm -rf "$JAILOC_SOCKET_DIR"` + "\n")
 	}
-	if withHosts {
+	if steps.hosts {
 		b.WriteString(`write_hosts "$JAILOC_HOSTS_SRC" "$JAILOC_HOSTS_SHA256" "$JAILOC_HOSTS_DST"` + "\n")
 	}
-	if store != nil {
+	if steps.resolverFile {
+		b.WriteString(`remove_ca_file "$JAILOC_RESOLVER_DST" "$JAILOC_RESOLVER_EXPECTED_SHA256"` + "\n")
+		b.WriteString(proxyDNSCacheFlush)
+	}
+	if steps.store != nil {
 		b.WriteString(`remove_ca_file "$JAILOC_CA_DST" "$JAILOC_CA_EXPECTED_SHA256"` + "\n")
-		b.WriteString(shellJoin(store.RemoveCmd) + "\n")
+		b.WriteString(shellJoin(steps.store.RemoveCmd) + "\n")
 	}
 	return b.String()
 }
@@ -565,15 +626,18 @@ func newProxyInstallCmd() *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Set up the host for the proxy: listener broker, /etc/hosts and CA trust",
+		Short: "Set up the host for the proxy: listener broker, name resolution and CA trust",
 		Long: "Set up the host so that https://<route>.<workspace>.jailoc.local works in a browser without a port.\n\n" +
 			"After one confirmation, install uses sudo to install jailoc-listener-broker as a root service that holds\n" +
-			"127.0.0.1 and [::1] on the [proxy] http_port and https_port (80 and 443 by default) for your user (a LaunchDaemon on macOS, a systemd unit on Linux), and to add a\n" +
-			"marked block with the proxy host names to /etc/hosts. It then trusts the jailoc proxy CA, which is limited to\n" +
+			"127.0.0.1 and [::1] on the [proxy] http_port and https_port (80 and 443 by default) for your user (a LaunchDaemon on macOS, a systemd unit on Linux), and to make\n" +
+			"the names under jailoc.local resolve. The unprivileged proxy answers them itself on 127.0.0.1 at the [proxy] dns_port (5399 by default):\n" +
+			"on macOS install writes /etc/resolver/jailoc.local, on Linux with systemd-resolved the service manages a jailoc0 link that routes jailoc.local there,\n" +
+			"so new workspaces and routes need no further setup. Without a usable systemd-resolved, install writes a marked block with the proxy host names to /etc/hosts\n" +
+			"instead. It then trusts the jailoc proxy CA, which is limited to\n" +
 			"names under jailoc.local, in the macOS login keychain, the Linux system store and the NSS databases of Firefox\n" +
 			"and Chrome that it finds. What it changed is recorded in ~/.local/share/jailoc/proxy/install.json, so that\n" +
-			"`jailoc proxy uninstall` reverts exactly that. Run it again after adding proxy routes to update /etc/hosts,\n" +
-			"and after changing http_port or https_port, which the listener broker service only reads when it is installed.\n" +
+			"`jailoc proxy uninstall` reverts exactly that. Run it again after adding proxy routes when /etc/hosts is used,\n" +
+			"and after changing http_port, https_port or dns_port, which the host setup only reads when it is installed.\n" +
 			"Run it as your own user, not as root.",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -591,7 +655,8 @@ func newProxyUninstallCmd() *cobra.Command {
 		Use:   "uninstall",
 		Short: "Revert the host setup of `jailoc proxy install`",
 		Long: "Stop the proxy and remove what `jailoc proxy install` set up: the listener broker service and binary, the\n" +
-			"proxy block in /etc/hosts and the trust of the proxy CA. Everything else in /etc/hosts stays byte for byte.\n" +
+			"resolver file or DNS link for jailoc.local, the proxy block in /etc/hosts and the trust of the proxy CA.\n" +
+			"Everything else in /etc/hosts stays byte for byte, and a resolver file that jailoc did not write is left alone.\n" +
 			"The CA files in ~/.local/share/jailoc/proxy are kept. Run it as your own user, not as root.",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -774,26 +839,37 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 	if err != nil {
 		return proxyInstallOutcome{}, err
 	}
+	ports := in.cfg.Proxy.Ports()
+	res, err := planProxyResolution(ctx, d, ports.DNS)
+	if err != nil {
+		return proxyInstallOutcome{}, err
+	}
+	// With wildcard resolution no host name is written: a block of an earlier
+	// install is removed.
+	hostNames := desired
+	if res.wildcard() {
+		hostNames = nil
+	}
 	hostsCur, hostsExist, err := readProxyHostsFile(d.hostsPath)
 	if err != nil {
 		return proxyInstallOutcome{}, err
 	}
-	plan, err := proxyhost.PlanHosts(hostsCur, proxyhost.Ledger{Owned: prev.HostsLedger}, desired)
+	plan, err := proxyhost.PlanHosts(hostsCur, proxyhost.Ledger{Owned: prev.HostsLedger}, hostNames)
 	if err != nil {
 		return proxyInstallOutcome{}, fmt.Errorf("plan %s: %w (run `jailoc proxy uninstall`, or remove both the `# BEGIN/END jailoc proxy hosts` block in %s and %s to reconcile them, then run install again)", d.hostsPath, err, d.hostsPath, statePath)
 	}
 	hostsChanged := !bytes.Equal(plan.Content, hostsCur)
 
-	ports := in.cfg.Proxy.Ports()
 	var unit []byte
 	if d.goos == "darwin" {
 		unit, err = proxyhost.RenderLaunchDaemonPlist(helperPath, uid, ports.HTTP, ports.HTTPS)
 	} else {
-		unit, err = proxyhost.RenderSystemdUnit(helperPath, uid, ports.HTTP, ports.HTTPS)
+		unit, err = proxyhost.RenderSystemdUnitWithDNS(helperPath, uid, ports.HTTP, ports.HTTPS, res.dns)
 	}
 	if err != nil {
 		return proxyInstallOutcome{}, err
 	}
+	resolverChanged := res.mode == resolveResolverFile && res.resolver.changed
 
 	var store *proxyhost.LinuxCAStore
 	if d.goos == "linux" {
@@ -827,7 +903,8 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 
 	// Installing the service again restarts the broker and drops the
 	// connections of active proxy sessions, so an installed, identical and
-	// running one is left alone.
+	// running one is left alone. The unit carries the DNS link settings, so a
+	// changed dns_port or resolution mode makes it differ.
 	needService := !d.fileHasSHA256(helperPath, sha256Hex(brokerData)) ||
 		!d.fileHasSHA256(unitPath, sha256Hex(unit)) ||
 		d.probeBroker(ctx, ports) != nil
@@ -877,6 +954,18 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 		}
 		env = append(env, "JAILOC_HOSTS_DST="+d.hostsPath, "JAILOC_HOSTS_PREV_SHA256="+hostsPrevSHA256(hostsCur, hostsExist))
 	}
+	if resolverChanged {
+		if err := stageEnv("resolver", "JAILOC_RESOLVER_SRC", "JAILOC_RESOLVER_SHA256", res.resolver.content); err != nil {
+			return proxyInstallOutcome{}, err
+		}
+		env = append(env, "JAILOC_RESOLVER_DST="+proxyhost.ResolverFilePath, "JAILOC_RESOLVER_PREV_SHA256="+res.resolver.prevSHA256)
+	}
+	// The service of an earlier install may have managed a link this one no
+	// longer does; it is removed after the restart.
+	dropDNSLink := needService && prev.DNSLink && res.dns == nil
+	if dropDNSLink {
+		env = append(env, "JAILOC_DNS_LINK="+proxyhost.DNSLinkName)
+	}
 	// Every trust mechanism gets this staged copy of the validated
 	// certificate, not the file in the CA directory, which can change after
 	// it was checked.
@@ -901,7 +990,7 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 		}
 	}
 
-	summary := proxyInstallSummary(d, in.home, helperPath, unitPath, ports, needService, hostsChanged, len(desired), plan, sysCA, nssDBs, certutilErr == nil)
+	summary := proxyInstallSummary(d, in.home, helperPath, unitPath, ports, needService, hostsChanged, len(desired), plan, sysCA, nssDBs, certutilErr == nil, res)
 	p := d.prompt(yes)
 	ok, err := p.confirm(ctx, "Install host support for jailoc proxy?", summary, true)
 	if err != nil {
@@ -919,8 +1008,9 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 			return proxyInstallOutcome{}, err
 		}
 	}
-	if needService || hostsChanged || installCA != nil {
-		if err := d.runPrivileged(ctx, proxyInstallScript(d.goos, needService, hostsChanged, installCA), env); err != nil {
+	if needService || hostsChanged || resolverChanged || installCA != nil {
+		script := proxyInstallScript(proxyInstallSteps{goos: d.goos, service: needService, hosts: hostsChanged, resolverFile: resolverChanged, dropDNSLink: dropDNSLink, store: installCA})
+		if err := d.runPrivileged(ctx, script, env); err != nil {
 			// The script ran step by step: record what it finished, so that
 			// uninstall can still revert it.
 			partial := prev
@@ -934,6 +1024,12 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 			}
 			if needService && d.fileHasSHA256(unitPath, sha256Hex(unit)) {
 				partial.ServiceUnitPath = unitPath
+				partial.DNSLink = res.dns != nil
+				partial.DNSPort = ports.DNS
+			}
+			if resolverChanged && d.fileHasSHA256(proxyhost.ResolverFilePath, sha256Hex(res.resolver.content)) {
+				partial.ResolverFile = true
+				partial.DNSPort = ports.DNS
 			}
 			if installCA != nil && d.fileHasSHA256(installCA.CertPath, sha256Hex(in.rootPEM)) {
 				partial.SystemCACertPath = installCA.CertPath
@@ -968,6 +1064,11 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 		ServiceUnitPath:       unitPath,
 		PendingKeychainSHA1s:  pendingKeychain,
 		PendingNSSCertSHA256s: pendingNSS,
+		ResolverFile:          res.mode == resolveResolverFile,
+		DNSLink:               res.dns != nil,
+	}
+	if res.wildcard() {
+		state.DNSPort = ports.DNS
 	}
 	if prev.CACertSHA256 == in.caSHA256 {
 		state.NSSDatabases = prev.NSSDatabases
@@ -996,6 +1097,14 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 	}
 	if hostsChanged {
 		_, _ = fmt.Fprintf(out, "Updated %s.\n", d.hostsPath)
+	}
+	switch {
+	case resolverChanged:
+		_, _ = fmt.Fprintf(out, "Wrote %s: names under %s resolve through the proxy's DNS listener on 127.0.0.1:%d, so new workspaces and routes need no host setup.\n", proxyhost.ResolverFilePath, proxyDomain, ports.DNS)
+	case res.mode == resolveDNSLink:
+		_, _ = fmt.Fprintf(out, "Names under %s resolve through the network link %s (systemd-resolved to the proxy's DNS listener on 127.0.0.1:%d), so new workspaces and routes need no host setup.\n", proxyDomain, proxyhost.DNSLinkName, ports.DNS)
+	case res.mode == resolveHosts && d.goos == "linux":
+		_, _ = fmt.Fprintf(out, "Using %s entries for the proxy names (%s); after adding workspaces or routes run `jailoc proxy install` again.\n", d.hostsPath, res.reason)
 	}
 
 	trustErr := trustProxyCA(ctx, d, out, errw, in.home, in.caPath, caStaged, in.caSHA256, prev, &state, nssDBs, nssErr, sysCA, certutilErr == nil)
@@ -1110,7 +1219,7 @@ func waitProxyBroker(ctx context.Context, d proxyHostDeps, ports config.ProxyPor
 	}
 }
 
-func proxyInstallSummary(d proxyHostDeps, home, helperPath, unitPath string, ports config.ProxyPorts, needService, hostsChanged bool, desiredCount int, plan proxyhost.Plan, sysCA systemCAPlan, nssDBs []string, haveCertutil bool) string {
+func proxyInstallSummary(d proxyHostDeps, home, helperPath, unitPath string, ports config.ProxyPorts, needService, hostsChanged bool, desiredCount int, plan proxyhost.Plan, sysCA systemCAPlan, nssDBs []string, haveCertutil bool, res proxyResolutionPlan) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "As root (sudo), jailoc will:\n")
 	if needService {
@@ -1119,14 +1228,7 @@ func proxyInstallSummary(d proxyHostDeps, home, helperPath, unitPath string, por
 	} else {
 		fmt.Fprintf(&b, "  - leave the running listener broker %s and its service %s as they are (already up to date)\n", helperPath, unitPath)
 	}
-	switch {
-	case hostsChanged && len(plan.Ledger.Owned) > 0:
-		fmt.Fprintf(&b, "  - write %d proxy host name block(s) to %s (127.0.0.1 and ::1 records inside a marked block)\n", desiredCount, d.hostsPath)
-	case hostsChanged:
-		fmt.Fprintf(&b, "  - remove the proxy block from %s\n", d.hostsPath)
-	default:
-		fmt.Fprintf(&b, "  - leave %s as it is (%d proxy host name(s) already in place or none needed)\n", d.hostsPath, desiredCount)
-	}
+	b.WriteString(res.summaryLines(d, ports.DNS, needService, hostsChanged, desiredCount, plan))
 	if store := sysCA.toInstall(); store != nil {
 		fmt.Fprintf(&b, "  - trust the proxy CA in the system store (%s, then %s)\n", store.CertPath, strings.Join(store.UpdateCmd, " "))
 	}
@@ -1437,6 +1539,25 @@ func uninstallProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, err
 			return fmt.Errorf("revert %s: %w (remove the jailoc block by hand, then run uninstall again)", d.hostsPath, err)
 		}
 	}
+	// The resolver file is removed only when it is still one jailoc wrote.
+	var resolverSHA256 string
+	if prev.ResolverFile {
+		cur, rerr := d.readFile(proxyhost.ResolverFilePath)
+		switch {
+		case errors.Is(rerr, os.ErrNotExist):
+			// Already gone.
+		case rerr != nil:
+			return fmt.Errorf("read resolver file %s: %w", proxyhost.ResolverFilePath, rerr)
+		case proxyhost.IsJailocResolverFile(cur):
+			resolverSHA256 = sha256Hex(cur)
+		default:
+			warn("not removing %s because jailoc did not write it", proxyhost.ResolverFilePath)
+		}
+	}
+	removeResolver := resolverSHA256 != ""
+	// The service unit removes its link when it stops; the script also removes
+	// it in case that did not.
+	removeLink := prev.DNSLink && removeService
 	var store *proxyhost.LinuxCAStore
 	if d.goos == "linux" {
 		if s, ok := trustedSystemCAStore(prev); ok {
@@ -1455,7 +1576,7 @@ func uninstallProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, err
 	if !strings.HasPrefix(socketDir, proxySocketDirRoot) {
 		return fmt.Errorf("unexpected broker socket directory %q", socketDir)
 	}
-	runRoot := removeService || hostsChanged || store != nil
+	runRoot := removeService || hostsChanged || removeResolver || store != nil
 
 	var b strings.Builder
 	if runRoot {
@@ -1467,6 +1588,12 @@ func uninstallProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, err
 	}
 	if hostsChanged {
 		fmt.Fprintf(&b, "  - remove the proxy block from %s, leaving the rest of the file as it is\n", d.hostsPath)
+	}
+	if removeResolver {
+		fmt.Fprintf(&b, "  - remove %s and flush the DNS cache\n", proxyhost.ResolverFilePath)
+	}
+	if removeLink {
+		fmt.Fprintf(&b, "  - remove the network link %s the service managed\n", proxyhost.DNSLinkName)
 	}
 	if store != nil {
 		fmt.Fprintf(&b, "  - remove %s from the system trust store\n", store.CertPath)
@@ -1506,6 +1633,9 @@ func uninstallProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, err
 			hostsCur:       hostsCur,
 			hostsExist:     hostsExist,
 			hostsNew:       hostsNew,
+			removeResolver: removeResolver,
+			resolverSHA256: resolverSHA256,
+			removeLink:     removeLink,
 			store:          store,
 			caSHA256:       caSHA256,
 		}); err != nil {
@@ -1514,6 +1644,9 @@ func uninstallProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, err
 				if cur, _, rerr := readProxyHostsFile(d.hostsPath); rerr == nil && bytes.Equal(cur, hostsNew) {
 					prev.HostsLedger = nil
 				}
+			}
+			if removeResolver && d.fileGone(proxyhost.ResolverFilePath) {
+				prev.ResolverFile = false
 			}
 			if removeService && d.fileGone(helperPath) {
 				prev.HelperPath = ""
@@ -1538,7 +1671,11 @@ func uninstallProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, err
 	if hostsChanged {
 		_, _ = fmt.Fprintf(out, "Removed the proxy block from %s.\n", d.hostsPath)
 	}
+	if removeResolver {
+		_, _ = fmt.Fprintf(out, "Removed %s.\n", proxyhost.ResolverFilePath)
+	}
 	prev.HostsLedger = nil
+	prev.ResolverFile, prev.DNSLink, prev.DNSPort = false, false, 0
 	prev.HelperPath, prev.ServiceUnitPath = "", ""
 	prev.SystemCACertPath, prev.SystemCACertSHA256, prev.SystemCAUpdateCmd, prev.SystemCARemoveCmd = "", "", nil, nil
 
@@ -1589,6 +1726,12 @@ type proxyUninstallPlan struct {
 	hostsCur   []byte
 	hostsExist bool
 	hostsNew   []byte
+	// removeResolver removes the resolver file, which must still have
+	// SHA-256 resolverSHA256.
+	removeResolver bool
+	resolverSHA256 string
+	// removeLink removes the DNS link the service unit managed.
+	removeLink bool
 	store      *proxyhost.LinuxCAStore
 	// caSHA256 is the SHA-256 of the certificate the script may remove from
 	// the system store.
@@ -1626,7 +1769,14 @@ func runPrivilegedUninstall(ctx context.Context, d proxyHostDeps, plan proxyUnin
 	if plan.store != nil {
 		env = append(env, "JAILOC_CA_DST="+plan.store.CertPath, "JAILOC_CA_EXPECTED_SHA256="+plan.caSHA256)
 	}
-	return d.runPrivileged(ctx, proxyUninstallScript(d.goos, plan.removeService, plan.hostsChanged, plan.store), env)
+	if plan.removeResolver {
+		env = append(env, "JAILOC_RESOLVER_DST="+proxyhost.ResolverFilePath, "JAILOC_RESOLVER_EXPECTED_SHA256="+plan.resolverSHA256)
+	}
+	if plan.removeLink {
+		env = append(env, "JAILOC_DNS_LINK="+proxyhost.DNSLinkName)
+	}
+	script := proxyUninstallScript(proxyUninstallSteps{goos: d.goos, service: plan.removeService, hosts: plan.hostsChanged, resolverFile: plan.removeResolver, dnsLink: plan.removeLink, store: plan.store})
+	return d.runPrivileged(ctx, script, env)
 }
 
 // untrustProxyCA removes the user-level trust of the proxy CA that prev
@@ -1726,7 +1876,8 @@ func untrustProxyCA(ctx context.Context, d proxyHostDeps, out, errw io.Writer, h
 }
 
 // printProxyHostStatus prints the state of the host setup: the listener
-// broker, the CA and the host names in the hosts file.
+// broker, the CA and how the proxy names resolve: the resolver file or DNS
+// link of a wildcard install, else the host names in the hosts file.
 func printProxyHostStatus(ctx context.Context, w io.Writer) {
 	d := currentProxyHostDeps
 	if ctx == nil {
@@ -1746,6 +1897,14 @@ func printProxyHostStatus(ctx context.Context, w io.Writer) {
 	}
 
 	_, _ = fmt.Fprintf(w, "CA certificate: %s\n", proxyCAStatus(d, home))
+	// An install that set up wildcard resolution has no host entries to look
+	// for; one that did not (or none at all) is judged by /etc/hosts.
+	if st, serr := proxyhost.ReadInstallState(proxyInstallStatePath()); serr == nil && err == nil {
+		if label, status := proxyResolutionStatus(ctx, d, st, ports.DNS); label != "" {
+			_, _ = fmt.Fprintf(w, "%s: %s\n", label, status)
+			return
+		}
+	}
 	_, _ = fmt.Fprintf(w, "Hosts (%s): %s\n", d.hostsPath, proxyHostsStatus(d))
 }
 

@@ -97,6 +97,13 @@ type hostHarness struct {
 	certutil     bool
 	systemStore  bool
 	brokerAnswer error
+	// resolvedActive is what `systemctl is-active systemd-resolved` reports;
+	// without a stub-resolv.conf in files, Linux still falls back to hosts.
+	resolvedActive bool
+	// tools are the absolute paths findTool returns, by name.
+	tools map[string]string
+	// dnsAnswer is the error of the DNS listener probe.
+	dnsAnswer error
 }
 
 // useHostHarness prepares a temporary HOME with config text cfgTOML and a
@@ -143,7 +150,20 @@ func useHostHarness(t *testing.T, goos, cfgTOML, hosts string) *hostHarness {
 			return "", errors.New("not found")
 		},
 		runPrivileged: h.runPrivileged,
+		findTool: func(name string, _ ...string) (string, error) {
+			if p, ok := h.tools[name]; ok {
+				return p, nil
+			}
+			return "", fmt.Errorf("find %s: not found", name)
+		},
+		probeDNS: func(context.Context, int) error { return h.dnsAnswer },
 		runCommand: func(_ context.Context, name string, args ...string) error {
+			if name == "systemctl" && slices.Equal(args, []string{"is-active", "--quiet", "systemd-resolved"}) {
+				if h.resolvedActive {
+					return nil
+				}
+				return errors.New("inactive")
+			}
 			call := append([]string{name}, args...)
 			if h.recordCAImport(call) {
 				// The tests assert on the CA path; the staged file the tool
@@ -272,6 +292,18 @@ func (h *hostHarness) applyPrivileged(call privCall) error {
 		install("JAILOC_HELPER_DST", "JAILOC_HELPER_SRC")
 		install("JAILOC_UNIT_DST", "JAILOC_UNIT_SRC")
 	}
+	if _, ok := call.files["JAILOC_RESOLVER_SRC"]; ok {
+		if err := h.checkSystemCA(call.env["JAILOC_RESOLVER_DST"], call.env["JAILOC_RESOLVER_PREV_SHA256"]); err != nil {
+			return err
+		}
+		install("JAILOC_RESOLVER_DST", "JAILOC_RESOLVER_SRC")
+	}
+	if strings.Contains(call.script, `remove_ca_file "$JAILOC_RESOLVER_DST"`) {
+		if err := h.checkSystemCA(call.env["JAILOC_RESOLVER_DST"], call.env["JAILOC_RESOLVER_EXPECTED_SHA256"]); err != nil {
+			return err
+		}
+		delete(h.files, call.env["JAILOC_RESOLVER_DST"])
+	}
 	if _, ok := call.files["JAILOC_CA_SRC"]; ok {
 		if err := h.checkSystemCA(call.env["JAILOC_CA_DST"], call.env["JAILOC_CA_PREV_SHA256"]); err != nil {
 			return err
@@ -314,7 +346,7 @@ func (h *hostHarness) checkSystemCA(dst, want string) error {
 	case want == "missing" && ok:
 		return fmt.Errorf("%s appeared while waiting for confirmation", dst)
 	case want != "missing" && ok && sha256Hex(cur) != want:
-		return fmt.Errorf("%s is not the certificate jailoc expected", dst)
+		return fmt.Errorf("%s is not the file jailoc expected", dst)
 	}
 	return nil
 }
@@ -428,25 +460,32 @@ func TestProxyInstallDarwin(t *testing.T) {
 		t.Fatalf("install: %v\n%s", err, out)
 	}
 
+	// Names resolve through the resolver file, so no host entry is written.
 	hosts := h.hosts()
-	if !strings.HasPrefix(hosts, hostTestOriginal) {
-		t.Errorf("original hosts lines were not preserved:\n%s", hosts)
+	if hosts != hostTestOriginal {
+		t.Errorf("a resolver install changed the hosts file:\n%s", hosts)
 	}
-	wantHostRecords(t, hosts, "app.jailoc.local", "api.app.jailoc.local", "app.app.jailoc.local")
-	if strings.Contains(hosts, "plain.jailoc.local") {
-		t.Errorf("a workspace without routes got host names:\n%s", hosts)
+	wantResolver := proxyhost.RenderResolverFile(config.DefaultProxyDNSPort)
+	if got := h.files[proxyhost.ResolverFilePath]; !bytes.Equal(got, wantResolver) {
+		t.Errorf("resolver file = %q, want %q", got, wantResolver)
 	}
 
 	if len(h.priv) != 1 {
 		t.Fatalf("privileged calls = %d, want 1", len(h.priv))
 	}
 	call := h.priv[0]
-	for _, want := range []string{"launchctl bootstrap system", "launchctl kickstart -k", `write_hosts "$`, "install_file 0755 \"$", "install_file 0644 \"$"} {
+	for _, want := range []string{"launchctl bootstrap system", "launchctl kickstart -k", `install_file 0644 "$JAILOC_RESOLVER_SRC" "$JAILOC_RESOLVER_DST"`, "dscacheutil -flushcache", "killall -HUP mDNSResponder", "install_file 0755 \"$", "install_file 0644 \"$"} {
 		if !strings.Contains(call.script, want) {
 			t.Errorf("script lacks %q:\n%s", want, call.script)
 		}
 	}
-	for _, bad := range []string{"systemctl", "update-ca-certificates", h.home} {
+	if call.env["JAILOC_RESOLVER_DST"] != "/etc/resolver/jailoc.local" || call.env["JAILOC_RESOLVER_PREV_SHA256"] != "missing" {
+		t.Errorf("resolver env = %q, %q", call.env["JAILOC_RESOLVER_DST"], call.env["JAILOC_RESOLVER_PREV_SHA256"])
+	}
+	if !bytes.Equal(call.files["JAILOC_RESOLVER_SRC"], wantResolver) {
+		t.Errorf("staged resolver file = %q", call.files["JAILOC_RESOLVER_SRC"])
+	}
+	for _, bad := range []string{"systemctl", "update-ca-certificates", `write_hosts "$`, h.home} {
 		if strings.Contains(call.script, bad) {
 			t.Errorf("script must be constant text and macOS-only, found %q", bad)
 		}
@@ -488,8 +527,8 @@ func TestProxyInstallDarwin(t *testing.T) {
 	if !bytes.Equal(st.CACertPEM, caPEM) || st.CACertSHA256 == "" || !st.MacOSKeychainCert {
 		t.Errorf("state = %+v, want the CA recorded as trusted in the keychain", st)
 	}
-	if !bytes.Contains([]byte(hosts), st.HostsLedger) || len(st.HostsLedger) == 0 {
-		t.Errorf("ledger %q is not the block in the hosts file", st.HostsLedger)
+	if len(st.HostsLedger) != 0 || !st.ResolverFile || st.DNSLink || st.DNSPort != config.DefaultProxyDNSPort {
+		t.Errorf("state = %+v, want the resolver file and DNS port recorded and no hosts ledger", st)
 	}
 	if !slices.Equal(st.NSSDatabases, []string{ffDB}) || st.HelperPath != call.env["JAILOC_HELPER_DST"] || st.ServiceUnitPath != call.env["JAILOC_UNIT_DST"] {
 		t.Errorf("state = %+v", st)
@@ -503,16 +542,13 @@ func TestProxyInstallDarwin(t *testing.T) {
 	}
 	assertContains(t, out, "Listener broker is running")
 
-	// Nothing changed: a second install leaves /etc/hosts alone.
+	// Nothing changed: a second install leaves the resolver file alone.
 	h.priv, h.commands = nil, nil
 	if out, err := h.run("install", "--yes"); err != nil {
 		t.Fatalf("second install: %v\n%s", err, out)
 	}
-	if h.hosts() != hosts {
-		t.Error("an unchanged install rewrote /etc/hosts")
-	}
 	if len(h.priv) != 0 {
-		t.Errorf("an unchanged install ran %d privileged call(s); the running service and /etc/hosts stay untouched", len(h.priv))
+		t.Errorf("an unchanged install ran %d privileged call(s); the running service and the resolver file stay untouched", len(h.priv))
 	}
 	if h.hasCommand("security", "delete-certificate") {
 		t.Error("the CA did not change; it must not be removed from the keychain")
@@ -598,7 +634,7 @@ func TestProxyInstallManualTrustInstructions(t *testing.T) {
 	}
 }
 
-func TestProxyInstallRotatesCAAndUpdatesHosts(t *testing.T) {
+func TestProxyInstallRotatesCAAndNeedsNothingForNewRoutes(t *testing.T) {
 	h := useHostHarness(t, "darwin", hostTestConfig, hostTestOriginal)
 	if out, err := h.run("install", "--yes"); err != nil {
 		t.Fatalf("install: %v\n%s", err, out)
@@ -633,12 +669,29 @@ func TestProxyInstallRotatesCAAndUpdatesHosts(t *testing.T) {
 	if del < 0 || add < 0 || del > add {
 		t.Errorf("want the old CA (%s) deleted before the new one is trusted, got %v", oldSHA1, h.commands)
 	}
+	// The resolver file covers every name under jailoc.local: a new route
+	// needs no host setup, so nothing ran as root.
+	if len(h.priv) != 0 || h.hosts() != hostTestOriginal {
+		t.Errorf("a new route needed %d privileged call(s) or changed the hosts file:\n%s", len(h.priv), h.hosts())
+	}
+}
+
+func TestProxyInstallHostsFallbackUpdatesHostsForNewRoutes(t *testing.T) {
+	h := useHostHarness(t, "linux", hostTestConfig, hostTestOriginal)
+	h.mustRun("install", "--yes")
+	cfgTOML := hostTestConfig + "\n[workspaces.desk.proxy]\nweb = 6080\n"
+	if err := os.WriteFile(config.ConfigPath(), []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.priv = nil
+
+	h.mustRun("install", "--yes")
 	wantHostRecords(t, h.hosts(), "desk.jailoc.local", "web.desk.jailoc.local", "app.jailoc.local")
 	if strings.Count(h.hosts(), "# BEGIN jailoc proxy hosts") != 1 || !strings.HasPrefix(h.hosts(), hostTestOriginal) {
 		t.Errorf("hosts block was not replaced in place:\n%s", h.hosts())
 	}
-	if !bytes.Equal(second.HostsLedger, []byte(h.hosts()[len(hostTestOriginal):])) {
-		t.Errorf("ledger %q does not match the new block", second.HostsLedger)
+	if !bytes.Equal(h.installState().HostsLedger, []byte(h.hosts()[len(hostTestOriginal):])) {
+		t.Errorf("ledger %q does not match the new block", h.installState().HostsLedger)
 	}
 }
 
@@ -747,7 +800,7 @@ func TestProxyInstallFailureLeavesNoState(t *testing.T) {
 		}
 	})
 	t.Run("host name defined elsewhere", func(t *testing.T) {
-		h := useHostHarness(t, "darwin", hostTestConfig, hostTestOriginal+"127.0.0.1 app.jailoc.local\n")
+		h := useHostHarness(t, "linux", hostTestConfig, hostTestOriginal+"127.0.0.1 app.jailoc.local\n")
 		_, err := h.run("install", "--yes")
 		if err == nil || !strings.Contains(err.Error(), "already defined outside the managed block") {
 			t.Fatalf("error = %v", err)
@@ -769,8 +822,8 @@ func TestProxyInstallFailureLeavesNoState(t *testing.T) {
 			t.Fatalf("error = %v", err)
 		}
 		// The privileged part happened, so uninstall can still revert it.
-		if st := h.installState(); len(st.HostsLedger) == 0 || st.MacOSKeychainCert {
-			t.Errorf("state = %+v, want the hosts ledger and no keychain trust", st)
+		if st := h.installState(); !st.ResolverFile || st.MacOSKeychainCert {
+			t.Errorf("state = %+v, want the resolver file and no keychain trust", st)
 		}
 	})
 	t.Run("no broker binary", func(t *testing.T) {
@@ -811,10 +864,19 @@ func TestProxyUninstallDarwin(t *testing.T) {
 		t.Fatalf("privileged calls = %d, want 1", len(h.priv))
 	}
 	call := h.priv[0]
-	for _, want := range []string{`launchctl bootout "system/$JAILOC_SERVICE_LABEL"`, `rm -f "$JAILOC_UNIT_DST"`, `rm -f "$JAILOC_HELPER_DST"`, `rm -rf "$JAILOC_SOCKET_DIR"`, `write_hosts "$`} {
+	for _, want := range []string{`launchctl bootout "system/$JAILOC_SERVICE_LABEL"`, `rm -f "$JAILOC_UNIT_DST"`, `rm -f "$JAILOC_HELPER_DST"`, `rm -rf "$JAILOC_SOCKET_DIR"`, `remove_ca_file "$JAILOC_RESOLVER_DST" "$JAILOC_RESOLVER_EXPECTED_SHA256"`, "dscacheutil -flushcache"} {
 		if !strings.Contains(call.script, want) {
 			t.Errorf("script lacks %q:\n%s", want, call.script)
 		}
+	}
+	if strings.Contains(call.script, `write_hosts "$`) {
+		t.Errorf("a resolver install has no hosts block to revert:\n%s", call.script)
+	}
+	if call.env["JAILOC_RESOLVER_DST"] != proxyhost.ResolverFilePath || call.env["JAILOC_RESOLVER_EXPECTED_SHA256"] != sha256Hex(proxyhost.RenderResolverFile(config.DefaultProxyDNSPort)) {
+		t.Errorf("resolver env = %v", call.env)
+	}
+	if _, ok := h.files[proxyhost.ResolverFilePath]; ok {
+		t.Error("the resolver file was not removed")
 	}
 	if call.env["JAILOC_SOCKET_DIR"] != "/var/run/jailoc-proxy/501" || call.env["JAILOC_HELPER_DST"] != "/Library/PrivilegedHelperTools/jailoc-listener-broker" {
 		t.Errorf("env = %v", call.env)
@@ -997,15 +1059,31 @@ func TestProxyStatusReportsHostSetup(t *testing.T) {
 		"Listener broker: running",
 		"CA certificate: ",
 		"(recorded by `jailoc proxy install`, not verified: login keychain)",
-		"Hosts (" + h.hostsPath + "): all 3 proxy host names present",
+		"Resolver (/etc/resolver/jailoc.local): present, sends jailoc.local to 127.0.0.1:5399 (the file is checked, not that macOS uses it); DNS listener: the proxy is not running",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status lacks %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "missing") {
-		t.Errorf("status reports missing names after install:\n%s", out)
+	if strings.Contains(out, "missing") || strings.Contains(out, "Hosts (") {
+		t.Errorf("status looks for host names after a resolver install:\n%s", out)
 	}
+
+	// A running proxy's DNS listener is asked, not assumed.
+	h.proxy = &proxyState{PID: 1, DNSListen: "127.0.0.1:5399"}
+	out = h.mustRunStatus()
+	assertContains(t, out, "DNS listener on 127.0.0.1:5399 answers")
+	h.dnsAnswer = errors.New("i/o timeout")
+	out = h.mustRunStatus()
+	assertContains(t, out, "DNS listener on 127.0.0.1:5399 does not answer (i/o timeout)")
+	h.proxy, h.dnsAnswer = nil, nil
+
+	// The resolver file is read, not assumed from the install state.
+	delete(h.files, proxyhost.ResolverFilePath)
+	assertContains(t, h.mustRunStatus(), "Resolver (/etc/resolver/jailoc.local): missing; run `jailoc proxy install`")
+	h.files[proxyhost.ResolverFilePath] = proxyhost.RenderResolverFile(5400)
+	assertContains(t, h.mustRunStatus(), "present, but not for dns_port 5399")
+	h.files[proxyhost.ResolverFilePath] = proxyhost.RenderResolverFile(5399)
 
 	// A CA that changed since install is reported.
 	st := h.installState()
@@ -1151,8 +1229,8 @@ func TestProxyScriptsAreConstant(t *testing.T) {
 			for _, withHosts := range []bool{false, true} {
 				for _, s := range []*proxyhost.LinuxCAStore{nil, store} {
 					scripts := map[string]string{
-						"install":   proxyInstallScript(goos, withService, withHosts, s),
-						"uninstall": proxyUninstallScript(goos, withService, withHosts, s),
+						"install":   proxyInstallScript(proxyInstallSteps{goos: goos, service: withService, hosts: withHosts, store: s}),
+						"uninstall": proxyUninstallScript(proxyUninstallSteps{goos: goos, service: withService, hosts: withHosts, store: s}),
 					}
 					for name, script := range scripts {
 						if strings.Contains(script, "/x/ca.crt") {
@@ -1315,7 +1393,7 @@ func TestProxyPrivilegedHelpersCheckInstallDirectories(t *testing.T) {
 			t.Errorf("a directory chain not owned by root: err = %v, output %q", err, out)
 		}
 	}
-	if !strings.Contains(proxyInstallScript("linux", true, false, nil), "install_file 0755") ||
+	if !strings.Contains(proxyInstallScript(proxyInstallSteps{goos: "linux", service: true}), "install_file 0755") ||
 		strings.Count(proxyPrivilegedHelpers, `check_root_dir_chain "$(dirname "$3")"`) != 2 {
 		t.Error("install_file must check the directory chain before and after creating the directory")
 	}
@@ -1455,6 +1533,7 @@ func TestProxyUninstallLeavesServiceOfAnotherUser(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.files[proxyhost.ServiceUnitPath("darwin")] = unit
+		delete(h.files, proxyhost.ResolverFilePath) // removed by hand
 		h.priv, h.commands = nil, nil
 
 		h.mustRun("uninstall", "--yes")
@@ -1498,7 +1577,7 @@ func TestProxyHostSetupRunsUnderTheCALock(t *testing.T) {
 
 func TestProxyInstallRejectsStaleHostsSnapshot(t *testing.T) {
 	t.Run("hosts file changed while waiting", func(t *testing.T) {
-		h := useHostHarness(t, "darwin", hostTestConfig, hostTestOriginal)
+		h := useHostHarness(t, "linux", hostTestConfig, hostTestOriginal)
 		changed := hostTestOriginal + "10.0.0.1 corp.example\n"
 		h.beforePriv = func() {
 			if err := os.WriteFile(h.hostsPath, []byte(changed), 0o644); err != nil { //nolint:gosec // test hosts file
@@ -1517,7 +1596,7 @@ func TestProxyInstallRejectsStaleHostsSnapshot(t *testing.T) {
 		}
 	})
 	t.Run("hosts file missing at planning time", func(t *testing.T) {
-		h := useHostHarness(t, "darwin", hostTestConfig, hostTestOriginal)
+		h := useHostHarness(t, "linux", hostTestConfig, hostTestOriginal)
 		if err := os.Remove(h.hostsPath); err != nil {
 			t.Fatal(err)
 		}
@@ -1527,7 +1606,7 @@ func TestProxyInstallRejectsStaleHostsSnapshot(t *testing.T) {
 		}
 	})
 	t.Run("uninstall", func(t *testing.T) {
-		h := useHostHarness(t, "darwin", hostTestConfig, hostTestOriginal)
+		h := useHostHarness(t, "linux", hostTestConfig, hostTestOriginal)
 		h.mustRun("install", "--yes")
 		h.priv = nil
 		h.mustRun("uninstall", "--yes")
@@ -1588,7 +1667,7 @@ func TestProxyPrivilegedWriteHostsChecksPreviousContent(t *testing.T) {
 
 func TestProxyInstallLeavesRunningServiceAlone(t *testing.T) {
 	t.Run("only hosts change", func(t *testing.T) {
-		h := useHostHarness(t, "darwin", hostTestConfig, hostTestOriginal)
+		h := useHostHarness(t, "linux", hostTestConfig, hostTestOriginal)
 		h.mustRun("install", "--yes")
 		if err := os.WriteFile(config.ConfigPath(), []byte(hostTestConfig+"\n[workspaces.desk.proxy]\nweb = 6080\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -1600,7 +1679,7 @@ func TestProxyInstallLeavesRunningServiceAlone(t *testing.T) {
 			t.Fatalf("privileged calls = %d, want 1", len(h.priv))
 		}
 		call := h.priv[0]
-		for _, bad := range []string{"launchctl", "install_file 0"} {
+		for _, bad := range []string{"systemctl", "install_file 0755", "install_file 0644 \"$JAILOC_UNIT_SRC\""} {
 			if strings.Contains(call.script, bad) {
 				t.Errorf("a repeated install touches the running service with %q:\n%s", bad, call.script)
 			}
@@ -2460,8 +2539,8 @@ func TestProxyScriptsLockAndRevalidateBeforeMutating(t *testing.T) {
 	store := &proxyhost.LinuxCAStore{CertPath: "/x/ca.crt", UpdateCmd: []string{"update-ca-certificates"}, RemoveCmd: []string{"update-ca-certificates", "--fresh"}}
 	for _, goos := range []string{"darwin", "linux"} {
 		scripts := map[string]string{
-			"install":   proxyInstallScript(goos, true, true, store),
-			"uninstall": proxyUninstallScript(goos, true, true, store),
+			"install":   proxyInstallScript(proxyInstallSteps{goos: goos, service: true, hosts: true, store: store}),
+			"uninstall": proxyUninstallScript(proxyUninstallSteps{goos: goos, service: true, hosts: true, store: store}),
 		}
 		for name, full := range scripts {
 			body := strings.TrimPrefix(full, proxyPrivilegedHelpers)
@@ -2481,8 +2560,8 @@ func TestProxyScriptsLockAndRevalidateBeforeMutating(t *testing.T) {
 		}
 	}
 	for name, script := range map[string]string{
-		"install":   proxyInstallScript("linux", false, true, nil),
-		"uninstall": proxyUninstallScript("linux", false, true, nil),
+		"install":   proxyInstallScript(proxyInstallSteps{goos: "linux", hosts: true}),
+		"uninstall": proxyUninstallScript(proxyUninstallSteps{goos: "linux", hosts: true}),
 	} {
 		if strings.Contains(script, "check_prev_file \"$") {
 			t.Errorf("%s without a service checks the service unit", name)
@@ -3085,7 +3164,7 @@ func runUninstallScript(t *testing.T, goos string, withUnit bool, stubs, env map
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.CommandContext(t.Context(), "sh", "-e", "-c", proxyUninstallScript(goos, true, false, nil)) //nolint:gosec // G204: constant script under test
+	cmd := exec.CommandContext(t.Context(), "sh", "-e", "-c", proxyUninstallScript(proxyUninstallSteps{goos: goos, service: true})) //nolint:gosec // G204: constant script under test
 	cmd.Env = append(os.Environ(),
 		"PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"STUB_LOG="+logPath, "STUB_DIR="+stubDir,
