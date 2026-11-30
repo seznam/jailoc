@@ -14,7 +14,7 @@ var followLogs bool
 
 var logsCmd = &cobra.Command{
 	Use:   "logs [workspace]",
-	Short: "Show logs for a workspace environment",
+	Short: "Show workspace and builder VM logs",
 	Args:  cobra.MaximumNArgs(1),
 	RunE:  runLogs,
 }

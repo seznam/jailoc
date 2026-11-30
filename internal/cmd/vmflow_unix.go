@@ -1288,10 +1288,12 @@ func teeUpLog(stateDir string) (func(), error) {
 	}, nil
 }
 
-// logsVM prints the log of the last `jailoc up`, the supervisor log and the
-// guest console log. follow keeps printing what is added to all three, so
-// that it shows a running `jailoc up` from its image build to the VM boot,
-// and the next start after it.
+// logsVM prints the log of the last `jailoc up`, the log of the image builder
+// supervisor, the workspace supervisor log and the guest console log. follow
+// keeps printing what is added to all of them, so that it shows a running
+// `jailoc up` from its image build to the VM boot, and the next start after
+// it. Builder lines carry a prefix: the shared builder serves every
+// workspace, so its log is no proof that this one started.
 func logsVM(ctx context.Context, ws *workspace.Resolved, follow bool, w io.Writer) error {
 	stateDir := vmStateDir(ws.Name)
 	consolePaths := vm.ConsoleLogPaths(stateDir)
@@ -1302,13 +1304,20 @@ func logsVM(ctx context.Context, ws *workspace.Resolved, follow bool, w io.Write
 			break
 		}
 	}
-	if !hasConsole && !fileExists(upLogPath(stateDir)) {
+	builderPrefix := "[shared builder] "
+	if ws.IsolatedBuild {
+		builderPrefix = "[builder] "
+	}
+	builderLog := filepath.Join(builderStateDir(ws), "supervisor.log")
+	hasIsolatedBuilderLog := ws.IsolatedBuild && fileExists(builderLog)
+	if !hasConsole && !fileExists(upLogPath(stateDir)) && !hasIsolatedBuilderLog {
 		return fmt.Errorf("workspace %q has no VM logs; start it with 'jailoc up'", ws.Name)
 	}
 	upTail := &logTail{path: upLogPath(stateDir)}
+	builderTail := &logTail{path: builderLog, prefix: builderPrefix}
 	supTail := &logTail{path: filepath.Join(stateDir, "supervisor.log")}
 	conTail := &logTail{path: consolePaths[len(consolePaths)-1], backups: consolePaths[:len(consolePaths)-1]}
-	tails := []*logTail{upTail, supTail, conTail}
+	tails := []*logTail{upTail, builderTail, supTail, conTail}
 	defer func() {
 		for _, t := range tails {
 			t.close()
@@ -1330,10 +1339,13 @@ func logsVM(ctx context.Context, ws *workspace.Resolved, follow bool, w io.Write
 // again when the file is replaced or truncated, as the next `jailoc up` and
 // VM start do with theirs. backups lists the files path rotates into, oldest
 // first: they are printed before the first read of path, and the ones newer
-// than the open file after each rotation.
+// than the open file after each rotation. A non-empty prefix starts each
+// printed line; the writer passed to copy must stay the same then.
 type logTail struct {
 	path    string
 	backups []string
+	prefix  string
+	pw      *prefixWriter
 	started bool
 	f       *os.File
 	off     int64
@@ -1342,6 +1354,12 @@ type logTail struct {
 // copy prints what was added to the file since the last copy; a missing
 // file has nothing to print yet.
 func (t *logTail) copy(w io.Writer) error {
+	if t.prefix != "" {
+		if t.pw == nil {
+			t.pw = &prefixWriter{w: w, prefix: t.prefix}
+		}
+		w = t.pw
+	}
 	if !t.started {
 		t.started = true
 		if err := printFiles(w, t.backups); err != nil {
@@ -1387,6 +1405,12 @@ func (t *logTail) copy(w io.Writer) error {
 			return fmt.Errorf("open %s: %w", t.path, err)
 		}
 		t.f, t.off = f, 0
+		if t.pw != nil {
+			// The log started afresh: do not continue a line of the old one.
+			if err := t.pw.endLine(); err != nil {
+				return err
+			}
+		}
 	}
 	n, err := io.Copy(w, t.f)
 	t.off += n
@@ -1412,6 +1436,52 @@ func (t *logTail) backupIndex(fi os.FileInfo) int {
 		}
 	}
 	return -1
+}
+
+// prefixWriter starts each line written through it with prefix, also when a
+// line arrives in several writes. It holds no data back: only whether the
+// current line already has its prefix.
+type prefixWriter struct {
+	w       io.Writer
+	prefix  string
+	midLine bool
+}
+
+func (p *prefixWriter) Write(b []byte) (int, error) {
+	written := 0
+	for len(b) > 0 {
+		if !p.midLine {
+			if _, err := io.WriteString(p.w, p.prefix); err != nil {
+				return written, err
+			}
+			p.midLine = true
+		}
+		line := b
+		end := slices.Index(b, '\n')
+		if end >= 0 {
+			line = b[:end+1]
+		}
+		n, err := p.w.Write(line)
+		written += n
+		if err != nil {
+			return written, err
+		}
+		if end >= 0 {
+			p.midLine = false
+		}
+		b = b[len(line):]
+	}
+	return written, nil
+}
+
+// endLine terminates a line that was left unfinished.
+func (p *prefixWriter) endLine() error {
+	if !p.midLine {
+		return nil
+	}
+	p.midLine = false
+	_, err := io.WriteString(p.w, "\n")
+	return err
 }
 
 // printFiles prints the files in paths in order, skipping missing ones.
