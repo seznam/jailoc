@@ -25,11 +25,11 @@ type LinuxResolution struct {
 
 // DetectLinuxResolution decides whether a systemd-resolved link can route
 // ProxyZone for ordinary applications. resolvedActive reports whether the
-// systemd-resolved service runs. Applications must reach resolved, either
-// because /etc/resolv.conf names its stub (127.0.0.53) or because nsswitch
-// hosts uses the resolve module, and no mdns_minimal [NOTFOUND=return] entry
-// may come first: it answers every .local name itself and never lets the
-// lookup reach DNS.
+// systemd-resolved service runs. /etc/resolv.conf must name its stub
+// (127.0.0.53): programs that read resolv.conf themselves, such as pure-Go
+// binaries, bypass NSS, so the resolve module alone is not enough. No
+// mdns_minimal [NOTFOUND=return] entry may come first either: it answers
+// every .local name itself and never lets the lookup reach DNS.
 func DetectLinuxResolution(readFile func(string) ([]byte, error), resolvedActive bool) LinuxResolution {
 	if readFile == nil {
 		return LinuxResolution{Reason: "cannot inspect the resolver configuration"}
@@ -38,10 +38,8 @@ func DetectLinuxResolution(readFile func(string) ([]byte, error), resolvedActive
 		return LinuxResolution{Reason: "systemd-resolved is not active"}
 	}
 	hosts, haveHosts := nsswitchHosts(readFile)
-	viaStub := resolvConfUsesStub(readFile)
-	viaNSS := haveHosts && hostsUseResolve(hosts)
-	if !viaStub && !viaNSS {
-		return LinuxResolution{Reason: fmt.Sprintf("applications do not use systemd-resolved: %s has no nameserver %s and the %s hosts line has no resolve", resolvConfPath, resolvedStubAddr, nsswitchConfPath)}
+	if !resolvConfUsesStub(readFile) {
+		return LinuxResolution{Reason: fmt.Sprintf("%s does not name the systemd-resolved stub %s, so programs that read it directly would bypass systemd-resolved", resolvConfPath, resolvedStubAddr)}
 	}
 	if haveHosts && mdnsAnswersFirst(hosts) {
 		return LinuxResolution{Reason: fmt.Sprintf("the %s hosts line sends .local names to mdns_minimal [NOTFOUND=return] before DNS, so a *.%s query would never reach systemd-resolved", nsswitchConfPath, ProxyZone)}
@@ -105,15 +103,6 @@ func nsswitchTokens(s string) []string {
 		out = append(out, strings.Join(action, " "))
 	}
 	return out
-}
-
-func hostsUseResolve(sources []string) bool {
-	for _, s := range sources {
-		if s == "resolve" {
-			return true
-		}
-	}
-	return false
 }
 
 // mdnsAnswersFirst reports whether an mdns_minimal source that returns on

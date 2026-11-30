@@ -430,9 +430,12 @@ type proxyInstallSteps struct {
 // now. Failing to flush only delays the effect, so it never ends the script.
 const proxyDNSCacheFlush = "dscacheutil -flushcache || true\nkillall -HUP mDNSResponder || true\n"
 
-// proxyDropDNSLink removes the DNS link when it exists: the service unit
-// removes its own link when it stops, but not one an earlier unit created.
-const proxyDropDNSLink = `if command -v ip >/dev/null 2>&1; then ip link del "$JAILOC_DNS_LINK" >/dev/null 2>&1 || true; fi` + "\n"
+// proxyDropDNSLink removes the DNS link of an earlier unit when it is still
+// there: the service unit removes its own link when it stops, but not one an
+// earlier unit created. Only a link that carries the jailoc alias is removed;
+// one jailoc did not create stays. A failed removal ends the script, so the
+// cleanup stays recorded for the next run.
+var proxyDropDNSLink = `if command -v ip >/dev/null 2>&1 && ` + proxyhost.DNSLinkOwnedCheck("ip", `"$JAILOC_DNS_LINK"`) + `; then ip link del "$JAILOC_DNS_LINK"; fi` + "\n"
 
 // proxyInstallScript is the privileged part of `jailoc proxy install`.
 func proxyInstallScript(steps proxyInstallSteps) string {
@@ -456,6 +459,9 @@ func proxyInstallScript(steps proxyInstallSteps) string {
 		b.WriteString(shellJoin(steps.store.UpdateCmd) + "\n")
 	}
 	if !steps.service {
+		if steps.dropDNSLink {
+			b.WriteString(proxyDropDNSLink)
+		}
 		return b.String()
 	}
 	switch steps.goos {
@@ -467,9 +473,9 @@ func proxyInstallScript(steps proxyInstallSteps) string {
 		b.WriteString("systemctl daemon-reload\n")
 		b.WriteString(`systemctl enable "$JAILOC_SERVICE_NAME"` + "\n")
 		b.WriteString(`systemctl restart "$JAILOC_SERVICE_NAME"` + "\n")
-		if steps.dropDNSLink {
-			b.WriteString(proxyDropDNSLink)
-		}
+	}
+	if steps.dropDNSLink {
+		b.WriteString(proxyDropDNSLink)
 	}
 	return b.String()
 }
@@ -961,8 +967,9 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 		env = append(env, "JAILOC_RESOLVER_DST="+proxyhost.ResolverFilePath, "JAILOC_RESOLVER_PREV_SHA256="+res.resolver.prevSHA256)
 	}
 	// The service of an earlier install may have managed a link this one no
-	// longer does; it is removed after the restart.
-	dropDNSLink := needService && prev.DNSLink && res.dns == nil
+	// longer does; it is removed after the restart. A cleanup that an earlier
+	// run recorded but did not finish runs even when the service is current.
+	dropDNSLink := res.dns == nil && (needService && prev.DNSLink || prev.PendingDNSLinkCleanup)
 	if dropDNSLink {
 		env = append(env, "JAILOC_DNS_LINK="+proxyhost.DNSLinkName)
 	}
@@ -1008,7 +1015,7 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 			return proxyInstallOutcome{}, err
 		}
 	}
-	if needService || hostsChanged || resolverChanged || installCA != nil {
+	if needService || hostsChanged || resolverChanged || installCA != nil || dropDNSLink {
 		script := proxyInstallScript(proxyInstallSteps{goos: d.goos, service: needService, hosts: hostsChanged, resolverFile: resolverChanged, dropDNSLink: dropDNSLink, store: installCA})
 		if err := d.runPrivileged(ctx, script, env); err != nil {
 			// The script ran step by step: record what it finished, so that
@@ -1026,6 +1033,11 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 				partial.ServiceUnitPath = unitPath
 				partial.DNSLink = res.dns != nil
 				partial.DNSPort = ports.DNS
+			}
+			// The old link is removed last: until the script finished, its
+			// removal is not confirmed, so it stays an open cleanup.
+			if dropDNSLink {
+				partial.PendingDNSLinkCleanup = true
 			}
 			if resolverChanged && d.fileHasSHA256(proxyhost.ResolverFilePath, sha256Hex(res.resolver.content)) {
 				partial.ResolverFile = true
@@ -1560,7 +1572,7 @@ func uninstallProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, err
 	removeResolver := resolverSHA256 != ""
 	// The service unit removes its link when it stops; the script also removes
 	// it in case that did not.
-	removeLink := prev.DNSLink && removeService
+	removeLink := (prev.DNSLink || prev.PendingDNSLinkCleanup) && removeService
 	var store *proxyhost.LinuxCAStore
 	if d.goos == "linux" {
 		if s, ok := trustedSystemCAStore(prev); ok {
@@ -1678,7 +1690,7 @@ func uninstallProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, err
 		_, _ = fmt.Fprintf(out, "Removed %s.\n", proxyhost.ResolverFilePath)
 	}
 	prev.HostsLedger = nil
-	prev.ResolverFile, prev.DNSLink, prev.DNSPort = false, false, 0
+	prev.ResolverFile, prev.DNSLink, prev.PendingDNSLinkCleanup, prev.DNSPort = false, false, false, 0
 	prev.HelperPath, prev.ServiceUnitPath = "", ""
 	prev.SystemCACertPath, prev.SystemCACertSHA256, prev.SystemCAUpdateCmd, prev.SystemCARemoveCmd = "", "", nil, nil
 

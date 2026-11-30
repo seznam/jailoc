@@ -48,9 +48,10 @@ func TestDetectLinuxResolution(t *testing.T) {
 			active: true, want: true,
 		},
 		{
-			name:   "nsswitch resolve with a direct resolv.conf",
-			files:  map[string]string{"/etc/resolv.conf": "nameserver 192.168.1.1\n", "/etc/nsswitch.conf": "hosts: files resolve dns\n"},
-			active: true, want: true,
+			name:       "nsswitch resolve with a direct resolv.conf",
+			files:      map[string]string{"/etc/resolv.conf": "nameserver 192.168.1.1\n", "/etc/nsswitch.conf": "hosts: files resolve dns\n"},
+			active:     true,
+			wantReason: "does not name the systemd-resolved stub",
 		},
 		{
 			name:   "mdns_minimal after dns is harmless",
@@ -77,13 +78,13 @@ func TestDetectLinuxResolution(t *testing.T) {
 			name:       "applications bypass resolved",
 			files:      map[string]string{"/etc/resolv.conf": "nameserver 192.168.1.1\n", "/etc/nsswitch.conf": "hosts: files dns\n"},
 			active:     true,
-			wantReason: "do not use systemd-resolved",
+			wantReason: "does not name the systemd-resolved stub",
 		},
 		{
 			name:       "no resolver files",
 			files:      map[string]string{},
 			active:     true,
-			wantReason: "do not use systemd-resolved",
+			wantReason: "does not name the systemd-resolved stub",
 		},
 		{
 			name:       "mdns4_minimal returns before resolve",

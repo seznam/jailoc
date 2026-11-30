@@ -40,7 +40,18 @@ const (
 	// DNSLinkAddr is the address of DNSLinkName; without an address
 	// systemd-resolved gives the link no DNS scope.
 	DNSLinkAddr = "169.254.53.53/32"
+	// DNSLinkAlias is the interface alias that marks DNSLinkName as created by
+	// jailoc. A link with that name but without the alias belongs to someone
+	// else and is never reconfigured or deleted.
+	DNSLinkAlias = "jailoc-proxy-dns"
 )
+
+// DNSLinkOwnedCheck is a shell condition, for an ip command named by ip and
+// a link named by link (both shell words), that holds when the link exists,
+// is a dummy link and carries DNSLinkAlias.
+func DNSLinkOwnedCheck(ip, link string) string {
+	return ip + " -d -o link show " + link + ` 2>/dev/null | grep " dummy " | grep -q "alias ` + DNSLinkAlias + `"`
+}
 
 // resolverMarker is the first line of the resolver file jailoc writes, so
 // that uninstall and reinstall never touch a file jailoc did not create.
@@ -210,6 +221,15 @@ func (d SystemdDNS) validate() error {
 	return nil
 }
 
+// dnsLinkClaim is the shell script that creates DNSLinkName with
+// DNSLinkAlias, or accepts an existing link only when it carries the alias.
+// It uses neither $ nor %, which systemd would expand.
+func dnsLinkClaim(ip string) string {
+	return "if " + ip + " link show " + DNSLinkName + " >/dev/null 2>&1; then " +
+		DNSLinkOwnedCheck(ip, DNSLinkName) + " || { echo \"" + DNSLinkName + " exists and was not created by jailoc\" >&2; exit 1; }; " +
+		"else " + ip + " link add " + DNSLinkName + " type dummy && " + ip + " link set " + DNSLinkName + " alias " + DNSLinkAlias + "; fi"
+}
+
 // RenderSystemdUnit renders the systemd unit that runs the listener broker
 // for uid and restarts it when it exits. optionalPorts is empty or the HTTP
 // port followed by the HTTPS port; see brokerPortArgs.
@@ -261,7 +281,9 @@ func renderSystemdUnit(helperPath string, uid uint32, portArgs []string, dns *Sy
 	b.WriteString("Type=simple\n")
 	if dns != nil {
 		// The leading "-" lets a link left behind by a crash not fail the start.
-		b.WriteString("ExecStartPre=-" + dns.IPPath + " link add " + DNSLinkName + " type dummy\n")
+		// A link that already has the name must be one jailoc created: a
+		// foreign one fails the start and is never touched.
+		b.WriteString("ExecStartPre=/bin/sh -c '" + dnsLinkClaim(dns.IPPath) + "'\n")
 		b.WriteString("ExecStartPre=" + dns.IPPath + " addr replace " + DNSLinkAddr + " dev " + DNSLinkName + "\n")
 		b.WriteString("ExecStartPre=" + dns.IPPath + " link set " + DNSLinkName + " up\n")
 		// Restrict the link to the zone before it gets a DNS server, so no
@@ -272,7 +294,7 @@ func renderSystemdUnit(helperPath string, uid uint32, portArgs []string, dns *Sy
 	}
 	b.WriteString("ExecStart=" + strings.Join(append([]string{helperPath, "--uid", strconv.FormatUint(uint64(uid), 10)}, portArgs...), " ") + "\n")
 	if dns != nil {
-		b.WriteString("ExecStopPost=-" + dns.IPPath + " link del " + DNSLinkName + "\n")
+		b.WriteString("ExecStopPost=-/bin/sh -c 'if " + DNSLinkOwnedCheck(dns.IPPath, DNSLinkName) + "; then " + dns.IPPath + " link del " + DNSLinkName + "; fi'\n")
 	}
 	b.WriteString("Restart=always\n")
 	b.WriteString("RestartSec=1\n")
@@ -315,6 +337,10 @@ type InstallState struct {
 	// DNSLink records that the Linux service unit manages the dummy link
 	// DNSLinkName.
 	DNSLink bool `json:"dns_link,omitempty"`
+	// PendingDNSLinkCleanup records that DNSLinkName of an earlier install
+	// still has to be removed: the service that managed it was replaced by
+	// one that does not, and the removal was not yet confirmed.
+	PendingDNSLinkCleanup bool `json:"pending_dns_link_cleanup,omitempty"`
 	// DNSPort is the DNS listener port the resolver file or link points at.
 	DNSPort int `json:"dns_port,omitempty"`
 }
@@ -336,7 +362,8 @@ func (st InstallState) HasAnything() bool {
 		len(st.PendingNSSCertSHA256s) > 0 ||
 		len(st.PendingNSSDatabases) > 0 ||
 		st.ResolverFile ||
-		st.DNSLink
+		st.DNSLink ||
+		st.PendingDNSLinkCleanup
 }
 
 // ReadInstallState reads the install state at path. A missing file yields

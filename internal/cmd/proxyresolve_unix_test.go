@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,10 +52,11 @@ func TestProxyInstallLinuxResolvedUsesDNSLink(t *testing.T) {
 	}
 	unit := string(call.files["JAILOC_UNIT_SRC"])
 	for _, want := range []string{
-		"ExecStartPre=-" + resolvTestIP + " link add jailoc0 type dummy\n",
+		resolvTestIP + " link add jailoc0 type dummy && " + resolvTestIP + " link set jailoc0 alias jailoc-proxy-dns",
+		"exists and was not created by jailoc",
 		"ExecStartPre=" + resolvTestResolvectl + " dns jailoc0 127.0.0.1:5399\n",
 		"ExecStartPre=" + resolvTestResolvectl + " domain jailoc0 ~jailoc.local\n",
-		"ExecStopPost=-" + resolvTestIP + " link del jailoc0\n",
+		"ExecStopPost=-/bin/sh -c 'if " + resolvTestIP + " -d -o link show jailoc0",
 		"ExecStart=/usr/local/libexec/jailoc-listener-broker --uid 501 --http-port 80 --https-port 443\n",
 	} {
 		if !strings.Contains(unit, want) {
@@ -127,7 +129,7 @@ func TestProxyInstallLinuxFallsBackToHosts(t *testing.T) {
 		{"applications bypass systemd-resolved", func(h *hostHarness) {
 			h.useResolved()
 			h.files["/etc/resolv.conf"] = []byte("nameserver 192.0.2.1\n")
-		}, "applications do not use systemd-resolved"},
+		}, "does not name the systemd-resolved stub"},
 		{"mDNS answers .local first", func(h *hostHarness) {
 			h.useResolved()
 			h.files["/etc/nsswitch.conf"] = []byte("hosts: files mdns4_minimal [NOTFOUND=return] dns\n")
@@ -191,6 +193,42 @@ func TestProxyInstallSwitchToResolverRemovesHostsBlock(t *testing.T) {
 		t.Errorf("state = %+v, want the link and no hosts ledger", st)
 	}
 	assertContains(t, out, "Updated "+h.hostsPath)
+}
+
+func TestProxyInstallKeepsLinkCleanupUntilConfirmed(t *testing.T) {
+	h := useHostHarness(t, "linux", hostTestConfig, hostTestOriginal)
+	h.useResolved()
+	h.mustRun("install", "--yes")
+
+	// The switch to hosts writes the new unit, then fails before the old link
+	// is confirmed gone.
+	h.resolvedActive = false
+	h.priv = nil
+	h.privErr, h.privErrApplied = errors.New("systemctl enable failed"), true
+	if _, err := h.run("install", "--yes"); err == nil {
+		t.Fatal("install succeeded, want the privileged failure")
+	}
+	if st := h.installState(); !st.PendingDNSLinkCleanup || st.DNSLink {
+		t.Fatalf("state after the failure = %+v, want the link cleanup pending", st)
+	}
+
+	// The retry finds the service current and still removes the old link.
+	h.privErr, h.privErrApplied = nil, false
+	h.priv = nil
+	h.mustRun("install", "--yes")
+	if len(h.priv) != 1 {
+		t.Fatalf("privileged calls = %d, want 1 for the pending cleanup", len(h.priv))
+	}
+	call := h.priv[0]
+	if strings.Contains(call.script, "systemctl restart") {
+		t.Errorf("the current service was restarted:\n%s", call.script)
+	}
+	if !strings.Contains(call.script, `ip link del "$JAILOC_DNS_LINK"`) || call.env["JAILOC_DNS_LINK"] != "jailoc0" {
+		t.Errorf("the pending link cleanup did not run (env %v):\n%s", call.env, call.script)
+	}
+	if st := h.installState(); st.PendingDNSLinkCleanup || st.DNSLink {
+		t.Errorf("state after the retry = %+v, want no link and no pending cleanup", st)
+	}
 }
 
 func TestProxyInstallSwitchBackToHostsDropsLink(t *testing.T) {
@@ -490,27 +528,65 @@ func TestProxyResolverScriptsAreConstant(t *testing.T) {
 	}
 }
 
-func TestProxyResolverScriptStepsAreBestEffort(t *testing.T) {
+func TestProxyDNSCacheFlushIsBestEffort(t *testing.T) {
 	stubDir := shortTempDir(t, "rs")
 	logPath := filepath.Join(stubDir, "log")
-	for _, name := range []string{"dscacheutil", "killall", "ip"} {
+	for _, name := range []string{"dscacheutil", "killall"} {
 		stub := "#!/bin/sh\necho \"" + name + " $*\" >> \"" + logPath + "\"\nexit 1\n"
 		if err := os.WriteFile(filepath.Join(stubDir, name), []byte(stub), 0o755); err != nil { //nolint:gosec // G306: test stub command
 			t.Fatal(err)
 		}
 	}
-	out, err := runHelperScript(t, proxyDNSCacheFlush+proxyDropDNSLink, map[string]string{
-		"PATH":            stubDir + string(os.PathListSeparator) + "/usr/bin:/bin",
-		"JAILOC_DNS_LINK": "jailoc0",
-	})
+	out, err := runHelperScript(t, proxyDNSCacheFlush, map[string]string{"PATH": stubDir + string(os.PathListSeparator) + "/usr/bin:/bin"})
 	if err != nil {
-		t.Fatalf("a failing flush or link removal ended the script: %v\n%s", err, out)
+		t.Fatalf("a failing flush ended the script: %v\n%s", err, out)
 	}
 	logged, err := os.ReadFile(logPath) //nolint:gosec // G304: log file in a test directory
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"dscacheutil -flushcache", "killall -HUP mDNSResponder", "ip link del jailoc0"} {
+	for _, want := range []string{"dscacheutil -flushcache", "killall -HUP mDNSResponder"} {
 		assertContains(t, string(logged), want)
+	}
+}
+
+func TestProxyDropDNSLinkOnlyRemovesJailocLink(t *testing.T) {
+	const owned = "7: jailoc0: <BROADCAST,NOARP,UP,LOWER_UP> mtu 1500 qdisc noqueue state UNKNOWN\\    link/ether 00:00:00:00:00:00 brd ff:ff:ff:ff:ff:ff promiscuity 0 dummy addrgenmode eui64\\    alias jailoc-proxy-dns"
+	const foreign = "7: jailoc0: <BROADCAST,NOARP,UP,LOWER_UP> mtu 1500 qdisc noqueue state UNKNOWN\\    link/ether 00:00:00:00:00:00 brd ff:ff:ff:ff:ff:ff promiscuity 0 vxlan id 7"
+	for _, tc := range []struct {
+		name    string
+		show    string // output of ip -d -o link show; empty when the link is absent
+		delExit int
+		wantDel bool
+		wantErr bool
+	}{
+		{"jailoc link is removed", owned, 0, true, false},
+		{"foreign link stays", foreign, 0, false, false},
+		{"absent link", "", 0, false, false},
+		{"failed removal ends the script", owned, 1, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubDir := shortTempDir(t, "dl")
+			logPath := filepath.Join(stubDir, "log")
+			showExit := 0
+			if tc.show == "" {
+				showExit = 1
+			}
+			stub := fmt.Sprintf("#!/bin/sh\necho \"ip $*\" >> %q\ncase \"$*\" in\n*\"link show\"*) printf '%%s\\n' %q; exit %d;;\n*\"link del\"*) exit %d;;\nesac\n", logPath, tc.show, showExit, tc.delExit)
+			if err := os.WriteFile(filepath.Join(stubDir, "ip"), []byte(stub), 0o755); err != nil { //nolint:gosec // G306: test stub command
+				t.Fatal(err)
+			}
+			out, err := runHelperScript(t, proxyDropDNSLink, map[string]string{
+				"PATH":            stubDir + string(os.PathListSeparator) + "/usr/bin:/bin",
+				"JAILOC_DNS_LINK": "jailoc0",
+			})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("script error = %v, want error %v\n%s", err, tc.wantErr, out)
+			}
+			logged, _ := os.ReadFile(logPath) //nolint:gosec // G304: log file in a test directory; a missing log means ip never ran
+			if got := strings.Contains(string(logged), "ip link del jailoc0"); got != tc.wantDel {
+				t.Errorf("link del called = %v, want %v; ip calls:\n%s", got, tc.wantDel, logged)
+			}
+		})
 	}
 }

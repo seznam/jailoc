@@ -146,12 +146,12 @@ Once the broker is installed, `jailoc up`, `jailoc restart` and `jailoc proxy` a
 | Host | Mode | What install sets up |
 |------|------|----------------------|
 | macOS | Resolver file | `/etc/resolver/jailoc.local` with `nameserver 127.0.0.1` and `port <dns_port>`, then a DNS cache flush |
-| Linux with systemd-resolved: `/etc/resolv.conf` is the stub `127.0.0.53`, or `nsswitch.conf` uses `resolve` for hosts, and the `hosts` line has no `mdns4_minimal [NOTFOUND=return]` | `jailoc0` link | A `jailoc0` dummy link with address `169.254.53.53/32`, managed by the root listener broker service. It routes only `~jailoc.local` to the responder and has `DefaultRoute=no`, so no other lookup reaches jailoc |
+| Linux with systemd-resolved: `/etc/resolv.conf` is the stub `127.0.0.53`, and the `nsswitch.conf` `hosts` line has no `mdns4_minimal [NOTFOUND=return]` | `jailoc0` link | A `jailoc0` dummy link with address `169.254.53.53/32` and the interface alias `jailoc-proxy-dns`, managed by the root listener broker service. It routes only `~jailoc.local` to the responder and has `DefaultRoute=no`, so no other lookup reaches jailoc. An existing `jailoc0` without that alias belongs to someone else: the service refuses to start and never changes or removes it |
 | Other Linux | `/etc/hosts` block | A managed block with an entry for every workspace and route, as listed above |
 
 In the first two modes, adding workspaces and routes needs no reinstall; only a change of `http_port`, `https_port` or `dns_port` does. The names resolve only while the background proxy runs. In `/etc/hosts` mode, run `jailoc proxy install` again after you add a workspace or a route. `jailoc proxy status` reports the mode in use.
 
-`mdns4_minimal [NOTFOUND=return]` makes glibc stop a `.local` lookup when mDNS finds nothing, before DNS is asked, so a host with it falls back to the `/etc/hosts` block.
+A host whose `/etc/resolv.conf` names another server falls back to the `/etc/hosts` block even when `nsswitch.conf` uses `resolve`: programs that read `resolv.conf` themselves, such as Go binaries, would bypass systemd-resolved. `mdns4_minimal [NOTFOUND=return]` makes glibc stop a `.local` lookup when mDNS finds nothing, before DNS is asked, so a host with it falls back to the `/etc/hosts` block.
 
 ### Set up the host manually
 
@@ -203,6 +203,7 @@ CA_DIR=~/.local/share/jailoc/proxy
 
     ```bash
     sudo ip link add jailoc0 type dummy
+    sudo ip link set jailoc0 alias jailoc-proxy-dns
     sudo ip addr add 169.254.53.53/32 dev jailoc0
     sudo ip link set jailoc0 up
     sudo resolvectl default-route jailoc0 no
