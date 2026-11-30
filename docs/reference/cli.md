@@ -16,6 +16,7 @@ jailoc [command] [flags]
 | `--workspace` | `-w` | `default` | Target workspace name. Overrides path-based auto-detection where applicable. |
 | `--no-color` | | `false` | Disable colored output. |
 | `--config` | | `$JAILOC_CONFIG`, else `~/.config/jailoc/config.toml` | Configuration file to use. See [configuration file location](configuration.md#file-location). |
+| `--verbose` | `-v` | off | Print diagnostic output to standard error. Repeatable: `-v` prints major steps with timings and the image builder choice, `-vv` adds debug output including the CA stage checks, `-vvv` adds trace output including the VM lifecycle. Each level includes the lower ones. Standard output is unchanged, and without the flag the terminal shows no additional log lines. The log files keep their own levels. |
 
 ### Workspace resolution
 
@@ -61,7 +62,7 @@ jailoc [path] [flags]
 | `--continue` | `-c` | Start a session that continues the agent's last conversation. |
 | `--session ID` | `-s` | Start a session that continues the agent conversation with this ID. |
 | `--detach-keys KEYS` | | Key sequence that detaches from the session, for example `ctrl-a,d`. Overrides [`detach_keys`](configuration.md#top-level-fields). Default `ctrl-b,d`. |
-| `--version` | `-v` | Print the jailoc version. |
+| `--version` | `-V` | Print the jailoc version. |
 
 Mutually exclusive flags:
 

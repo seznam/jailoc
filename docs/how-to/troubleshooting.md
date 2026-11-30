@@ -35,6 +35,14 @@ The log lists the duration of each step: image builds, the import into the VM im
 grep -E 'step (finished|failed)' ~/.cache/jailoc/jailoc.log | tail -n 30
 ```
 
+To watch the steps as they run, add `-v` to the command. Each extra `v` raises the detail, and the output goes to standard error:
+
+```bash
+jailoc up <workspace> -vv
+```
+
+`-v` prints major steps with timings and the image builder choice, `-vv` adds debug output including the CA stage checks, and `-vvv` adds trace output including the supervisor lifecycle. The flag doesn't stream the logs of the detached workspace supervisor or the guest; read those with `jailoc logs`, which covers the workspace VM only. The builder VM keeps separate logs; see [Builder VM disk is full](#builder-vm-disk-is-full) for their paths. `--version` prints the version, with `-V` as its short form.
+
 ### Read the workspace logs
 
 ```bash
