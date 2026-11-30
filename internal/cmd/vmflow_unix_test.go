@@ -1015,3 +1015,54 @@ func TestBuildWorkspaceImageCAForwardingFollowsImageStrategy(t *testing.T) {
 		})
 	}
 }
+
+func TestBuilderPullError(t *testing.T) {
+	t.Parallel()
+	pull := errors.Join(docker.ErrImagePull, errors.New("dial tcp 10.0.0.1:443: connect: connection refused"))
+	log := filepath.Join("state", "builder", "broker.jsonl")
+
+	tests := []struct {
+		name     string
+		label    string
+		isolated bool
+		want     []string
+		unwanted []string
+	}{
+		{
+			name:  "shared builder",
+			label: "shared image builder VM",
+			want: []string{
+				"connection refused", "shared image builder VM", log, "does not apply workspace network rules",
+				"If the registry is on a private network", "isolated_build = true", "internal_zones", "host Docker daemon",
+			},
+			unwanted: []string{"ca_bundle"},
+		},
+		{
+			name:     "isolated builder",
+			label:    "image builder VM for workspace demo",
+			isolated: true,
+			want:     []string{"connection refused", "image builder VM for workspace demo", log, "host Docker daemon"},
+			unwanted: []string{"ca_bundle", "isolated_build", "workspace network rules"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := builderPullError(pull, tt.label, tt.isolated, log)
+			if !errors.Is(err, docker.ErrImagePull) {
+				t.Errorf("error %q lost ErrImagePull", err)
+			}
+			if !strings.HasPrefix(err.Error(), pull.Error()+"\n") {
+				t.Errorf("error %q does not start with the original error", err)
+			}
+			for _, want := range tt.want {
+				assertContains(t, err.Error(), want)
+			}
+			for _, bad := range tt.unwanted {
+				if strings.Contains(err.Error(), bad) {
+					t.Errorf("error %q has %q", err, bad)
+				}
+			}
+		})
+	}
+}

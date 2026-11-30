@@ -398,7 +398,7 @@ func buildLayerImage(ctx context.Context, base, repo, label string, buildArgs ma
 	if err := ca.ValidateSecretSize(); err != nil {
 		return "", fmt.Errorf("build %s image: %w", label, err)
 	}
-	if err := EnsureBuildImage(ctx, base, ca); err != nil {
+	if err := EnsureImage(ctx, base); err != nil {
 		return "", err
 	}
 	cli, err := dockerclient.New(dockerclient.FromEnv)

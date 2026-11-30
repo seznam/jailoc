@@ -291,11 +291,24 @@ func buildWorkspaceImage(ctx context.Context, cfg *config.Config, ws *workspace.
 	// The builder lock is held until return, so the maintenance of the
 	// builder's own daemon is serialized with every other build in this
 	// HOME. The host daemon is never maintained: other tools and HOMEs share it.
-	return withBuilderMaintenance(ctx, func(ctx context.Context, phase string) {
+	ref, err := withBuilderMaintenance(ctx, func(ctx context.Context, phase string) {
 		maintainBuilderDaemon(ctx, spec.DiskSize, phase, os.Stdout, os.Stderr)
 	}, func() (string, error) {
 		return importWorkspaceImage(ctx, cfg, ws, builderCA)
 	})
+	if errors.Is(err, docker.ErrImagePull) && ctx.Err() == nil {
+		return "", builderPullError(err, label, ws.IsolatedBuild, vm.TrafficLog(dir))
+	}
+	return ref, err
+}
+
+func builderPullError(err error, label string, isolated bool, trafficLog string) error {
+	hint := fmt.Sprintf("The pull ran in the %s. Check %s for network decisions.", label, trafficLog)
+	if !isolated {
+		hint += "\nThe shared builder does not apply workspace network rules. If the registry is on a private network, set isolated_build = true and allow it in the workspace network settings. If you allow it by hostname and it resolves to a private address, configure internal_zones for its trusted DNS zones."
+	}
+	hint += "\nIf the image exists only in the host Docker daemon, push it to a registry the builder can reach."
+	return fmt.Errorf("%w\n%s", err, hint)
 }
 
 // useHostDocker reports whether the workspace image is built with the host
@@ -347,7 +360,7 @@ func importWorkspaceImage(ctx context.Context, cfg *config.Config, ws *workspace
 		return "", fmt.Errorf("resolve image for workspace %q: %w", ws.Name, err)
 	}
 	start := time.Now()
-	if err := docker.EnsureBuildImage(ctx, finalImage, ca); err != nil {
+	if err := docker.EnsureImage(ctx, finalImage); err != nil {
 		return "", err
 	}
 	logStep("ensure image", start, "image", finalImage)
