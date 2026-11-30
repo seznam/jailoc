@@ -3,11 +3,13 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -16,10 +18,12 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/seznam/jailoc/internal/agent"
 	"github.com/seznam/jailoc/internal/config"
 	"github.com/seznam/jailoc/internal/guest"
+	"github.com/seznam/jailoc/internal/logging"
 	"github.com/seznam/jailoc/internal/netbroker"
 	"github.com/seznam/jailoc/internal/vm"
 	"github.com/seznam/jailoc/internal/workspace"
@@ -1801,4 +1805,208 @@ func TestSameVMSpecDetectsCABundleDigest(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fakeSupervisorEnv makes the test binary act as the detached supervisor that
+// startSupervisor re-executes ("vm-supervise <state-dir>"): it reports a
+// scripted state and never boots a VM. The value is the scenario.
+const fakeSupervisorEnv = "JAILOC_TEST_FAKE_SUPERVISOR"
+
+// init runs before TestMain, so a fake supervisor never reaches the tests.
+func init() {
+	mode := os.Getenv(fakeSupervisorEnv)
+	if mode == "" || len(os.Args) != 3 || os.Args[1] != "vm-supervise" {
+		return
+	}
+	var st *vm.State
+	switch mode {
+	case "ready":
+		st = &vm.State{PID: os.Getpid(), BrokerPID: 4242, Ready: true}
+	case "fail":
+		st = &vm.State{PID: os.Getpid(), Error: "boom"}
+	case "exit":
+		os.Exit(3)
+	}
+	if st != nil {
+		root, err := os.OpenRoot(os.Args[2])
+		if err != nil {
+			os.Exit(4)
+		}
+		data, err := json.Marshal(st)
+		if err == nil {
+			err = root.WriteFile(vm.StateFile("."), data, 0o600)
+		}
+		if closeErr := root.Close(); err != nil || closeErr != nil {
+			os.Exit(4)
+		}
+	}
+	time.Sleep(2 * time.Minute) // ends with SIGTERM from the test; the bound limits a leak
+	os.Exit(0)
+}
+
+// captureLifecycleLogs swaps the default logger for one that records every
+// level including -vvv trace, so tests cannot run in parallel.
+func captureLifecycleLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: logging.LevelTrace})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+// fakeSupervisorSpec is a spec in a fresh state directory. The supervisor of
+// scenario mode is a child of this test binary, stopped on cleanup through the
+// PID it wrote to its own state.
+func fakeSupervisorSpec(t *testing.T, mode string) vm.Spec {
+	t.Helper()
+	t.Setenv(fakeSupervisorEnv, mode)
+	dir := t.TempDir()
+	t.Cleanup(func() { _ = stopSupervisor(dir) })
+	return vm.Spec{Kind: vm.KindWorkspace, Workspace: "lifecycle", StateDir: dir, MemoryMiB: 512}
+}
+
+func assertLogLine(t *testing.T, logs, level, msg string, attrs ...string) {
+	t.Helper()
+	for _, line := range strings.Split(logs, "\n") {
+		if !strings.Contains(line, "level="+level+" ") || !strings.Contains(line, "msg=\""+msg+"\"") {
+			continue
+		}
+		ok := true
+		for _, a := range attrs {
+			ok = ok && strings.Contains(line, a)
+		}
+		if ok {
+			return
+		}
+	}
+	t.Errorf("no %s record %q with %q in:\n%s", level, msg, attrs, logs)
+}
+
+func TestSupervisorLifecycleLogs(t *testing.T) {
+	logs := captureLifecycleLogs(t)
+	spec := fakeSupervisorSpec(t, "ready")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	st, err := startSupervisor(ctx, spec, "VM for lifecycle")
+	if err != nil {
+		t.Fatalf("startSupervisor: %v", err)
+	}
+	assertLogLine(t, logs.String(), "INFO", "supervisor spawned", "kind=workspace", "workspace=lifecycle", fmt.Sprintf("pid=%d", st.PID), "supervisor.log")
+	assertLogLine(t, logs.String(), "INFO", "supervisor ready", "kind=workspace", "workspace=lifecycle", fmt.Sprintf("pid=%d", st.PID), "broker_pid=4242", "elapsed=")
+	if strings.Index(logs.String(), `msg="supervisor spawned"`) > strings.Index(logs.String(), `msg="supervisor ready"`) {
+		t.Errorf("ready logged before spawned:\n%s", logs)
+	}
+
+	logs.Reset()
+	if _, err := startSupervisor(ctx, spec, "VM for lifecycle"); err != nil {
+		t.Fatalf("reuse: %v", err)
+	}
+	assertLogLine(t, logs.String(), "DEBUG", "reusing running supervisor", "workspace=lifecycle", fmt.Sprintf("pid=%d", st.PID))
+	for _, not := range []string{"supervisor spawned", "supervisor ready", "stopping supervisor"} {
+		if strings.Contains(logs.String(), not) {
+			t.Errorf("reuse logged %q:\n%s", not, logs)
+		}
+	}
+
+	logs.Reset()
+	changed := spec
+	changed.MemoryMiB = 1024
+	st2, err := startSupervisor(ctx, changed, "VM for lifecycle")
+	if err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	assertLogLine(t, logs.String(), "DEBUG", "restarting supervisor", "reason=\"configuration changed\"", fmt.Sprintf("pid=%d", st.PID))
+	assertLogLine(t, logs.String(), "INFO", "stopping supervisor", fmt.Sprintf("pid=%d", st.PID))
+	assertLogLine(t, logs.String(), "DEBUG", "supervisor stopped", fmt.Sprintf("pid=%d", st.PID), "elapsed=")
+	assertLogLine(t, logs.String(), "INFO", "supervisor ready", fmt.Sprintf("pid=%d", st2.PID))
+	if processAlive(st.PID) {
+		t.Errorf("replaced supervisor %d still runs", st.PID)
+	}
+	if strings.Contains(logs.String(), "SIGKILL") {
+		t.Errorf("graceful stop logged SIGKILL:\n%s", logs)
+	}
+	if strings.Contains(logs.String(), "spec=") {
+		t.Errorf("lifecycle log serialized the spec:\n%s", logs)
+	}
+
+	logs.Reset()
+	if err := stopSupervisor(spec.StateDir); err != nil {
+		t.Fatalf("stopSupervisor: %v", err)
+	}
+	assertLogLine(t, logs.String(), "INFO", "stopping supervisor", fmt.Sprintf("pid=%d", st2.PID))
+	if processAlive(st2.PID) {
+		t.Errorf("supervisor %d still runs after stop", st2.PID)
+	}
+
+	logs.Reset()
+	if err := stopSupervisor(spec.StateDir); err != nil {
+		t.Fatalf("second stopSupervisor: %v", err)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("stopping an already stopped supervisor logged:\n%s", logs)
+	}
+}
+
+func TestStartSupervisorNotReadyLogs(t *testing.T) {
+	tests := []struct {
+		name       string
+		mode       string
+		cancel     bool
+		wantReason string
+		wantSignal bool
+	}{
+		{name: "state error", mode: "fail", wantReason: `"supervisor reported error"`},
+		{name: "exited", mode: "exit", wantReason: `"supervisor exited"`},
+		{name: "canceled", mode: "hang", cancel: true, wantReason: `canceled`, wantSignal: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureLifecycleLogs(t)
+			spec := fakeSupervisorSpec(t, tt.mode)
+			ctx, deadline := context.WithTimeout(t.Context(), 10*time.Second)
+			defer deadline()
+			if tt.cancel {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			if _, err := startSupervisor(ctx, spec, "VM for lifecycle"); err == nil {
+				t.Fatal("startSupervisor succeeded, want a failure")
+			}
+			assertLogLine(t, logs.String(), "INFO", "supervisor spawned", "workspace=lifecycle")
+			assertLogLine(t, logs.String(), "DEBUG", "supervisor not ready", "workspace=lifecycle", "reason="+tt.wantReason, "elapsed=", "supervisor.log")
+			if got := strings.Contains(logs.String(), "requested_signal=SIGTERM"); got != tt.wantSignal {
+				t.Errorf("requested_signal logged = %v, want %v:\n%s", got, tt.wantSignal, logs)
+			}
+			if strings.Contains(logs.String(), "supervisor ready") || strings.Contains(logs.String(), "boom") {
+				t.Errorf("failure logged a ready record or the returned error text:\n%s", logs)
+			}
+		})
+	}
+}
+
+func TestRunningVMLogsStaleState(t *testing.T) {
+	logs := captureLifecycleLogs(t)
+	dir := t.TempDir()
+
+	if st, err := runningVM(dir); st != nil || err != nil {
+		t.Fatalf("runningVM without state = %v, %v", st, err)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("missing state logged:\n%s", logs)
+	}
+
+	data, err := json.Marshal(vm.State{PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vm.StateFile(dir), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := runningVM(dir); st != nil || err != nil {
+		t.Fatalf("runningVM of a not ready VM = %v, %v", st, err)
+	}
+	assertLogLine(t, logs.String(), "DEBUG", "no running supervisor", fmt.Sprintf("pid=%d", os.Getpid()), "ready=false", "alive=true")
 }
