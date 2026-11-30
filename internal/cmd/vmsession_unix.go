@@ -24,6 +24,7 @@ import (
 	"github.com/seznam/jailoc/internal/config"
 	"github.com/seznam/jailoc/internal/guest"
 	"github.com/seznam/jailoc/internal/guest/session"
+	"github.com/seznam/jailoc/internal/logging"
 	"github.com/seznam/jailoc/internal/vm"
 	"github.com/seznam/jailoc/internal/workspace"
 	"golang.org/x/crypto/ssh"
@@ -354,6 +355,9 @@ func relaySession(fd int, interactive bool, detachKeys []byte, starting, title s
 
 	raw := false
 	if interactive {
+		// Registered first, so it runs after the terminal reset below: a
+		// log line must not land in the agent's screen or the reset.
+		defer logging.MuteTerminal()()
 		old, err := term.MakeRaw(fd)
 		if err == nil {
 			raw = true
