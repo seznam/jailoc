@@ -116,30 +116,31 @@ func TestUseHostDocker(t *testing.T) {
 		forwardCA bool
 		hostErr   error
 		want      bool
+		wantWhy   string
 		wantErr   bool
 		wantMsg   []string
 	}{
-		{name: "auto default uses host", builder: "", want: true},
-		{name: "auto uses host", builder: config.BuilderAuto, want: true},
-		{name: "auto falls back to vm", builder: config.BuilderAuto, hostErr: unusable},
-		{name: "docker uses host", builder: config.BuilderDocker, want: true},
+		{name: "auto default uses host", builder: "", want: true, wantWhy: "host Docker available"},
+		{name: "auto uses host", builder: config.BuilderAuto, want: true, wantWhy: "host Docker available"},
+		{name: "auto falls back to vm", builder: config.BuilderAuto, hostErr: unusable, wantWhy: "host Docker unavailable"},
+		{name: "docker uses host", builder: config.BuilderDocker, want: true, wantWhy: "host Docker available"},
 		{name: "docker without host fails", builder: config.BuilderDocker, hostErr: unusable, wantErr: true},
-		{name: "vm never uses host", builder: config.BuilderVM},
-		{name: "isolated build uses its vm", builder: config.BuilderDocker, isolated: true},
-		{name: "auto with CA routes to builder vm", builder: config.BuilderAuto, forwardCA: true},
-		{name: "default with CA routes to builder vm", builder: "", forwardCA: true},
-		{name: "vm with CA", builder: config.BuilderVM, forwardCA: true},
+		{name: "vm never uses host", builder: config.BuilderVM, wantWhy: `[vm] builder = "vm"`},
+		{name: "isolated build uses its vm", builder: config.BuilderDocker, isolated: true, wantWhy: "isolated_build"},
+		{name: "auto with CA routes to builder vm", builder: config.BuilderAuto, forwardCA: true, wantWhy: "ca_bundle"},
+		{name: "default with CA routes to builder vm", builder: "", forwardCA: true, wantWhy: "ca_bundle"},
+		{name: "vm with CA", builder: config.BuilderVM, forwardCA: true, wantWhy: `[vm] builder = "vm"`},
 		{name: "docker with CA is rejected", builder: config.BuilderDocker, forwardCA: true, wantErr: true, wantMsg: []string{`builder = "auto"`, "ca_bundle = false"}},
 		{name: "docker with CA and unusable host is rejected", builder: config.BuilderDocker, forwardCA: true, hostErr: unusable, wantErr: true, wantMsg: []string{"ca_bundle = false"}},
 		{name: "isolated docker with CA is rejected", builder: config.BuilderDocker, isolated: true, forwardCA: true, wantErr: true, wantMsg: []string{`builder = "auto"`, "ca_bundle = false"}},
-		{name: "isolated auto with CA uses its vm", builder: config.BuilderAuto, isolated: true, forwardCA: true},
+		{name: "isolated auto with CA uses its vm", builder: config.BuilderAuto, isolated: true, forwardCA: true, wantWhy: "isolated_build"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := useHostDocker(tt.builder, tt.isolated, tt.forwardCA, tt.hostErr)
-			if (err != nil) != tt.wantErr || got != tt.want {
-				t.Fatalf("useHostDocker = %v, %v; want %v, error %v", got, err, tt.want, tt.wantErr)
+			got, why, err := useHostDocker(tt.builder, tt.isolated, tt.forwardCA, tt.hostErr)
+			if (err != nil) != tt.wantErr || got != tt.want || why != tt.wantWhy {
+				t.Fatalf("useHostDocker = %v, %q, %v; want %v, %q, error %v", got, why, err, tt.want, tt.wantWhy, tt.wantErr)
 			}
 			for _, msg := range tt.wantMsg {
 				if !strings.Contains(err.Error(), msg) {
@@ -1008,7 +1009,7 @@ func TestBuildWorkspaceImageCAForwardingFollowsImageStrategy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			forwardCA := buildsImage(cfg, tt.ws) && ca != nil
-			got, err := useHostDocker(tt.builder, tt.ws.IsolatedBuild, forwardCA, nil)
+			got, _, err := useHostDocker(tt.builder, tt.ws.IsolatedBuild, forwardCA, nil)
 			if (err != nil) != tt.wantErr || got != tt.want {
 				t.Fatalf("useHostDocker = %v, %v; want %v, error %v", got, err, tt.want, tt.wantErr)
 			}

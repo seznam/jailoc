@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"net/netip"
@@ -25,6 +26,7 @@ import (
 	"github.com/seznam/jailoc/internal/agent"
 	"github.com/seznam/jailoc/internal/config"
 	"github.com/seznam/jailoc/internal/guestbin"
+	"github.com/seznam/jailoc/internal/logging"
 	"github.com/seznam/jailoc/internal/netbroker"
 	"github.com/seznam/jailoc/internal/vm"
 	"github.com/seznam/jailoc/internal/workspace"
@@ -137,6 +139,7 @@ func startSupervisor(ctx context.Context, spec vm.Spec, label string) (*vm.State
 	_ = os.Remove(vm.StateFile(spec.StateDir))
 
 	_, _ = color.New(color.FgCyan).Printf("Starting %s...\n", label)
+	slog.Log(ctx, logging.LevelTrace, "starting detached supervisor", "kind", spec.Kind, "workspace", spec.Workspace, "log", logPath)
 	sup := exec.Command(exe, "vm-supervise", spec.StateDir) //nolint:gosec // G204: re-executes jailoc itself
 	sup.Stdout, sup.Stderr = logFile, logFile
 	sup.Env = supervisorEnv(os.Environ(), configFlag)

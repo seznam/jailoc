@@ -194,10 +194,11 @@ func buildWorkspaceImage(ctx context.Context, cfg *config.Config, ws *workspace.
 	// A configured image used as-is has no build for the bundle to drive, so
 	// it must not force the managed builder VM.
 	forwardCA := buildsImage(cfg, ws) && ca != nil
-	host, err := useHostDocker(cfg.VM.Builder, ws.IsolatedBuild, forwardCA, hostErr)
+	host, why, err := useHostDocker(cfg.VM.Builder, ws.IsolatedBuild, forwardCA, hostErr)
 	if err != nil {
 		return "", err
 	}
+	slog.InfoContext(ctx, "image builder selected", "workspace", ws.Name, "host_docker", host, "reason", why)
 	if host {
 		_, _ = color.New(color.FgCyan).Printf("Building image for workspace %s with the host Docker daemon...\n", ws.Name)
 		return importWorkspaceImage(ctx, cfg, ws, ca)
@@ -279,9 +280,13 @@ func buildWorkspaceImage(ctx context.Context, cfg *config.Config, ws *workspace.
 	}
 	logStep("start builder VM", start)
 	defer func() {
+		slog.Log(ctx, logging.LevelTrace, "cleaning up image builder", "workspace", spec.Workspace)
 		if err := stopSupervisor(dir); err != nil {
+			slog.Log(ctx, logging.LevelTrace, "image builder cleanup failed", "workspace", spec.Workspace)
 			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: stop image builder: %v\n", err)
+			return
 		}
+		slog.Log(ctx, logging.LevelTrace, "image builder cleanup finished", "workspace", spec.Workspace)
 	}()
 	restoreHost, err := setDockerHost(st.DockerSocket)
 	if err != nil {
@@ -302,19 +307,24 @@ func buildWorkspaceImage(ctx context.Context, cfg *config.Config, ws *workspace.
 // Docker daemon. isolated_build always uses its own builder VM; "auto" uses
 // the host daemon when hostErr is nil. With ca_bundle forwarding the build
 // runs in the managed builder VM, and builder = "docker" is rejected because
-// jailoc never modifies the host Docker daemon.
-func useHostDocker(builder string, isolated, forwardCA bool, hostErr error) (bool, error) {
+// jailoc never modifies the host Docker daemon. The reason names the setting
+// or condition that decided, for the log.
+func useHostDocker(builder string, isolated, forwardCA bool, hostErr error) (host bool, why string, err error) {
 	switch {
 	case forwardCA && builder == config.BuilderDocker:
-		return false, fmt.Errorf("[vm] builder = \"docker\" cannot be used when ca_bundle forwarding is active: jailoc forwards ca_bundle into its builder VM and never modifies the host Docker daemon; set [vm] builder = \"auto\" or \"vm\", or set ca_bundle = false")
-	case isolated || builder == config.BuilderVM:
-		return false, nil
+		return false, "", fmt.Errorf("[vm] builder = \"docker\" cannot be used when ca_bundle forwarding is active: jailoc forwards ca_bundle into its builder VM and never modifies the host Docker daemon; set [vm] builder = \"auto\" or \"vm\", or set ca_bundle = false")
+	case isolated:
+		return false, "isolated_build", nil
+	case builder == config.BuilderVM:
+		return false, `[vm] builder = "vm"`, nil
 	case forwardCA:
-		return false, nil
+		return false, "ca_bundle", nil
 	case builder == config.BuilderDocker && hostErr != nil:
-		return false, fmt.Errorf(`[vm] builder = "docker": %w`, hostErr)
+		return false, "", fmt.Errorf(`[vm] builder = "docker": %w`, hostErr)
+	case hostErr != nil:
+		return false, "host Docker unavailable", nil
 	default:
-		return hostErr == nil, nil
+		return true, "host Docker available", nil
 	}
 }
 
