@@ -303,6 +303,8 @@ keep build inputs out of read-write shares: share directories without them, moun
 - use a URL `dockerfile` without `build_context`, or a prebuilt `image`;
 - stop the running workspace named in the error with `jailoc down <workspace>`.
 
+If the error names two nested read-write shares instead of a build input, change the share paths so one does not sit inside the other, make one read-only, or stop the other workspace before starting this one.
+
 `jailoc reload` and `jailoc up` on a running workspace print a `WARNING` instead when the running VM's read-write shares expose build inputs; the affected builds are refused until the shares change and the workspace is restarted. Check the exposed files before the next build: removing the share does not undo what the guest changed.
 
 `workspace "p" is being started by another jailoc process` means a second `jailoc up` or `jailoc restart` of the same workspace runs; wait for the first one.
