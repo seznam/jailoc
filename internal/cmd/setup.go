@@ -104,7 +104,7 @@ type setupResult struct {
 	startNow bool
 }
 
-var setupAgentOptions = []string{"opencode", "omo", "claude", "copilot", "agy", "opencode1"}
+var setupAgentOptions = []string{"opencode", "omo", "pi", "claude", "copilot", "agy", "opencode1"}
 
 func agentSelectOptions(includeInherit bool) []huh.Option[string] {
 	var opts []huh.Option[string]
@@ -217,15 +217,7 @@ func (a firstTimeAnswers) summary(configPath string) string {
 	fmt.Fprintf(&b, "  Config file:   %s\n", configPath)
 	fmt.Fprintf(&b, "  Agent:         %s\n", a.agent)
 	if h, ok := agent.Lookup(a.agent); ok && h.ExplicitEndpoints {
-		p := normalizeProviders(h, a.providers)
-		switch {
-		case p == nil:
-			fmt.Fprintf(&b, "  Providers:     all (%s)\n", strings.Join(h.ProviderNames(), ", "))
-		case len(p) == 0:
-			fmt.Fprintf(&b, "  Providers:     none (models.dev only)\n")
-		default:
-			fmt.Fprintf(&b, "  Providers:     %s\n", strings.Join(p, ", "))
-		}
+		fmt.Fprintf(&b, "  Providers:     %s\n", providerSummary(h, a.providers))
 	}
 	fmt.Fprintf(&b, "  Forwarding:    git_config=%t, ssh_auth_sock=%t, gpg_agent=%t\n", a.gitConfig, a.sshAuthSock, a.gpgAgent)
 	netSummary := a.networkMode
@@ -339,15 +331,7 @@ func (a workspaceSetupAnswers) summary(configPath string, raw []byte) string {
 		probe.Agent = a.agent
 	}
 	if h, seed, err := config.SeedAgent(raw, probe); err == nil && seed {
-		p := normalizeProviders(h, a.providers)
-		switch {
-		case p == nil:
-			fmt.Fprintf(&b, "  Providers:     all (%s)\n", strings.Join(h.ProviderNames(), ", "))
-		case len(p) == 0:
-			fmt.Fprintf(&b, "  Providers:     none (models.dev only)\n")
-		default:
-			fmt.Fprintf(&b, "  Providers:     %s\n", strings.Join(p, ", "))
-		}
+		fmt.Fprintf(&b, "  Providers:     %s\n", providerSummary(h, a.providers))
 	}
 	fmt.Fprintf(&b, "  Docker in VM:  %s\n", cmp.Or(a.docker, "inherit"))
 	netSummary := cmp.Or(a.networkMode, "inherit")
@@ -358,6 +342,20 @@ func (a workspaceSetupAnswers) summary(configPath string, raw []byte) string {
 	}
 	fmt.Fprintf(&b, "  Network:       %s", netSummary)
 	return b.String()
+}
+
+// providerSummary describes the providers of h selected in the wizard: all,
+// none or the selected names.
+func providerSummary(h agent.Harness, selected []string) string {
+	p := normalizeProviders(h, selected)
+	switch {
+	case p == nil:
+		return fmt.Sprintf("all (%s)", strings.Join(h.ProviderNames(), ", "))
+	case len(p) == 0:
+		return "none"
+	default:
+		return strings.Join(p, ", ")
+	}
 }
 
 func detectPreferredAgent() string {
@@ -371,6 +369,7 @@ func detectPreferredAgent() string {
 	}{
 		{"opencode", filepath.Join(home, ".config", "opencode")},
 		{"omo", filepath.Join(home, ".omo")},
+		{"pi", filepath.Join(home, ".pi")},
 		{"claude", filepath.Join(home, ".claude")},
 		{"copilot", filepath.Join(home, ".copilot")},
 		{"agy", filepath.Join(home, ".gemini")},

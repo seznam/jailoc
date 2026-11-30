@@ -216,7 +216,7 @@ func TestRunSetupFirstTimeAndWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadFrom: %v", err)
 		}
-		wantEndpoints := []string{"api.anthropic.com", "api.openai.com", "auth.openai.com", "chatgpt.com", "models.dev"}
+		wantEndpoints := []string{"api.anthropic.com", "api.openai.com", "auth.openai.com", "chatgpt.com"}
 		if got := cfg.Defaults.Network.Get().AgentEndpoints; !slices.Equal(got, wantEndpoints) {
 			t.Errorf("agent_endpoints = %v, want %v", got, wantEndpoints)
 		}
@@ -575,4 +575,31 @@ func TestRunSetupFirstTimeAndWorkspace(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestProviderSummary(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		agent    string
+		selected []string
+		want     string
+	}{
+		{"opencode", nil, "all (anthropic, openai, google, github-copilot, openrouter, opencode)"},
+		{"opencode", []string{}, "none"},
+		{"pi", []string{}, "none"},
+		{"pi", []string{"openrouter", "anthropic"}, "anthropic, openrouter"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.agent+"/"+strings.Join(tt.selected, ","), func(t *testing.T) {
+			t.Parallel()
+			h, ok := agent.Lookup(tt.agent)
+			if !ok {
+				t.Fatalf("Lookup(%q) failed", tt.agent)
+			}
+			if got := providerSummary(h, tt.selected); got != tt.want {
+				t.Fatalf("providerSummary() = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }

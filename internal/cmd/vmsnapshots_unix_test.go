@@ -187,6 +187,47 @@ func TestStageAgentConfigDirectory(t *testing.T) {
 	}
 }
 
+// pi imports only the user-authored files of ~/.pi/agent: not auth.json
+// (credentials), settings.json (pi writes it) or its sessions and trust
+// decisions.
+func TestAgentConfigSnapshotsPi(t *testing.T) {
+	t.Parallel()
+	h, _ := agent.Lookup("pi")
+	home := t.TempDir()
+	dir := filepath.Join(home, ".pi", "agent")
+	imported := []string{"AGENTS.md", "SYSTEM.md", "APPEND_SYSTEM.md", "models.json", "keybindings.json", "mcp.json", "extensions/", "skills/", "prompts/", "themes/"}
+	leftOut := []string{"auth.json", "settings.json", "trust.json", "models-store.json", "sessions/", "npm/"}
+	for _, name := range append(slices.Clone(imported), leftOut...) {
+		path := filepath.Join(dir, strings.TrimSuffix(name, "/"))
+		if strings.HasSuffix(name, "/") {
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	for _, s := range agentConfigSnapshots(h, home, nil) {
+		got = append(got, s.Host+":"+s.Container)
+	}
+	var want []string
+	for _, name := range imported {
+		name = strings.TrimSuffix(name, "/")
+		want = append(want, filepath.Join(dir, name)+":"+guestHome+"/.pi/agent/"+name)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("snapshots = %v, want %v", got, want)
+	}
+}
+
 func TestCheckSnapshots(t *testing.T) {
 	t.Parallel()
 	ws := &workspace.Resolved{Name: "w"}

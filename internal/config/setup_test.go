@@ -198,7 +198,7 @@ func TestRenderFirstTimeCommentsUnsetOptions(t *testing.T) {
 	}
 	defaults := defaultsSection(string(out))
 	for _, want := range []string{
-		`# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, agy or an agent defined under agents`,
+		`# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy or an agent defined under agents`,
 		"# ssh_auth_sock = false  # forward host $SSH_AUTH_SOCK into the VM",
 		"# gpg_agent = false  # forward host GPG agent into the VM",
 		"# git_config = true  # copy host Git configuration read-only",
@@ -232,7 +232,7 @@ func TestRenderFirstTimeUncommentsSetOptions(t *testing.T) {
 	}
 	defaults := defaultsSection(string(out))
 	for _, want := range []string{
-		`agent = "omo"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, agy or an agent defined under agents`,
+		`agent = "omo"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy or an agent defined under agents`,
 		"ssh_auth_sock = true  # forward host $SSH_AUTH_SOCK into the VM",
 		"gpg_agent = true  # forward host GPG agent into the VM",
 		"git_config = false  # copy host Git configuration read-only",
@@ -636,8 +636,8 @@ func TestRenderWorkspaceAgentEndpoints(t *testing.T) {
 		want      []string
 	}{
 		{name: "new workspace seeds built-in list", raw: "", want: opencode.Endpoints},
-		{name: "new workspace seeds selected providers", raw: "", providers: []string{"anthropic"}, want: []string{"api.anthropic.com", "models.dev"}},
-		{name: "existing workspace seeds selected providers", raw: "[workspaces.szn]\npaths = [\"/data/old\"]\n", providers: []string{"google"}, want: []string{"generativelanguage.googleapis.com", "oauth2.googleapis.com", "models.dev"}},
+		{name: "new workspace seeds selected providers", raw: "", providers: []string{"anthropic"}, want: []string{"api.anthropic.com"}},
+		{name: "existing workspace seeds selected providers", raw: "[workspaces.szn]\npaths = [\"/data/old\"]\n", providers: []string{"google"}, want: []string{"generativelanguage.googleapis.com", "oauth2.googleapis.com"}},
 		{name: "new workspace seeds inherited agent", raw: "[defaults]\nagent = \"omo\"\n", inherit: true, want: omo.Endpoints},
 		{name: "new workspace seeds default agent", raw: "", inherit: true, want: opencode.Endpoints},
 		{name: "new workspace inherits single-provider agent", raw: "[defaults]\nagent = \"claude\"\n", inherit: true},
@@ -689,7 +689,7 @@ func TestRenderFirstTimeProviders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFrom: %v\n%s", err, out)
 	}
-	want := []string{"api.anthropic.com", "openrouter.ai", "models.dev"}
+	want := []string{"api.anthropic.com", "openrouter.ai"}
 	if got := cfg.Defaults.Network.Get().AgentEndpoints; !slices.Equal(got, want) {
 		t.Errorf("defaults agent_endpoints = %v, want %v", got, want)
 	}

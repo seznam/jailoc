@@ -361,7 +361,7 @@ func providerMultiSelect(title string, h agent.Harness, value *[]string) *huh.Mu
 	}
 	return huh.NewMultiSelect[string]().
 		Title(cmp.Or(title, "Model providers")).
-		Description("The agent reaches only the model and auth endpoints of the providers you select (models.dev is always included).").
+		Description("The agent reaches only the model and auth endpoints of the providers you select.").
 		Options(opts...).
 		Filterable(false).
 		Value(value)

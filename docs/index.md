@@ -2,7 +2,7 @@
 
 # jailoc
 
-Give your coding agent its own computer, not your whole host. jailoc runs OpenCode, Claude Code, GitHub Copilot CLI, OmO or Antigravity CLI in a libkrun micro-VM per workspace, with only the directories you share and only the network your rules allow.
+Give your coding agent its own computer, not your whole host. jailoc runs OpenCode, Claude Code, GitHub Copilot CLI, OmO, pi or Antigravity CLI in a libkrun micro-VM per workspace, with only the directories you share and only the network your rules allow.
 
 <a id="get-started"></a>
 

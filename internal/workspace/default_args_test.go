@@ -36,7 +36,7 @@ func TestResolveBuiltinDefaultArgs(t *testing.T) {
 		{"claude default unchanged", "claude", nil, []string{"claude", "--dangerously-skip-permissions", "--settings", agent.PluginDir + "/claude-settings.json"}},
 		{"claude cleared", "claude", &[]string{}, []string{"claude", "--settings", agent.PluginDir + "/claude-settings.json"}},
 		{"claude replaced", "claude", &[]string{"--permission-mode", "plan"}, []string{"claude", "--permission-mode", "plan", "--settings", agent.PluginDir + "/claude-settings.json"}},
-		{"omo cleared", "omo", &[]string{}, []string{"omo", "--extension", agent.PluginDir + "/omo.js"}},
+		{"omo cleared", "omo", &[]string{}, []string{"omo", "--extension", agent.PluginDir + "/pi.js"}},
 		{"copilot cleared", "copilot", &[]string{}, []string{"copilot"}},
 		{"agy cleared", "agy", &[]string{}, []string{"agy"}},
 	}

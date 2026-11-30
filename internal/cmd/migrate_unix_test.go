@@ -578,7 +578,7 @@ func TestPlanMigrationProviders(t *testing.T) {
 	if _, err := applyMigrationAnswers(cfg, ans, os.Stat); err != nil {
 		t.Fatalf("applyMigrationAnswers: %v", err)
 	}
-	want := []string{"api.anthropic.com", "api.openai.com", "auth.openai.com", "chatgpt.com", "models.dev"}
+	want := []string{"api.anthropic.com", "api.openai.com", "auth.openai.com", "chatgpt.com"}
 	if got := cfg.Defaults.Network.Get().AgentEndpoints; !slices.Equal(got, want) {
 		t.Fatalf("agent_endpoints = %v, want %v", got, want)
 	}

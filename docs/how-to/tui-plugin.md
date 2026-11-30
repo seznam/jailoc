@@ -8,7 +8,8 @@ The workspace indicator shows `🔒 jailoc / <name>` in the agent's interface, s
 | OpenCode 2 (`opencode`, `opencode2`) | Sidebar, inside a session | TUI plugin listed in `OPENCODE_CLI_CONFIG_CONTENT` |
 | Claude Code (`claude`) | Status line | `--settings /etc/jailoc-tui-plugin/claude-settings.json` |
 | GitHub Copilot CLI (`copilot`) | Status line | `statusLine` in `~/.copilot/settings.json` |
-| OmO (`omo`) | Footer status | `--extension /etc/jailoc-tui-plugin/omo.js` |
+| OmO (`omo`) | Footer status | `--extension /etc/jailoc-tui-plugin/pi.js` |
+| pi (`pi`) | Footer status | `--extension /etc/jailoc-tui-plugin/pi.js` |
 | Antigravity CLI (`agy`) | Status line | `statusLine` in `~/.gemini/antigravity-cli/settings.json` |
 
 ## Load the indicator
@@ -22,7 +23,7 @@ The indicator is bundled with jailoc and needs no configuration. At `jailoc up`,
 
 ## Get notifications from OpenCode
 
-The OpenCode 1 and OpenCode 2 plugins also report when the agent finishes or needs input, and jailoc turns the reports into [session notifications](sessions.md#get-notified-when-the-agent-needs-you). The reports are private terminal sequences that jailoc removes from the session output, so they never reach your terminal as they are. Subagent sessions don't report. Claude Code, GitHub Copilot CLI, OmO and Antigravity CLI don't report either, so jailoc sends no notifications for them.
+The OpenCode 1 and OpenCode 2 plugins also report when the agent finishes or needs input, and jailoc turns the reports into [session notifications](sessions.md#get-notified-when-the-agent-needs-you). The reports are private terminal sequences that jailoc removes from the session output, so they never reach your terminal as they are. Subagent sessions don't report. Claude Code, GitHub Copilot CLI, OmO, pi and Antigravity CLI don't report either, so jailoc sends no notifications for them.
 
 | Report | OpenCode 1 | OpenCode 2 |
 |---|---|---|
@@ -56,7 +57,7 @@ env | grep -E 'JAILOC|OPENCODE_TUI_CONFIG|OPENCODE_CLI_CONFIG_CONTENT'
 
 You should see:
 
-- `JAILOC=1` and `JAILOC_WORKSPACE=<name>`; the OpenCode plugins and the OmO extension render nothing without `JAILOC`;
+- `JAILOC=1` and `JAILOC_WORKSPACE=<name>`; the OpenCode plugins and the pi extension (also used by OmO) render nothing without `JAILOC`;
 - OpenCode 1: `OPENCODE_TUI_CONFIG=/etc/jailoc-cache/tui-container.json`;
 - OpenCode 2: `OPENCODE_CLI_CONFIG_CONTENT` with `file:///etc/jailoc-tui-plugin` among its `plugins`. OpenCode 2 shows the sidebar inside a session, not on the home screen.
 
