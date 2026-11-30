@@ -20,10 +20,13 @@ var proxyLabelRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 // ValidProxyLabel reports whether s is a canonical lowercase single DNS label.
 func ValidProxyLabel(s string) bool { return proxyLabelRe.MatchString(s) }
 
-// Default proxy listener ports. The HTTP port redirects to the HTTPS port.
+// Default proxy listener ports. The HTTP port redirects to the HTTPS port. The
+// DNS port is where the unprivileged proxy answers queries for the proxy zone
+// on 127.0.0.1 (UDP and TCP).
 const (
 	DefaultProxyHTTPPort  = 80
 	DefaultProxyHTTPSPort = 443
+	DefaultProxyDNSPort   = 5399
 )
 
 // ProxyConfig is the top-level [proxy] table: the host ports the proxy
@@ -31,11 +34,12 @@ const (
 type ProxyConfig struct {
 	HTTPPort  *int `toml:"http_port,omitempty"`
 	HTTPSPort *int `toml:"https_port,omitempty"`
+	DNSPort   *int `toml:"dns_port,omitempty"`
 }
 
 // ProxyPorts are the effective host ports of the proxy listeners.
 type ProxyPorts struct {
-	HTTP, HTTPS int
+	HTTP, HTTPS, DNS int
 }
 
 // Ports returns the configured ports with defaults for unset ones.
@@ -43,6 +47,7 @@ func (c ProxyConfig) Ports() ProxyPorts {
 	return ProxyPorts{
 		HTTP:  portOr(c.HTTPPort, DefaultProxyHTTPPort),
 		HTTPS: portOr(c.HTTPSPort, DefaultProxyHTTPSPort),
+		DNS:   portOr(c.DNSPort, DefaultProxyDNSPort),
 	}
 }
 
@@ -53,8 +58,8 @@ func portOr(p *int, def int) int {
 	return *p
 }
 
-// validate checks every configured port is 1-65535 and that the HTTP and
-// HTTPS ports differ.
+// validate checks every configured port is 1-65535 and that the HTTP, HTTPS
+// and DNS ports are pairwise distinct.
 func (c ProxyConfig) validate() error {
 	for _, f := range []struct {
 		key string
@@ -62,6 +67,7 @@ func (c ProxyConfig) validate() error {
 	}{
 		{"http_port", c.HTTPPort},
 		{"https_port", c.HTTPSPort},
+		{"dns_port", c.DNSPort},
 	} {
 		if f.p != nil && (*f.p < 1 || *f.p > 65535) {
 			return fmt.Errorf("proxy: %s %d out of range 1-65535", f.key, *f.p)
@@ -70,6 +76,9 @@ func (c ProxyConfig) validate() error {
 	p := c.Ports()
 	if p.HTTP == p.HTTPS {
 		return fmt.Errorf("proxy: http_port and https_port must differ, both are %d", p.HTTP)
+	}
+	if p.DNS == p.HTTP || p.DNS == p.HTTPS {
+		return fmt.Errorf("proxy: dns_port %d must differ from http_port %d and https_port %d", p.DNS, p.HTTP, p.HTTPS)
 	}
 	return nil
 }
