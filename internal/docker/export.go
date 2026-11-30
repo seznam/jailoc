@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -155,6 +156,10 @@ func EnsureImage(ctx context.Context, ref string) error {
 	return nil
 }
 
+// ErrImagePull marks an error of pulling an image: the daemon could not get the
+// image from its registry, or the pull stream reported a failure.
+var ErrImagePull = errors.New("pull image")
+
 func pullImage(ctx context.Context, cli *dockerclient.Client, ref, platform string) error {
 	p, err := platforms.Parse(platform)
 	if err != nil {
@@ -163,11 +168,11 @@ func pullImage(ctx context.Context, cli *dockerclient.Client, ref, platform stri
 	start := time.Now()
 	rc, err := cli.ImagePull(ctx, ref, dockerclient.ImagePullOptions{Platforms: []ocispec.Platform{p}})
 	if err != nil {
-		return fmt.Errorf("pull image %s: %w", ref, err)
+		return fmt.Errorf("%w %s: %w", ErrImagePull, ref, err)
 	}
 	defer func() { _ = rc.Close() }()
 	if err := displayStream(rc); err != nil {
-		return fmt.Errorf("pull image %s: %w", ref, err)
+		return fmt.Errorf("%w %s: %w", ErrImagePull, ref, err)
 	}
 	slog.Info("image pulled", "image", ref, "platform", platform, "duration", time.Since(start).Round(time.Millisecond))
 	return nil

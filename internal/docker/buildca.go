@@ -1,7 +1,6 @@
 package docker
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -94,15 +93,4 @@ func (c *BuildCA) tagSuffix() string {
 		return ""
 	}
 	return "-ca-" + c.digest[:12]
-}
-
-// EnsureBuildImage is EnsureImage for a build base image. With a CA bundle the
-// build runs in the builder VM, which cannot see images that exist only in the
-// host daemon, so a failure says so.
-func EnsureBuildImage(ctx context.Context, ref string, ca *BuildCA) error {
-	err := EnsureImage(ctx, ref)
-	if err != nil && ca != nil {
-		return fmt.Errorf("image %s is not available to the jailoc builder VM: with ca_bundle forwarding jailoc builds in the builder VM, which cannot use images that exist only in the host Docker daemon; push it to a registry the builder can reach, or set ca_bundle = false: %w", ref, err)
-	}
-	return err
 }

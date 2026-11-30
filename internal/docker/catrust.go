@@ -660,12 +660,12 @@ func joinCAKeys(set map[string]bool) string {
 
 // ensureImageWithClient makes sure the daemon behind cli has imageRef for the
 // VM platform. An image cli already has costs one inspect; anything else is
-// left to EnsureBuildImage.
-func ensureImageWithClient(ctx context.Context, cli dockerclient.APIClient, imageRef string, ca *BuildCA) error {
+// left to EnsureImage.
+func ensureImageWithClient(ctx context.Context, cli dockerclient.APIClient, imageRef string) error {
 	if info, err := cli.ImageInspect(ctx, imageRef); err == nil && imagePlatform(info) == "linux/"+runtime.GOARCH {
 		return nil
 	}
-	return EnsureBuildImage(ctx, imageRef, ca)
+	return EnsureImage(ctx, imageRef)
 }
 
 // checkDebianBase rejects a stage whose base image has no /etc/debian_version.
@@ -722,7 +722,7 @@ func prepareCADockerfile(ctx context.Context, cli dockerclient.APIClient, docker
 		return nil, fmt.Errorf("plan ca_bundle trust: %w", err)
 	}
 	for _, img := range plan.images {
-		if err := ensureImageWithClient(ctx, cli, img, ca); err != nil {
+		if err := ensureImageWithClient(ctx, cli, img); err != nil {
 			return nil, fmt.Errorf("prepare image %s for ca_bundle trust: %w", img, err)
 		}
 	}

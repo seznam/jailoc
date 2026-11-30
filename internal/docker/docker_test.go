@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -432,44 +433,55 @@ func testBuildCA(t *testing.T) *BuildCA {
 	return ca
 }
 
-// TestEnsureBuildImage points the Docker environment at a fake daemon, so it
-// does not run in parallel.
-func TestEnsureBuildImage(t *testing.T) {
+// TestEnsureImage points the Docker environment at a fake daemon, so it does
+// not run in parallel.
+func TestEnsureImage(t *testing.T) {
 	e := &fakeEngine{}
 	t.Setenv("DOCKER_HOST", e.start(t))
 	t.Setenv("DOCKER_API_VERSION", "1.52")
 	t.Setenv("DOCKER_TLS_VERIFY", "")
 	t.Setenv("DOCKER_CERT_PATH", "")
 
-	t.Run("with a CA bundle a pull failure points at registries", func(t *testing.T) {
-		err := EnsureBuildImage(context.Background(), "registry.example.com/base:v1", testBuildCA(t))
+	const ref = "registry.example.com/base:v1"
+	misleading := []string{"builder VM", "ca_bundle", "host Docker daemon"}
+
+	t.Run("a pull failure is the tagged pull error", func(t *testing.T) {
+		err := EnsureImage(context.Background(), ref)
 		if err == nil {
-			t.Fatal("EnsureBuildImage = nil, want error")
+			t.Fatal("EnsureImage = nil, want error")
 		}
-		for _, want := range []string{"registry.example.com/base:v1", "builder VM", "registry", "ca_bundle = false", "pull access denied"} {
+		if !errors.Is(err, ErrImagePull) {
+			t.Errorf("error %q is not ErrImagePull", err)
+		}
+		for _, want := range []string{"pull image " + ref, "pull access denied"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q lacks %q", err, want)
 			}
 		}
+		for _, bad := range misleading {
+			if strings.Contains(err.Error(), bad) {
+				t.Errorf("error %q has %q guidance", err, bad)
+			}
+		}
 	})
 
-	t.Run("without a CA bundle the error is the pull error", func(t *testing.T) {
-		err := EnsureBuildImage(context.Background(), "registry.example.com/base:v1", nil)
+	t.Run("a CA build base pull failure keeps the registry error without CA advice", func(t *testing.T) {
+		_, err := prepareCADockerfile(context.Background(), e.client(t), []byte("FROM "+ref+"\n"), nil, testBuildCA(t))
 		if err == nil {
-			t.Fatal("EnsureBuildImage = nil, want error")
+			t.Fatal("prepareCADockerfile = nil, want error")
 		}
-		if strings.Contains(err.Error(), "builder VM") || strings.Contains(err.Error(), "ca_bundle") {
-			t.Errorf("error %q has CA guidance without a CA bundle", err)
+		if !errors.Is(err, ErrImagePull) {
+			t.Errorf("error %q is not ErrImagePull", err)
 		}
-		if !strings.Contains(err.Error(), "pull image registry.example.com/base:v1") {
-			t.Errorf("error %q is not the pull error", err)
+		for _, want := range []string{"prepare image " + ref + " for ca_bundle trust", "pull image " + ref, "pull access denied"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q lacks %q", err, want)
+			}
 		}
-	})
-
-	t.Run("prepareCADockerfile falls back to it for a missing image", func(t *testing.T) {
-		_, err := prepareCADockerfile(context.Background(), e.client(t), []byte("FROM registry.example.com/base:v1\n"), nil, testBuildCA(t))
-		if err == nil || !strings.Contains(err.Error(), "builder VM") {
-			t.Fatalf("prepareCADockerfile = %v, want the builder VM guidance", err)
+		for _, bad := range []string{"builder VM", "ca_bundle = false", "host Docker daemon"} {
+			if strings.Contains(err.Error(), bad) {
+				t.Errorf("error %q has %q guidance", err, bad)
+			}
 		}
 	})
 }
