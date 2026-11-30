@@ -681,8 +681,8 @@ func stringWithDefault(defaultVal *string, override *string, fallback string) st
 // The desktop route is reserved: it exists only when the desktop is enabled and
 // always targets the desktop web port, inheriting the effective default auth and redirect.
 func resolveProxy(def config.ProxyDefaults, tbl config.ProxyTable, desktop bool) []ProxyRoute {
-	defaultAuth := boolPtrWithDefault(def.Auth, tbl.Auth, false)
-	defaultRedirect := boolPtrWithDefault(def.Redirect, tbl.Redirect, true)
+	desktopRoute := desktopProxyRoute(def, tbl)
+	defaultAuth, defaultRedirect := desktopRoute.Auth, desktopRoute.Redirect
 	routes := make([]ProxyRoute, 0, len(tbl.Routes)+1)
 	for name, r := range tbl.Routes {
 		if name == config.DesktopRouteName {
@@ -699,8 +699,19 @@ func resolveProxy(def config.ProxyDefaults, tbl config.ProxyTable, desktop bool)
 		routes = append(routes, ProxyRoute{Name: name, Port: r.Port, Auth: auth, Redirect: redirect})
 	}
 	if desktop {
-		routes = append(routes, ProxyRoute{Name: config.DesktopRouteName, Port: config.DesktopWebPort, Auth: defaultAuth, Redirect: defaultRedirect})
+		routes = append(routes, desktopRoute)
 	}
 	slices.SortFunc(routes, func(a, b ProxyRoute) int { return cmp.Compare(a.Name, b.Name) })
 	return routes
+}
+
+// DesktopProxyRoute resolves the built-in route for a running desktop, even
+// when the workspace's next boot has it disabled.
+func DesktopProxyRoute(cfg *config.Config, name string) ProxyRoute {
+	return desktopProxyRoute(cfg.Defaults.Proxy.Get(), cfg.Workspaces[name].Proxy.Get())
+}
+
+func desktopProxyRoute(def config.ProxyDefaults, tbl config.ProxyTable) ProxyRoute {
+	return ProxyRoute{Name: config.DesktopRouteName, Port: config.DesktopWebPort,
+		Auth: boolPtrWithDefault(def.Auth, tbl.Auth, false), Redirect: boolPtrWithDefault(def.Redirect, tbl.Redirect, true)}
 }

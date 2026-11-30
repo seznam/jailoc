@@ -115,10 +115,12 @@ func reloadVMLocked(ctx context.Context, ws *workspace.Resolved, purgeCache bool
 	if len(changed) > 0 {
 		_, _ = color.New(color.FgYellow).Printf("Changes to %s apply after `jailoc restart %s` (this ends running sessions)\n", joinList(changed), ws.Name)
 	}
-	if len(ws.Proxy) == 0 {
+	live := *ws
+	live.Proxy = liveProxyRoutes(ws.Proxy, g.Desktop != nil)
+	if len(live.Proxy) == 0 {
 		pruneBackgroundProxy()
-	} else if !slices.Contains(changed, "proxy") && !slices.Contains(changed, "enable_desktop") {
-		autoManageProxyOnUp(ctx, ws, os.Stdout, os.Stderr)
+	} else if !slices.Contains(changed, "proxy") {
+		autoManageProxyOnUp(ctx, &live, os.Stdout, os.Stderr)
 	}
 	return nil
 }

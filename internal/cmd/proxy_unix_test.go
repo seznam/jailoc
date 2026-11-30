@@ -1500,6 +1500,64 @@ func TestProxySyncStatusAndStop(t *testing.T) {
 	}
 }
 
+func TestProxySyncWhileDesktopRestartIsPending(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		name := "enable desktop"
+		if running {
+			name = "disable desktop"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := relayGuest(3000)
+			if running {
+				g = desktopGuest(3000, 6080)
+			}
+			initial := fmt.Sprintf("[workspaces.e2e]\nenable_desktop = %t\n[workspaces.e2e.proxy]\nauth = true\napp = 3000\n", running)
+			run, stateDir := startProxyRunArgs(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, "hello")
+			}), initial, "app.e2e.jailoc.local", g, "--foreground", "--listen", "127.0.0.1:0")
+			changed := fmt.Sprintf("[workspaces.e2e]\nenable_desktop = %t\n[workspaces.e2e.proxy]\nauth = true\napp = { port = 3001, auth = false }\n", !running)
+			if err := os.WriteFile(config.ConfigPath(), []byte(run.cfgPrefix+changed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			g.ProxyRelay.Ports[0] = 3001
+			if err := vm.WriteSpec(vm.Spec{StateDir: stateDir, Workspace: "e2e", GuestProtocol: liveProxyGuestProtocol, Guest: &g}); err != nil {
+				t.Fatal(err)
+			}
+			var out, warnings bytes.Buffer
+			autoManageProxyOnUp(t.Context(), &workspace.Resolved{Name: "e2e", Proxy: []workspace.ProxyRoute{{Name: "app", Port: 3001}}}, &out, &warnings)
+			if strings.Contains(warnings.String(), "could not sync") {
+				t.Fatal(warnings.String())
+			}
+			if res := run.do(t, "GET", "/", nil, nil); res.StatusCode != http.StatusOK {
+				t.Fatalf("GET / after disabling app auth = %d, want 200", res.StatusCode)
+			}
+			if got := strings.Contains(out.String(), "https://desktop.e2e.jailoc.local/"); got != running {
+				t.Fatalf("desktop URL present = %t, want %t:\n%s", got, running, out.String())
+			}
+			withoutApp := fmt.Sprintf("[workspaces.e2e]\nenable_desktop = %t\n[workspaces.e2e.proxy]\nauth = true\n", !running)
+			if err := os.WriteFile(config.ConfigPath(), []byte(run.cfgPrefix+withoutApp), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			g.ProxyRelay.Ports = g.ProxyRelay.Ports[1:]
+			if err := vm.WriteSpec(vm.Spec{StateDir: stateDir, Workspace: "e2e", GuestProtocol: liveProxyGuestProtocol, Guest: &g}); err != nil {
+				t.Fatal(err)
+			}
+			st := runningProxy()
+			if st == nil {
+				t.Fatal("proxy stopped before removing app")
+			}
+			action := "prune"
+			if running {
+				action = "sync"
+			}
+			resp, err := sendProxyControl(st.ControlSocket, proxyControlRequest{Action: action, Workspaces: []string{"e2e"}, Config: proxyConfigPath(), Reload: true})
+			if err != nil || resp.Error != "" || resp.Stopped == running {
+				t.Fatalf("%s after removing the app with desktop running = %t: %+v, %v", action, running, resp, err)
+			}
+		})
+	}
+}
+
 func TestProxyPruneKeepsRoutesAndSyncRejectsOtherConfig(t *testing.T) {
 	run, _ := startProxyRunArgs(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "hello")
