@@ -512,7 +512,8 @@ var harnesses = []Harness{
 		// .pi extensions, settings and MCP servers without the trust prompt.
 		DefaultArgs: []string{"--approve"},
 		// PI_OFFLINE keeps pi on the model data it ships and turns off the
-		// pi.dev model catalog, the version check and package installs.
+		// pi.dev model catalog, the version check and automatic package
+		// installs and updates.
 		Env: []string{"PI_OFFLINE=1"},
 		// ~/.pi/agent holds settings, auth.json, sessions and trust decisions.
 		State: []StateDir{{Name: "pi", Path: "/home/agent/.pi"}},
