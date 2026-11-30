@@ -22,6 +22,8 @@ import (
 	"github.com/moby/moby/api/types/jsonstream"
 	dockerclient "github.com/moby/moby/client"
 	"github.com/moby/moby/client/pkg/jsonmessage"
+
+	"github.com/seznam/jailoc/internal/logging"
 )
 
 // cleanCachesArg is set to 1 when jailoc builds its own Dockerfiles with the
@@ -124,6 +126,9 @@ func displayBuildKitStream(ctx context.Context, r io.Reader) error {
 	if err != nil {
 		return fmt.Errorf("create build progress display: %w", err)
 	}
+	// The display redraws stderr until the stream ends; the terminal log
+	// stream stays quiet meanwhile. The log file and Tee keep their records.
+	defer logging.MuteTerminal()()
 	statuses := make(chan *bkclient.SolveStatus)
 	finished := map[string]bool{}
 	displayDone := make(chan error, 1)

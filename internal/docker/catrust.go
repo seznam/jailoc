@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"regexp"
 	"runtime"
@@ -777,7 +778,7 @@ func prepareCADockerfile(ctx context.Context, cli dockerclient.APIClient, docker
 	// values at the end of the stage, inherited by descendant stages.
 	stageDefaults := make(map[string]map[string]bool)
 	stageEnv := make(map[string]map[string]string)
-	for _, fl := range plan.flow {
+	for i, fl := range plan.flow {
 		var endDefaults map[string]bool
 		var endEnv map[string]string
 		if fl.external {
@@ -787,6 +788,7 @@ func prepareCADockerfile(ctx context.Context, cli dockerclient.APIClient, docker
 			// A file source never runs a command, so it needs no Debian base,
 			// but its ONBUILD triggers would still run.
 			if !fl.fileSourceOnly {
+				slog.DebugContext(ctx, "checking stage base for Debian/Ubuntu", "stage", st.name, "from_line", st.fromEndLine, "final", i == len(plan.flow)-1)
 				if err := checkDebianBase(ctx, cli, st); err != nil {
 					return nil, err
 				}
@@ -805,6 +807,7 @@ func prepareCADockerfile(ctx context.Context, cli dockerclient.APIClient, docker
 				baseEnv = inspect.Config.Env
 			}
 			if fl.fileSourceOnly {
+				slog.DebugContext(ctx, "skipping CA trust install, stage only supplies files", "stage", st.name, "from_line", st.fromEndLine)
 				continue
 			}
 			explicit, inherited := splitBaseCAEnv(baseEnv)
