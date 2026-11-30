@@ -68,14 +68,14 @@ After=systemd-resolved.service
 
 [Service]
 Type=simple
-ExecStartPre=/bin/sh -c 'if /usr/sbin/ip link show jailoc0 >/dev/null 2>&1; then /usr/sbin/ip -d -o link show jailoc0 2>/dev/null | grep " dummy " | grep -q "alias jailoc-proxy-dns" || { echo "jailoc0 exists and was not created by jailoc" >&2; exit 1; }; else /usr/sbin/ip link add jailoc0 type dummy && /usr/sbin/ip link set jailoc0 alias jailoc-proxy-dns; fi'
+ExecStartPre=/bin/sh -c 'if /usr/sbin/ip link show jailoc0 >/dev/null 2>&1; then /usr/sbin/ip -d link show jailoc0 2>/dev/null | grep -q "^    dummy " && /usr/sbin/ip -d link show jailoc0 2>/dev/null | grep -qx "    alias jailoc-proxy-dns" || { echo "jailoc0 exists and was not created by jailoc" >&2; exit 1; }; else /usr/sbin/ip link add jailoc0 type dummy && /usr/sbin/ip link set jailoc0 alias jailoc-proxy-dns; fi'
 ExecStartPre=/usr/sbin/ip addr replace 169.254.53.53/32 dev jailoc0
 ExecStartPre=/usr/sbin/ip link set jailoc0 up
 ExecStartPre=/usr/bin/resolvectl default-route jailoc0 no
 ExecStartPre=/usr/bin/resolvectl domain jailoc0 ~jailoc.local
 ExecStartPre=/usr/bin/resolvectl dns jailoc0 127.0.0.1:5399
 ExecStart=/usr/local/libexec/jailoc-listener-broker --uid 1000 --http-port 8080 --https-port 8443
-ExecStopPost=-/bin/sh -c 'if /usr/sbin/ip -d -o link show jailoc0 2>/dev/null | grep " dummy " | grep -q "alias jailoc-proxy-dns"; then /usr/sbin/ip link del jailoc0; fi'
+ExecStopPost=/bin/sh -c 'if /usr/sbin/ip link show jailoc0 >/dev/null 2>&1; then if /usr/sbin/ip -d link show jailoc0 2>/dev/null | grep -q "^    dummy " && /usr/sbin/ip -d link show jailoc0 2>/dev/null | grep -qx "    alias jailoc-proxy-dns"; then /usr/sbin/ip link del jailoc0; fi; elif /usr/sbin/ip link show jailoc0 2>&1 | grep -q "does not exist"; then :; else echo "jailoc: cannot tell whether the DNS link exists; leaving it" >&2; exit 1; fi'
 Restart=always
 RestartSec=1
 

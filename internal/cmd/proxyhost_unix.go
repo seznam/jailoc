@@ -432,10 +432,11 @@ const proxyDNSCacheFlush = "dscacheutil -flushcache || true\nkillall -HUP mDNSRe
 
 // proxyDropDNSLink removes the DNS link of an earlier unit when it is still
 // there: the service unit removes its own link when it stops, but not one an
-// earlier unit created. Only a link that carries the jailoc alias is removed;
-// one jailoc did not create stays. A failed removal ends the script, so the
-// cleanup stays recorded for the next run.
-var proxyDropDNSLink = `if command -v ip >/dev/null 2>&1 && ` + proxyhost.DNSLinkOwnedCheck("ip", `"$JAILOC_DNS_LINK"`) + `; then ip link del "$JAILOC_DNS_LINK"; fi` + "\n"
+// earlier unit created. Only a link that is a dummy link with exactly the
+// jailoc alias is removed; one jailoc did not create stays. An ip that is
+// missing or cannot inspect the link, like a failed removal, ends the script,
+// so the cleanup stays recorded for the next run.
+var proxyDropDNSLink = proxyhost.DNSLinkRelease("ip", `"$JAILOC_DNS_LINK"`) + "\n"
 
 // proxyInstallScript is the privileged part of `jailoc proxy install`.
 func proxyInstallScript(steps proxyInstallSteps) string {

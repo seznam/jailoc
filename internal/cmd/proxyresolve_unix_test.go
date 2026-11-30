@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,7 +57,7 @@ func TestProxyInstallLinuxResolvedUsesDNSLink(t *testing.T) {
 		"exists and was not created by jailoc",
 		"ExecStartPre=" + resolvTestResolvectl + " dns jailoc0 127.0.0.1:5399\n",
 		"ExecStartPre=" + resolvTestResolvectl + " domain jailoc0 ~jailoc.local\n",
-		"ExecStopPost=-/bin/sh -c 'if " + resolvTestIP + " -d -o link show jailoc0",
+		"ExecStopPost=/bin/sh -c 'if " + resolvTestIP + " link show jailoc0",
 		"ExecStart=/usr/local/libexec/jailoc-listener-broker --uid 501 --http-port 80 --https-port 443\n",
 	} {
 		if !strings.Contains(unit, want) {
@@ -551,37 +552,76 @@ func TestProxyDNSCacheFlushIsBestEffort(t *testing.T) {
 }
 
 func TestProxyDropDNSLinkOnlyRemovesJailocLink(t *testing.T) {
-	const owned = "7: jailoc0: <BROADCAST,NOARP,UP,LOWER_UP> mtu 1500 qdisc noqueue state UNKNOWN\\    link/ether 00:00:00:00:00:00 brd ff:ff:ff:ff:ff:ff promiscuity 0 dummy addrgenmode eui64\\    alias jailoc-proxy-dns"
-	const foreign = "7: jailoc0: <BROADCAST,NOARP,UP,LOWER_UP> mtu 1500 qdisc noqueue state UNKNOWN\\    link/ether 00:00:00:00:00:00 brd ff:ff:ff:ff:ff:ff promiscuity 0 vxlan id 7"
+	details := func(kind, alias string) string {
+		s := "7: jailoc0: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\n" +
+			"    link/ether 4e:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff promiscuity 0 minmtu 0 maxmtu 0 \n" +
+			"    " + kind + " addrgenmode eui64 numtxqueues 1 numrxqueues 1 \n"
+		if alias != "" {
+			s += "    alias " + alias + "\n"
+		}
+		return s
+	}
+	const (
+		absentErr = `Device "jailoc0" does not exist.`
+		otherErr  = "RTNETLINK answers: Operation not permitted"
+	)
 	for _, tc := range []struct {
-		name    string
-		show    string // output of ip -d -o link show; empty when the link is absent
-		delExit int
-		wantDel bool
-		wantErr bool
+		name     string
+		show     string // stdout of ip -d link show
+		showErr  string // stderr of ip link show; non-empty means it fails
+		delExit  int
+		noIP     bool
+		wantDel  bool
+		wantErr  bool
+		wantNote string // text the error output must contain
 	}{
-		{"jailoc link is removed", owned, 0, true, false},
-		{"foreign link stays", foreign, 0, false, false},
-		{"absent link", "", 0, false, false},
-		{"failed removal ends the script", owned, 1, true, true},
+		{name: "jailoc link is removed", show: details("dummy", "jailoc-proxy-dns"), wantDel: true},
+		{name: "absent link", showErr: absentErr},
+		{name: "foreign link stays", show: details("vxlan id 7", "")},
+		{name: "alias with the jailoc alias as a suffix stays", show: details("dummy", "other jailoc-proxy-dns")},
+		{name: "alias with the jailoc alias as a prefix stays", show: details("dummy", "jailoc-proxy-dns-other")},
+		{name: "jailoc alias on another kind stays", show: details("vxlan id 7", "jailoc-proxy-dns")},
+		{name: "dummy without the alias stays", show: details("dummy", "")},
+		{name: "failed removal ends the script", show: details("dummy", "jailoc-proxy-dns"), delExit: 1, wantDel: true, wantErr: true},
+		{name: "inspection error ends the script", showErr: otherErr, wantErr: true, wantNote: "cannot tell whether"},
+		{name: "missing ip ends the script", noIP: true, wantErr: true, wantNote: "cannot tell whether"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubDir := shortTempDir(t, "dl")
 			logPath := filepath.Join(stubDir, "log")
-			showExit := 0
-			if tc.show == "" {
-				showExit = 1
-			}
-			stub := fmt.Sprintf("#!/bin/sh\necho \"ip $*\" >> %q\ncase \"$*\" in\n*\"link show\"*) printf '%%s\\n' %q; exit %d;;\n*\"link del\"*) exit %d;;\nesac\n", logPath, tc.show, showExit, tc.delExit)
-			if err := os.WriteFile(filepath.Join(stubDir, "ip"), []byte(stub), 0o755); err != nil { //nolint:gosec // G306: test stub command
-				t.Fatal(err)
+			path := stubDir
+			if tc.noIP {
+				grep, err := exec.LookPath("grep")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(grep, filepath.Join(stubDir, "grep")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				probe := "exit 0"
+				if tc.showErr != "" {
+					probe = fmt.Sprintf("echo %q >&2; exit 1", tc.showErr)
+				}
+				detailsPath := filepath.Join(stubDir, "details")
+				if err := os.WriteFile(detailsPath, []byte(tc.show), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				stub := fmt.Sprintf("#!/bin/sh\necho \"ip $*\" >> %q\ncase \"$*\" in\n*\"-d link show\"*) cat %q; exit 0;;\n*\"link show\"*) %s;;\n*\"link del\"*) exit %d;;\nesac\n", logPath, detailsPath, probe, tc.delExit)
+				if err := os.WriteFile(filepath.Join(stubDir, "ip"), []byte(stub), 0o755); err != nil { //nolint:gosec // G306: test stub command
+					t.Fatal(err)
+				}
+				path += string(os.PathListSeparator) + "/usr/bin:/bin"
 			}
 			out, err := runHelperScript(t, proxyDropDNSLink, map[string]string{
-				"PATH":            stubDir + string(os.PathListSeparator) + "/usr/bin:/bin",
+				"PATH":            path,
 				"JAILOC_DNS_LINK": "jailoc0",
 			})
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("script error = %v, want error %v\n%s", err, tc.wantErr, out)
+			}
+			if tc.wantNote != "" {
+				assertContains(t, out, tc.wantNote)
 			}
 			logged, _ := os.ReadFile(logPath) //nolint:gosec // G304: log file in a test directory; a missing log means ip never ran
 			if got := strings.Contains(string(logged), "ip link del jailoc0"); got != tc.wantDel {

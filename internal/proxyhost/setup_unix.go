@@ -48,9 +48,30 @@ const (
 
 // DNSLinkOwnedCheck is a shell condition, for an ip command named by ip and
 // a link named by link (both shell words), that holds when the link exists,
-// is a dummy link and carries DNSLinkAlias.
+// is a dummy link and carries exactly DNSLinkAlias. The kind and the alias are
+// each read from their own line of `ip -d link show`: the kind line starts
+// with the kind, the alias line is "alias " plus the whole alias, so a longer
+// alias that merely contains DNSLinkAlias, or a link of another kind that has
+// it, does not match. The condition is false when ip cannot inspect the link;
+// callers that must tell that from a foreign link probe it first (see
+// DNSLinkRelease).
 func DNSLinkOwnedCheck(ip, link string) string {
-	return ip + " -d -o link show " + link + ` 2>/dev/null | grep " dummy " | grep -q "alias ` + DNSLinkAlias + `"`
+	show := ip + " -d link show " + link + " 2>/dev/null | "
+	return show + `grep -q "^    dummy " && ` + show + `grep -qx "    alias ` + DNSLinkAlias + `"`
+}
+
+// DNSLinkRelease is a shell script, for an ip command named by ip and a link
+// named by link (both shell words), that deletes the link when
+// DNSLinkOwnedCheck holds, leaves it alone when it is absent or foreign, and
+// exits 1 when it cannot tell whether the link exists (ip missing or failing
+// for any reason other than "does not exist"), so that the cleanup is never
+// taken as done on an inspection error. It uses neither $ nor %, which systemd
+// would expand, nor a backslash or single quote.
+func DNSLinkRelease(ip, link string) string {
+	return "if " + ip + " link show " + link + " >/dev/null 2>&1; then " +
+		"if " + DNSLinkOwnedCheck(ip, link) + "; then " + ip + " link del " + link + "; fi; " +
+		"elif " + ip + " link show " + link + ` 2>&1 | grep -q "does not exist"; then :; ` +
+		`else echo "jailoc: cannot tell whether the DNS link exists; leaving it" >&2; exit 1; fi`
 }
 
 // resolverMarker is the first line of the resolver file jailoc writes, so
@@ -294,7 +315,9 @@ func renderSystemdUnit(helperPath string, uid uint32, portArgs []string, dns *Sy
 	}
 	b.WriteString("ExecStart=" + strings.Join(append([]string{helperPath, "--uid", strconv.FormatUint(uint64(uid), 10)}, portArgs...), " ") + "\n")
 	if dns != nil {
-		b.WriteString("ExecStopPost=-/bin/sh -c 'if " + DNSLinkOwnedCheck(dns.IPPath, DNSLinkName) + "; then " + dns.IPPath + " link del " + DNSLinkName + "; fi'\n")
+		// No leading "-": a link that cannot be inspected must fail the stop,
+		// not look cleaned up.
+		b.WriteString("ExecStopPost=/bin/sh -c '" + DNSLinkRelease(dns.IPPath, DNSLinkName) + "'\n")
 	}
 	b.WriteString("Restart=always\n")
 	b.WriteString("RestartSec=1\n")
