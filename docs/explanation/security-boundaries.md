@@ -34,7 +34,8 @@ libkrun's virtio-fs server doesn't confine file requests to the shared directori
 - **Linux.** jailoc runs the VMM process under Landlock with access only to:
     - the VM runtime,
     - `/dev/kvm` and the null and random devices,
-    - the VM's root filesystem, data directory and disks,
+    - the VM's root filesystem, guest data share and disks,
+    - the runner log and console pipe individually, not their parent directory,
     - the image's EROFS layer files (read-only),
     - the declared shares.
 

@@ -30,7 +30,7 @@ Each workspace boots its own VM with its own kernel. Your project directories ar
 
 ## Installation
 
-**Requirements:** macOS on Apple Silicon, or Linux amd64 (arm64 experimental) with read-write access to `/dev/kvm` and Landlock (Linux 5.19 or later). Docker Engine is optional: by default jailoc builds images with it when it's running and in a builder VM otherwise. Upgrading an existing installation? See the [upgrade guide](https://seznam.github.io/jailoc/how-to/migrate-from-v1/).
+**Requirements:** macOS on Apple Silicon, or Linux amd64 (arm64 experimental) with read-write access to `/dev/kvm` and Landlock ABI 3 or later (Linux 6.2+). Docker Engine is optional: by default jailoc builds images with it when it's running and in a builder VM otherwise. Upgrading an existing installation? See the [upgrade guide](https://seznam.github.io/jailoc/how-to/migrate-from-v1/).
 
 ### Homebrew
 
