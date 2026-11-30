@@ -41,7 +41,7 @@ To watch the steps as they run, add `-v` to the command. Each extra `v` raises t
 jailoc up <workspace> -vv
 ```
 
-`-v` prints major steps with timings and the image builder choice, `-vv` adds debug output including the CA stage checks, and `-vvv` adds trace output including the supervisor lifecycle. The flag doesn't stream the logs of the detached workspace supervisor or the guest; read those with `jailoc logs`, which covers the workspace VM only. The builder VM keeps separate logs; see [Builder VM disk is full](#builder-vm-disk-is-full) for their paths. `--version` prints the version, with `-V` as its short form.
+`-v` shows major steps, timings, the image builder choice and when VM supervisors start, become ready or begin stopping. `-vv` adds debug details such as CA stage checks and why a supervisor was reused, restarted or didn't become ready. `-vvv` adds trace details such as SIGTERM delivery. For the detached logs, use `jailoc logs` as described below. `--version` prints the version, with `-V` as its short form.
 
 ### Read the workspace logs
 
@@ -50,7 +50,7 @@ jailoc logs <workspace>
 jailoc logs -f <workspace>   # follow
 ```
 
-The output starts with the records of the workspace's last `jailoc up` (`up.log`), followed by the supervisor and guest console logs with the boot timings.
+The output starts with the workspace's last `jailoc up` (`up.log`), followed by the builder supervisor log, the workspace supervisor log and the workspace guest console log, when available. Builder lines start with `[shared builder] ` or, for an `isolated_build` workspace, `[builder] `. The shared builder log can come from another workspace's build. For the builder's guest console, see [Builder VM disk is full](#builder-vm-disk-is-full).
 
 ### Find the VM state files
 
@@ -287,7 +287,7 @@ See the [Image resolution reference](../reference/image-resolution.md).
 
 **Symptom:** a build in a builder VM fails with `no space left on device`, or `jailoc up` fails while the builder VM starts, naming the builder's console log.
 
-**Diagnose:** the builder VM keeps its own logs, separate from `jailoc logs`, which covers workspaces only:
+**Diagnose:** `jailoc logs` prints the builder's supervisor log. The builder's guest console and state file are separate files:
 
 | Builder | Directory |
 |---------|-----------|
