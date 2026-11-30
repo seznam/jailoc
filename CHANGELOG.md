@@ -1,5 +1,37 @@
 # Changelog
 
+## [2.11.1](https://github.com/seznam/jailoc/compare/v2.11.0...v2.11.1) (2026-11-30)
+
+
+### Features
+
+* **builder:** explain backend selection and cleanup ([e785b1d](https://github.com/seznam/jailoc/commit/e785b1d8c724832952391899e79746e0791df99c))
+* **cli:** add progressive stderr verbosity ([bff01e9](https://github.com/seznam/jailoc/commit/bff01e9a6d5aa3cc3e93f008932495b31cfc985f))
+* **docker:** explain CA checks without duplicating build progress ([412cc59](https://github.com/seznam/jailoc/commit/412cc595f4287f1e6d84e30eeb2b2643ecd068b9))
+* **logs:** include the builder supervisor log ([17e32fe](https://github.com/seznam/jailoc/commit/17e32fe9e938a8ee0dfed4fe2afa030837e211ab))
+* **vm:** explain supervisor lifecycle with verbose logs ([cf1a5b1](https://github.com/seznam/jailoc/commit/cf1a5b18f0b27b7a5a39e982ffec4ccc9ca892a3))
+
+
+### Bug Fixes
+
+* **builder:** report image pull failures with builder context ([4e92955](https://github.com/seznam/jailoc/commit/4e92955b510044d3cdf747b3decb6ec023125542))
+* **builder:** report image pull failures with builder context ([cb448ec](https://github.com/seznam/jailoc/commit/cb448ec99d659bde9efdc5e53a74bb357dc3588d))
+* **docker:** skip build CA injection in file-only source stages ([1b6cf63](https://github.com/seznam/jailoc/commit/1b6cf637ccbe40c25a06586664080257ebac0c82))
+* **docker:** support file-only stages with build CA forwarding ([5deab44](https://github.com/seznam/jailoc/commit/5deab444bcc5a796cc934762391e328750bb31ab))
+
+
+### Documentation
+
+* **builder:** explain how to diagnose registry pull failures ([e40a230](https://github.com/seznam/jailoc/commit/e40a230f2e9913944d22a5e86ecc2b3a3397456f))
+* **cli:** describe supervisor diagnostics and builder logs ([8c1c602](https://github.com/seznam/jailoc/commit/8c1c602b24ac00253e2f0573b61aea4819aa288f))
+* **cli:** document verbosity and version flags ([f04f66b](https://github.com/seznam/jailoc/commit/f04f66b799bfc32fbb84ff5e9ed7855644909c3b))
+* **images:** explain the build CA exception for file sources ([302ba30](https://github.com/seznam/jailoc/commit/302ba3018dd230cc4b84a60837f595c0746e48f4))
+
+
+### Miscellaneous
+
+* release 2.11.1 ([95a3b8e](https://github.com/seznam/jailoc/commit/95a3b8e6d9514dee81b247d2d4be3295532663fc))
+
 ## [2.11.0](https://github.com/seznam/jailoc/compare/v2.10.1...v2.11.0) (2026-11-29)
 
 
