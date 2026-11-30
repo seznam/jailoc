@@ -64,7 +64,7 @@ func caFrontendSupportsSecrets(syntax string) bool {
 	return err == nil && minor >= 3
 }
 
-// caStage is an external build stage that receives the CA trust steps.
+// caStage describes an external build stage for base image checks and CA injection.
 type caStage struct {
 	// fromEndLine is the 1-based last line of the stage's FROM instruction.
 	fromEndLine int
@@ -78,7 +78,7 @@ type caStage struct {
 
 // caPlan is the CA trust plan of a Dockerfile.
 type caPlan struct {
-	// stages are the external stages that get CA trust.
+	// stages are all external stages, including those that only provide files.
 	stages []caStage
 	// images are the deduplicated external images the build pulls, in order
 	// of appearance.
@@ -111,6 +111,11 @@ type caStageFlow struct {
 	fromEndLine int
 	// commands are the parsed instructions of the stage.
 	commands []instructions.Command
+	// fileSourceOnly is true for an external stage that is only a FROM, serves
+	// as a COPY --from or RUN --mount from= source and is neither inherited by
+	// another FROM nor the final stage: it provides files and never runs, so it
+	// gets no CA trust steps.
+	fileSourceOnly bool
 }
 
 // lexEnv is a shell.EnvGetter over a map.
@@ -137,9 +142,13 @@ type caPlanner struct {
 	// known are the aliases of the stages visited so far; a FROM can inherit
 	// only from these.
 	known map[string]bool
-	// allStages are the aliases of all stages, including later ones: BuildKit
-	// resolves COPY --from and RUN --mount from= against any stage.
-	allStages map[string]bool
+	// allStages maps the aliases of all stages, including later ones, to their
+	// index: BuildKit resolves COPY --from and RUN --mount from= against any
+	// stage.
+	allStages map[string]int
+	// fileSources are the indexes of the stages that COPY --from or RUN --mount
+	// from= name as a source.
+	fileSources map[int]bool
 	// runFlags are the flags of the RUN instructions, by the 1-based first
 	// line of the instruction.
 	runFlags map[int][]string
@@ -170,13 +179,14 @@ func planCATrust(dockerfile []byte, buildArgs map[string]*string) (caPlan, error
 			"BUILDARCH":      runtime.GOARCH,
 			"TARGETARCH":     runtime.GOARCH,
 		},
-		known:     make(map[string]bool),
-		allStages: make(map[string]bool),
-		runFlags:  runFlagsByLine(res.AST),
+		known:       make(map[string]bool),
+		allStages:   make(map[string]int),
+		fileSources: make(map[int]bool),
+		runFlags:    runFlagsByLine(res.AST),
 	}
-	for _, st := range stages {
+	for i, st := range stages {
 		if st.Name != "" {
-			p.allStages[strings.ToLower(st.Name)] = true
+			p.allStages[strings.ToLower(st.Name)] = i
 		}
 	}
 	for _, a := range metaArgs {
@@ -193,7 +203,25 @@ func planCATrust(dockerfile []byte, buildArgs map[string]*string) (caPlan, error
 			return caPlan{}, err
 		}
 	}
+	p.markFileSourceOnly()
 	return p.plan, nil
+}
+
+// markFileSourceOnly sets fileSourceOnly on the flow of every external stage
+// that is a bare FROM used as a file source and that no other stage builds on.
+func (p *caPlanner) markFileSourceOnly() {
+	flow := p.plan.flow
+	parents := make(map[string]bool, len(flow))
+	for _, fl := range flow {
+		if !fl.external {
+			parents[strings.ToLower(fl.base)] = true
+		}
+	}
+	// The final stage is the build target and never a donor.
+	for i := range len(flow) - 1 {
+		fl := &flow[i]
+		fl.fileSourceOnly = fl.external && len(fl.commands) == 0 && p.fileSources[i] && !parents[fl.alias]
+	}
 }
 
 // argValue returns the value an ARG instruction gives its variable: the build
@@ -298,7 +326,7 @@ func (p *caPlanner) addStage(index int, st instructions.Stage) error {
 				env[kv.Key] = v
 			}
 		case *instructions.CopyCommand:
-			if err := p.addFrom(name, c.From, env); err != nil {
+			if err := p.addFrom(name, c.From, env, true); err != nil {
 				return err
 			}
 		case *instructions.RunCommand:
@@ -376,7 +404,7 @@ func (p *caPlanner) addMounts(stage string, c *instructions.RunCommand, env lexE
 		if err != nil {
 			return fmt.Errorf("stage %q: cannot resolve RUN --mount from=%s: %w; ca_bundle forwarding needs resolvable images: give the ARG a default or a build argument, or set ca_bundle = false", stage, from, err)
 		}
-		if err := p.addFrom(stage, got, env); err != nil {
+		if err := p.addFrom(stage, got, env, false); err != nil {
 			return err
 		}
 	}
@@ -426,8 +454,10 @@ func splitMountFields(spec string) []string {
 }
 
 // addFrom records the image a COPY --from or RUN --mount from= names, unless
-// it names a stage.
-func (p *caPlanner) addFrom(stage, ref string, env lexEnv) error {
+// it names a stage, which it then marks as a file source. Only COPY --from
+// (byIndex) takes a stage index; RUN --mount from= takes a stage name or an
+// image.
+func (p *caPlanner) addFrom(stage, ref string, env lexEnv, byIndex bool) error {
 	if ref == "" {
 		return nil
 	}
@@ -435,7 +465,16 @@ func (p *caPlanner) addFrom(stage, ref string, env lexEnv) error {
 	if err != nil {
 		return fmt.Errorf("stage %q: cannot resolve --from=%s: %w; ca_bundle forwarding needs resolvable images: give the ARG a default or a build argument, or set ca_bundle = false", stage, ref, err)
 	}
-	if got == "" || p.allStages[strings.ToLower(got)] || isStageIndex(got) || strings.EqualFold(got, "scratch") {
+	if idx, ok := p.allStages[strings.ToLower(got)]; ok {
+		p.fileSources[idx] = true
+		return nil
+	}
+	if byIndex && isStageIndex(got) {
+		idx, _ := strconv.Atoi(got)
+		p.fileSources[idx] = true
+		return nil
+	}
+	if got == "" || isStageIndex(got) || strings.EqualFold(got, "scratch") {
 		return nil
 	}
 	p.addImage(got)
@@ -745,8 +784,12 @@ func prepareCADockerfile(ctx context.Context, cli dockerclient.APIClient, docker
 			st := ext[fl.fromEndLine]
 			// Every external stage is checked, even one BuildKit would never
 			// run, so the result doesn't depend on which stages the build reaches.
-			if err := checkDebianBase(ctx, cli, st); err != nil {
-				return nil, err
+			// A file source never runs a command, so it needs no Debian base,
+			// but its ONBUILD triggers would still run.
+			if !fl.fileSourceOnly {
+				if err := checkDebianBase(ctx, cli, st); err != nil {
+					return nil, err
+				}
 			}
 			inspect, err := cli.ImageInspect(ctx, st.base)
 			if err != nil {
@@ -760,6 +803,9 @@ func prepareCADockerfile(ctx context.Context, cli dockerclient.APIClient, docker
 				}
 				baseUser = inspect.Config.User
 				baseEnv = inspect.Config.Env
+			}
+			if fl.fileSourceOnly {
+				continue
 			}
 			explicit, inherited := splitBaseCAEnv(baseEnv)
 			baseEnvMap := make(map[string]string, len(baseEnv))
