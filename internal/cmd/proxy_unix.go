@@ -721,7 +721,8 @@ func (i *proxyInstance) routesFor(proxyRoutes []workspace.ProxyRoute) []proxy.Ro
 		pr := proxy.Route{Host: proxyHost(r.Name, i.target.ws.Name), Dial: route.dialContext, Auth: r.Auth, DisableRedirect: !r.Redirect, Generation: i.gen}
 		if r.Name == config.DesktopRouteName {
 			// Selkies names itself; the tab and an installed app carry the workspace.
-			pr.App = &proxy.WebApp{Name: "jailoc " + i.target.ws.Name, Icon: embed.DesktopIcon()}
+			// Its page links the favicon and the Apple touch icon directly.
+			pr.App = &proxy.WebApp{Name: "jailoc " + i.target.ws.Name, Icon: embed.DesktopIcon(), IconPaths: []string{"/icon.png", "/icon-512.png"}}
 		}
 		out = append(out, pr)
 	}

@@ -103,9 +103,15 @@ func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, start, http.StatusSeeOther)
 		return
 	}
-	if route.App != nil && r.URL.Path == manifestPath && upgrade == "" {
-		serveAsset(w, r, "application/manifest+json", route.App.manifest())
-		return
+	if route.App != nil && upgrade == "" {
+		if r.URL.Path == manifestPath {
+			serveAsset(w, r, "application/manifest+json", route.App.manifest())
+			return
+		}
+		if slices.Contains(route.App.IconPaths, r.URL.Path) {
+			serveAsset(w, r, "image/png", route.App.Icon)
+			return
+		}
 	}
 	if route.StaticBody != "" {
 		serveStatic(w, r, route, upgrade)

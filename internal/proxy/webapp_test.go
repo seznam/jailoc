@@ -18,7 +18,7 @@ func TestWebAppManifestAndIcon(t *testing.T) {
 		_, _ = io.WriteString(w, `{"name":"Selkies"}`)
 	}), func(g *Server) {
 		r := g.routes[hostA]
-		r.App = &WebApp{Name: "jailoc ws-one", Icon: icon}
+		r.App = &WebApp{Name: "jailoc ws-one", Icon: icon, IconPaths: []string{"/favicon.png"}}
 		g.routes[hostA] = r
 	})
 	clientA, clientB := x.client(t, hostA), x.client(t, hostB)
@@ -51,8 +51,9 @@ func TestWebAppManifestAndIcon(t *testing.T) {
 	if got := request(t, clientA, newRequest(t, "GET", hostA, manifestPath), 303).Header.Get("Location"); got != "/.jailoc/login" {
 		t.Errorf("unauthenticated manifest redirects to %q", got)
 	}
+	cookieA := loginCookie(t, x, hostA)
 	req := newRequest(t, "GET", hostA, manifestPath)
-	req.AddCookie(loginCookie(t, x, hostA))
+	req.AddCookie(cookieA)
 	res = request(t, clientA, req, 200)
 	if got := res.Header.Get("Content-Type"); got != "application/manifest+json" {
 		t.Errorf("manifest Content-Type %q", got)
@@ -64,17 +65,32 @@ func TestWebAppManifestAndIcon(t *testing.T) {
 	if m.Name != "jailoc ws-one" || m.ShortName != "jailoc ws-one" || m.StartURL != "." || len(m.Icons) != 1 || m.Icons[0].Src != appIconPath {
 		t.Errorf("manifest %+v", m)
 	}
+
+	// The page's own icon paths sit behind the login too.
+	request(t, clientA, newRequest(t, "GET", hostA, "/favicon.png"), 303)
+	req = newRequest(t, "GET", hostA, "/favicon.png")
+	req.AddCookie(cookieA)
+	res = request(t, clientA, req, 200)
+	if got := res.Header.Get("Content-Type"); got != "image/png" {
+		t.Errorf("favicon Content-Type %q", got)
+	}
+	if b := body(t, res); !bytes.Equal(b, icon) {
+		t.Errorf("favicon body %q", b)
+	}
 	if n := upstream.Load(); n != 0 {
 		t.Fatalf("upstream dialed %d times for the app assets", n)
 	}
 
-	// A route without an app proxies its manifest.
-	req = newRequest(t, "GET", hostB, manifestPath)
-	req.AddCookie(loginCookie(t, x, hostB))
-	if b := body(t, request(t, clientB, req, 200)); string(b) != `{"name":"Selkies"}` {
-		t.Errorf("proxied manifest %q", b)
+	// A route without an app proxies its manifest and icons.
+	cookieB := loginCookie(t, x, hostB)
+	for _, path := range []string{manifestPath, "/favicon.png"} {
+		req = newRequest(t, "GET", hostB, path)
+		req.AddCookie(cookieB)
+		if b := body(t, request(t, clientB, req, 200)); string(b) != `{"name":"Selkies"}` {
+			t.Errorf("proxied %s %q", path, b)
+		}
 	}
-	if n := upstream.Load(); n != 1 {
-		t.Errorf("upstream dialed %d times, want 1", n)
+	if n := upstream.Load(); n != 2 {
+		t.Errorf("upstream dialed %d times, want 2", n)
 	}
 }

@@ -14,6 +14,9 @@ type WebApp struct {
 	Name string
 	// Icon is a 512x512 PNG image.
 	Icon []byte
+	// IconPaths are the paths the upstream page links its own icons at, such
+	// as its favicon. The proxy answers them with Icon after the route's login.
+	IconPaths []string
 }
 
 const (

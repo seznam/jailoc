@@ -411,8 +411,8 @@ func TestProxyDesktopRouteNamesItsWebApp(t *testing.T) {
 	for _, r := range routes {
 		switch r.Host {
 		case "desktop.ws.jailoc.local":
-			if r.App == nil || r.App.Name != "jailoc ws" || !bytes.Equal(r.App.Icon, embed.DesktopIcon()) {
-				t.Errorf("desktop route app = %+v, want jailoc ws with the desktop icon", r.App)
+			if r.App == nil || r.App.Name != "jailoc ws" || !bytes.Equal(r.App.Icon, embed.DesktopIcon()) || !slices.Equal(r.App.IconPaths, []string{"/icon.png", "/icon-512.png"}) {
+				t.Errorf("desktop route app = %+v, want jailoc ws with the desktop icon at Selkies' icon paths", r.App)
 			}
 		default:
 			if r.App != nil {
