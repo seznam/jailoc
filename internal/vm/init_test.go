@@ -867,6 +867,9 @@ func TestInitRunDockerd(t *testing.T) {
 		if index(calls, "dockerd", cfg, "--data-root "+filepath.Join(h.root, "docker")) < 0 {
 			t.Errorf("dockerd not started with the generated config:\n%s", strings.Join(calls, "\n"))
 		}
+		if index(calls, "dockerd", "--firewall-backend=nftables --allow-direct-routing") < 0 {
+			t.Errorf("dockerd not started without per-container direct access rules:\n%s", strings.Join(calls, "\n"))
+		}
 		if index(calls, "df -k") < 0 || index(calls, "df -i") < 0 || !strings.Contains(out, "after dockerd exit") {
 			t.Errorf("block and inode usage not logged after the exit:\n%s", out)
 		}
