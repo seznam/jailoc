@@ -31,6 +31,7 @@ vars:
   RUNTIME_KEY:
     sh: echo "{{.GO_MICROVM_REV}} $(cat scripts/vm-runtime/*.sh scripts/vm-runtime/libkrun-patches/*.patch | git hash-object --stdin)"
   RUNTIME_STAMP: build/runtime-{{.PLATFORM}}.stamp
+  INIT_STAMP: build/libkrun-init.stamp
 
 tasks:
   default:
@@ -87,14 +88,21 @@ tasks:
 
   init:
     desc: Build libkrun's musl guest init for the pinned libkrun release
+    vars:
+      # Identifies the init's build inputs (Alpine image, compiler flags,
+      # libkrun pin); the init is rebuilt when it changes.
+      INIT_KEY:
+        sh: cat scripts/vm-runtime/build-init.sh scripts/vm-runtime/libkrun-source.sh | git hash-object --stdin
     status:
       - test -s {{.INIT_DIR}}/init.krun
       - test "$(grep '^LIBKRUN_VERSION=' {{.INIT_DIR}}/init.env 2>/dev/null)" = "$(grep '^LIBKRUN_VERSION=' {{.GO_MICROVM_DIR}}/versions.env)"
+      - test "$(cat {{.INIT_STAMP}} 2>/dev/null)" = "{{.INIT_KEY}}"
     cmds:
       - scripts/vm-runtime/build-init.sh {{.GO_MICROVM_DIR}} {{.INIT_DIR}}
+      - echo "{{.INIT_KEY}}" > {{.INIT_STAMP}}
 
   clean:
     desc: Remove dist/jailoc, the runtime tarballs and the runtime build inputs
     cmds:
-      - rm -f dist/jailoc {{.RUNTIME_DIR}}/runtime.tar.gz {{.RUNTIME_DIR}}/firmware.tar.gz {{.RUNTIME_STAMP}}
+      - rm -f dist/jailoc {{.RUNTIME_DIR}}/runtime.tar.gz {{.RUNTIME_DIR}}/firmware.tar.gz {{.RUNTIME_STAMP}} {{.INIT_STAMP}}
       - rm -rf {{.GO_MICROVM_DIR}} {{.INIT_DIR}}
