@@ -11,28 +11,64 @@ import (
 	"time"
 )
 
+// Records are shaped like the kernel's /proc/PID/stat (proc_pid_stat): field 3
+// is the state, field 20 num_threads of the thread group, field 22 the start
+// time. In the plain records num_threads is 1; the others change field 20.
 func TestParseStat(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name      string
-		stat      string
-		wantState string
-		wantStart string
-		wantErr   bool
+		name        string
+		stat        string
+		wantState   string
+		wantThreads uint64
+		wantStart   string
+		wantErr     bool
 	}{
-		{"plain", "42 (sleep) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 987654 1000 100 18446744073709551615", "S", "987654", false},
-		{"zombie", "42 (true) Z 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 987654 0 0 18446744073709551615", "Z", "987654", false},
-		{"name with spaces and parentheses", "42 (a) b (c) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 555 1000 100 1", "S", "555", false},
-		{"no name", "42 S 1", "", "", true},
-		{"too few fields", "42 (x) S 1 2", "", "", true},
-		{"start time not a number", "42 (x) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 abc 1000 100 1", "", "", true},
+		{"plain", "42 (sleep) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 987654 1000 100 18446744073709551615", "S", 1, "987654", false},
+		{"zombie", "42 (true) Z 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 987654 0 0 18446744073709551615", "Z", 1, "987654", false},
+		{"zombie leader with peers", "42 (srv) Z 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 3 0 987654 0 0 18446744073709551615", "Z", 3, "987654", false},
+		{"name with spaces and parentheses", "42 (a) b (c) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 555 1000 100 1", "S", 1, "555", false},
+		{"no name", "42 S 1", "", 0, "", true},
+		{"too few fields", "42 (x) S 1 2", "", 0, "", true},
+		{"start time not a number", "42 (x) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 abc 1000 100 1", "", 0, "", true},
+		{"thread count not a number", "42 (x) Z 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 x 0 987654 0 0 1", "", 0, "", true},
+		{"thread count negative", "42 (x) Z 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 -1 0 987654 0 0 1", "", 0, "", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			state, start, err := parseStat([]byte(tt.stat))
-			if (err != nil) != tt.wantErr || state != tt.wantState || start != tt.wantStart {
-				t.Errorf("parseStat() = %q, %q, %v; want %q, %q (error %v)", state, start, err, tt.wantState, tt.wantStart, tt.wantErr)
+			got, err := parseStat([]byte(tt.stat))
+			if (err != nil) != tt.wantErr || got.state != tt.wantState || got.threads != tt.wantThreads || got.start != tt.wantStart {
+				t.Errorf("parseStat() = %q, %d, %q, %v; want %q, %d, %q (error %v)", got.state, got.threads, got.start, err, tt.wantState, tt.wantThreads, tt.wantStart, tt.wantErr)
+			}
+		})
+	}
+}
+
+// A zombie or dead leader is gone only when no other thread of its group is
+// left: the group keeps running, and keeps what the VM runner holds, until its
+// last thread exits, however long the leader waits to be reaped.
+func TestProcStatGone(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		state string
+		count uint64
+		want  bool
+	}{
+		{"running", "R", 1, false},
+		{"sleeping with peers", "S", 4, false},
+		{"zombie alone", "Z", 1, true},
+		{"dead alone", "X", 1, true},
+		{"zombie leader with peers", "Z", 2, false},
+		{"dead leader with peers", "X", 5, false},
+		{"zombie with no thread count", "Z", 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := (procStat{state: tt.state, threads: tt.count}).gone(); got != tt.want {
+				t.Errorf("gone() for state %s with %d threads = %v, want %v", tt.state, tt.count, got, tt.want)
 			}
 		})
 	}
@@ -48,7 +84,7 @@ func waitZombie(t *testing.T, pid int) {
 		if err != nil {
 			t.Fatalf("read stat of child: %v", err)
 		}
-		if state, _, err := parseStat(stat); err == nil && state == "Z" {
+		if got, err := parseStat(stat); err == nil && got.state == "Z" {
 			return
 		}
 		time.Sleep(time.Millisecond)
