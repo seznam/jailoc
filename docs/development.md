@@ -19,12 +19,13 @@ go build ./cmd/jailoc
 go generate ./internal/guestbin ./internal/brokerbin
 go build ./cmd/jailoc
 
-# Embed the VM runtime (release builds do this automatically); without it,
-# set [vm] runner and lib_dir. Needs a go-microvm checkout at the revision
-# pinned in go.mod, see the script header for other requirements.
-scripts/vm-runtime/build-init.sh /path/to/go-microvm /tmp/init
-scripts/vm-runtime/build-runtime-linux.sh /path/to/go-microvm /tmp/init internal/vm/runtimebin/linux-amd64
-go build ./cmd/jailoc
+# Build dist/jailoc for this host with jailoc-guest, the listener broker and
+# the VM runtime embedded, like a release binary (Taskfile.yml). The runtime is
+# built once from the pinned go-microvm and libkrun by scripts/vm-runtime/ and
+# rebuilt when go.mod's go-microvm revision or the scripts change. Needs
+# go-task and podman or docker; macOS also needs the Xcode command line tools,
+# Rust and curl (see the script headers).
+task
 
 # Verify all packages compile (pre-commit)
 go build ./...

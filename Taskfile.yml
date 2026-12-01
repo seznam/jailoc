@@ -1,0 +1,112 @@
+# Local build of jailoc for this host (darwin/arm64, linux/amd64 or
+# linux/arm64) with jailoc-guest, the listener broker and the VM runtime
+# (jailoc-vm-runner, libkrun, libkrunfw) embedded, like a release binary.
+#
+#   task          build dist/jailoc
+#   task clean    remove dist/jailoc, the runtime tarballs and build/ inputs
+#
+# The VM runtime is built once by the release scripts in scripts/vm-runtime/
+# (see their headers) into internal/vm/runtimebin/<os>-<arch>/ and rebuilt
+# when the go-microvm revision in go.mod or the scripts change; `task runtime
+# --force` rebuilds it anyway.
+# Requires go-task, Go, git, and podman or docker. macOS additionally needs
+# the Xcode command line tools, Rust (cargo) and curl; libkrun's Linux guest
+# init is built in an arm64 Linux container there.
+version: "3"
+
+vars:
+  GOOS: { sh: go env GOOS }
+  GOARCH: { sh: go env GOARCH }
+  PLATFORM: "{{.GOOS}}-{{.GOARCH}}"
+  RUNTIME_DIR: internal/vm/runtimebin/{{.PLATFORM}}
+  GO_MICROVM_DIR: build/go-microvm
+  INIT_DIR: build/libkrun-init
+  # go-microvm as pinned in go.mod, following a replace directive; the
+  # revision is the commit of a pseudo-version, as in vm-runtime.yml.
+  GO_MICROVM_REPO:
+    sh: go list -m github.com/stacklok/go-microvm | awk '{print $(NF-1)}'
+  GO_MICROVM_REV:
+    sh: go list -m github.com/stacklok/go-microvm | awk '{n = split($NF, v, "-"); print v[n]}'
+  # Identifies the runtime inputs; the runtime task rebuilds when it changes.
+  RUNTIME_KEY:
+    sh: echo "{{.GO_MICROVM_REV}} $(cat scripts/vm-runtime/*.sh scripts/vm-runtime/libkrun-patches/*.patch | git hash-object --stdin)"
+  RUNTIME_STAMP: build/runtime-{{.PLATFORM}}.stamp
+  INIT_STAMP: build/libkrun-init.stamp
+
+tasks:
+  default:
+    cmds:
+      - task: build
+
+  build:
+    desc: Build dist/jailoc for this host with the VM runtime embedded
+    vars:
+      # Version metadata in the format of release builds (.goreleaser.yml).
+      VERSION: { sh: git describe --tags --always --dirty | sed 's/^v//' }
+      COMMIT: { sh: git rev-parse --short=12 HEAD }
+      DATE: { sh: date -u +%Y-%m-%dT%H:%M:%SZ }
+    cmds:
+      - task: runtime
+      - task: generate
+      - >-
+        CGO_ENABLED=0 go build -trimpath
+        -ldflags "-X main.version={{.VERSION}} -X main.commit={{.COMMIT}} -X main.date={{.DATE}}"
+        -o dist/jailoc ./cmd/jailoc
+      - echo "built dist/jailoc ({{.PLATFORM}}, VM runtime $(cat {{.RUNTIME_STAMP}}))"
+
+  generate:
+    desc: Build the embedded jailoc-guest and jailoc-listener-broker binaries
+    cmds:
+      - go generate ./internal/guestbin ./internal/brokerbin
+
+  runtime:
+    desc: Build the VM runtime tarballs for this host into internal/vm/runtimebin
+    preconditions:
+      # The runtime scripts build for the machine they run on (uname), so a
+      # GOOS/GOARCH override would embed a runtime for another platform.
+      - sh: test "{{.PLATFORM}}" = "$(go env GOHOSTOS)-$(go env GOHOSTARCH)"
+        msg: "the VM runtime builds for the host only; unset GOOS and GOARCH (target {{.PLATFORM}})"
+      - sh: case "{{.PLATFORM}}" in darwin-arm64|linux-amd64|linux-arm64) ;; *) exit 1 ;; esac
+        msg: "jailoc has no VM runtime for {{.PLATFORM}}; supported are darwin-arm64, linux-amd64 and linux-arm64"
+      - sh: command -v podman || command -v docker
+        msg: "building the VM runtime needs podman or docker"
+    status:
+      - test -s {{.RUNTIME_DIR}}/runtime.tar.gz
+      - test -s {{.RUNTIME_DIR}}/firmware.tar.gz
+      - test "$(cat {{.RUNTIME_STAMP}} 2>/dev/null)" = "{{.RUNTIME_KEY}}"
+    cmds:
+      - task: go-microvm
+      - task: init
+      - scripts/vm-runtime/build-runtime-{{.GOOS}}.sh {{.GO_MICROVM_DIR}} {{.INIT_DIR}} {{.RUNTIME_DIR}}
+      - echo "{{.RUNTIME_KEY}}" > {{.RUNTIME_STAMP}}
+
+  go-microvm:
+    desc: Check out go-microvm at the revision pinned in go.mod
+    status:
+      - git -C {{.GO_MICROVM_DIR}} rev-parse HEAD 2>/dev/null | grep -q "^{{.GO_MICROVM_REV}}"
+    cmds:
+      - test -d {{.GO_MICROVM_DIR}}/.git || git clone --quiet https://{{.GO_MICROVM_REPO}} {{.GO_MICROVM_DIR}}
+      - git -C {{.GO_MICROVM_DIR}} remote set-url origin https://{{.GO_MICROVM_REPO}}
+      - git -C {{.GO_MICROVM_DIR}} fetch --quiet --tags origin
+      - git -C {{.GO_MICROVM_DIR}} checkout --quiet --detach {{.GO_MICROVM_REV}}
+
+  init:
+    desc: Build libkrun's musl guest init for the pinned libkrun release
+    vars:
+      # Identifies the init's build inputs (Alpine image, compiler flags,
+      # libkrun pin); the init is rebuilt when it changes.
+      INIT_KEY:
+        sh: cat scripts/vm-runtime/build-init.sh scripts/vm-runtime/libkrun-source.sh | git hash-object --stdin
+    status:
+      - test -s {{.INIT_DIR}}/init.krun
+      - test "$(grep '^LIBKRUN_VERSION=' {{.INIT_DIR}}/init.env 2>/dev/null)" = "$(grep '^LIBKRUN_VERSION=' {{.GO_MICROVM_DIR}}/versions.env)"
+      - test "$(cat {{.INIT_STAMP}} 2>/dev/null)" = "{{.INIT_KEY}}"
+    cmds:
+      - scripts/vm-runtime/build-init.sh {{.GO_MICROVM_DIR}} {{.INIT_DIR}}
+      - echo "{{.INIT_KEY}}" > {{.INIT_STAMP}}
+
+  clean:
+    desc: Remove dist/jailoc, the runtime tarballs and the runtime build inputs
+    cmds:
+      - rm -f dist/jailoc {{.RUNTIME_DIR}}/runtime.tar.gz {{.RUNTIME_DIR}}/firmware.tar.gz {{.RUNTIME_STAMP}} {{.INIT_STAMP}}
+      - rm -rf {{.GO_MICROVM_DIR}} {{.INIT_DIR}}

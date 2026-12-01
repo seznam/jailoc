@@ -43,10 +43,15 @@ libkrunfw_sha256=adef6739cc3bda2a1b57f04c08ccbfdf206a6c831d76b32de1beddc0e7984e8
 cargo_auditable=0.7.7
 
 [ "$(uname -s)/$(uname -m)" = "Darwin/arm64" ] || { echo "must run on macOS arm64" >&2; exit 1; }
+# Use the macOS tools ahead of GNU ones a local PATH may put first, such as
+# Homebrew's coreutils gnubin: libkrun's Makefile moves libkrun.dylib onto
+# itself, which BSD mv accepts and GNU mv rejects.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
-trap 'rm -r "$work"' EXIT
+# -f: the libkrun clone has read-only git objects, rm -r would prompt.
+trap 'rm -rf "$work"' EXIT
 
 version() { grep "^$1=" "$src/versions.env" | cut -d= -f2; }
 libkrun=$(libkrun_release "$src")

@@ -14,8 +14,9 @@
 #   OUT_DIR              receives init.krun and init.env (libkrun, musl and
 #                        GCC versions)
 #
-# Requires: Linux on x86_64 or aarch64, git, podman or docker. The init is
-# built for the host architecture.
+# Requires: Linux on x86_64 or aarch64, or macOS on arm64 (for a local
+# darwin/arm64 runtime build), git, podman or docker. The init is built for
+# the host architecture; on macOS in the container runtime's arm64 Linux VM.
 set -euo pipefail
 
 src=${1:?go-microvm checkout}
@@ -25,8 +26,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/libkrun-source.sh"
 case "$(uname -s)/$(uname -m)" in
   Linux/x86_64) arch=amd64 ;;
-  Linux/aarch64) arch=arm64 ;;
-  *) echo "must run on Linux x86_64 or aarch64" >&2; exit 1 ;;
+  Linux/aarch64 | Darwin/arm64) arch=arm64 ;;
+  *) echo "must run on Linux x86_64 or aarch64, or macOS arm64" >&2; exit 1 ;;
 esac
 alpine=docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
 libkrun=$(libkrun_release "$src")
@@ -37,7 +38,7 @@ trap 'rm -rf "$work"' EXIT
 runtime=$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)
 
 clone_libkrun "$src" "$work/libkrun"
-"$runtime" run --rm \
+"$runtime" run --rm --platform "linux/$arch" \
   -v "$work/libkrun/src/init_blob/init:/src:ro" -v "$out:/out" \
   -e LIBKRUN_VERSION="$libkrun" -e ARCH="$arch" \
   "$alpine" \
