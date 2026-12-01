@@ -724,13 +724,26 @@ func contextHardLink(dir string, limit int, linked func(fs.FileInfo) bool) (stri
 // stateShareRemedy follows a read-write share that overlaps VM state.
 const stateShareRemedy = "keep read-write shares out of the jailoc VM state: share a directory outside it, or mount it read-only; a running workspace that shares it must be stopped with `jailoc down <workspace>` and started again with the corrected paths or mounts"
 
-// admissionRemedy is the advice that follows an admission refusal; stateErr is
-// the refusal of checkStateShares, nil when that check passed.
-func admissionRemedy(stateErr error) string {
-	if stateErr == nil {
-		return buildInputsRemedy
+// sharePathRemedy follows a read-write share whose path lies in or runs
+// through a read-write share of another workspace or builder VM.
+const sharePathRemedy = "keep the read-write shares of different workspaces apart: share directories that do not lie in or run through another workspace's read-write share, mount one of them read-only, or stop the other workspace with `jailoc down <workspace>` before starting this one"
+
+// admissionRemedy is the advice that follows an admission refusal: one line
+// for each kind of conflict that refused it. stateErr is the refusal of
+// checkStateShares, inputsErr that of the build input checks and pathErr
+// that of checkExportPaths, each nil when its checks passed.
+func admissionRemedy(stateErr, inputsErr, pathErr error) string {
+	var remedies []string
+	if stateErr != nil {
+		remedies = append(remedies, stateShareRemedy)
 	}
-	return stateShareRemedy + "\n" + buildInputsRemedy
+	if inputsErr != nil {
+		remedies = append(remedies, buildInputsRemedy)
+	}
+	if pathErr != nil {
+		remedies = append(remedies, sharePathRemedy)
+	}
+	return strings.Join(remedies, "\n")
 }
 
 // stateRoot is a directory of trusted VM state with its real path.
@@ -939,24 +952,24 @@ func checkVMAdmission(cfg *config.Config, ws *workspace.Resolved, shares []vm.Sh
 	}
 	exports := workspaceExports(ws.Name, stateDir, shares, writableFiles)
 	stateErr := checkStateShares(root, stateDir, exports, live)
-	err = errors.Join(stateErr, checkBuildAdmission(cfg, ws, exports, live), checkLiveExports(cfg, exports, ws.Name, live))
-	if err != nil {
-		return fmt.Errorf("workspace %q: %w\n%s", ws.Name, err, admissionRemedy(stateErr))
+	exposureErr, pathErr := checkLiveExports(cfg, exports, ws.Name, live)
+	inputsErr := errors.Join(checkBuildAdmission(cfg, ws, exports, live), exposureErr)
+	if err := errors.Join(stateErr, inputsErr, pathErr); err != nil {
+		return fmt.Errorf("workspace %q: %w\n%s", ws.Name, err, admissionRemedy(stateErr, inputsErr, pathErr))
 	}
 	return nil
 }
 
-// checkLiveExports rejects the read-write exports that expose the build inputs
-// of a workspace other than skip (checkShareExposure) and those whose paths
-// run through a read-write export of a workspace or builder in live, or the
-// other way round (checkExportPaths).
-func checkLiveExports(cfg *config.Config, exports []workspaceShare, skip string, live []liveWorkspace) error {
+// checkLiveExports returns the refusals of the read-write exports that expose
+// the build inputs of a workspace other than skip (checkShareExposure) and of
+// those whose paths run through a read-write export of a workspace or builder
+// in live, or the other way round (checkExportPaths).
+func checkLiveExports(cfg *config.Config, exports []workspaceShare, skip string, live []liveWorkspace) (exposureErr, pathErr error) {
 	var liveExports []workspaceShare
 	for _, l := range live {
 		liveExports = append(liveExports, l.exports...)
 	}
-	return errors.Join(
-		checkShareExposure(cfg, exports, skip, live),
+	return checkShareExposure(cfg, exports, skip, live), errors.Join(
 		checkExportPaths(exports, liveExports),
 		checkExportPaths(liveExports, exports),
 	)
@@ -1014,8 +1027,9 @@ func checkBuilderAdmission(cfg *config.Config, ws *workspace.Resolved, spec vm.S
 	if err != nil {
 		return fmt.Errorf("%s: %w", label, errors.Join(stateErr, err))
 	}
-	if err := errors.Join(stateErr, checkLiveExports(cfg, exports, "", withInputs(live, ws.Name, inputs))); err != nil {
-		return fmt.Errorf("%s: %w\n%s", label, err, admissionRemedy(stateErr))
+	inputsErr, pathErr := checkLiveExports(cfg, exports, "", withInputs(live, ws.Name, inputs))
+	if err := errors.Join(stateErr, inputsErr, pathErr); err != nil {
+		return fmt.Errorf("%s: %w\n%s", label, err, admissionRemedy(stateErr, inputsErr, pathErr))
 	}
 	return nil
 }
