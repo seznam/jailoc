@@ -588,21 +588,32 @@ func writableRoots(exports []workspaceShare) ([]writableRoot, error) {
 		if err != nil {
 			return nil, fmt.Errorf("resolve the read-write share %s of workspace %q: %w", e.share.HostPath, e.workspace, err)
 		}
-		r := writableRoot{export: e, real: t.real}
-		if info, err := os.Stat(t.real); err == nil {
-			r.info = info
-		}
-		if info := existingAncestor(t.real); info != nil {
-			r.dev, r.hasDev = fileDevice(info)
-		}
-		if e.state != "" {
-			if r.anchor, r.below, err = implicitAnchor(e, t.real); err != nil {
-				return nil, err
-			}
+		r, err := newWritableRoot(e, t)
+		if err != nil {
+			return nil, err
 		}
 		roots = append(roots, r)
 	}
 	return roots, nil
+}
+
+// newWritableRoot returns the read-write export e as a root, t being the
+// trace of its path.
+func newWritableRoot(e workspaceShare, t pathTrace) (writableRoot, error) {
+	r := writableRoot{export: e, real: t.real}
+	if info, err := os.Stat(t.real); err == nil {
+		r.info = info
+	}
+	if info := existingAncestor(t.real); info != nil {
+		r.dev, r.hasDev = fileDevice(info)
+	}
+	if e.state != "" {
+		var err error
+		if r.anchor, r.below, err = implicitAnchor(e, t.real); err != nil {
+			return writableRoot{}, err
+		}
+	}
+	return r, nil
 }
 
 // throughShare rejects the path t of name when it runs through a symbolic
@@ -724,8 +735,9 @@ func admissionRemedy(stateErr error) string {
 
 // stateRoot is a directory of trusted VM state with its real path.
 type stateRoot struct {
-	real string
-	info fs.FileInfo // nil while the directory does not exist
+	spelled string // the path as given, the key of its trace
+	real    string
+	info    fs.FileInfo // nil while the directory does not exist
 }
 
 // vmStateDirs returns the directories that hold the state of the VMs under
@@ -752,6 +764,12 @@ func vmStateDirs(root string) ([]string, error) {
 	return dirs, nil
 }
 
+// tracedShare is a read-write export with the trace of its path.
+type tracedShare struct {
+	e workspaceShare
+	t pathTrace
+}
+
 // checkStateShares rejects the read-write user shares in exports, and in the
 // exports of the VMs in live, that lie in or contain the state of a VM: the
 // VM root with everything below it, the state directory stateDir of the VM
@@ -761,7 +779,10 @@ func vmStateDirs(root string) ([]string, error) {
 // through such a share the guest could change keys, specs, records or boot
 // roots. An internal export, which jailoc creates below its own state
 // directory, is not a user share and is accepted at its expected location,
-// but not when a link redirects it onto another path. Paths resolve as in
+// but not when a link redirects it onto another path. A symbolic link or
+// detour on the path of a state directory that lies in a read-write export of
+// any VM, user or internal, the VM being admitted included, is refused too: the
+// guest can replace it (throughShare). Paths resolve as in
 // checkBuildInputs, a missing descendant by the path it would have, and one
 // that cannot be resolved fails the check. Read-only shares are allowed.
 // Limits: a state directory that a symbolic link moved is known only while
@@ -774,25 +795,32 @@ func checkStateShares(root, stateDir string, exports []workspaceShare, live []li
 		return err
 	}
 	states = append(states, stateDir)
+	traces := make(map[string]pathTrace, len(states))
 	trusted := make([]stateRoot, 0, len(states))
+	var errs []error
 	for _, s := range states {
+		if _, ok := traces[s]; ok {
+			continue
+		}
 		t, err := tracePath(s)
 		if err != nil {
 			return fmt.Errorf("resolve the VM state directory %s: %w", s, err)
 		}
-		r := stateRoot{real: t.real}
+		traces[s] = t
+		trusted = append(trusted, stateRoot{spelled: s, real: t.real})
+		r := &trusted[len(trusted)-1]
 		if info, err := os.Stat(t.real); err == nil {
 			r.info = info
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("stat VM state directory %s: %w", s, err)
 		}
-		trusted = append(trusted, r)
 	}
 	all := slices.Clone(exports)
 	for _, l := range live {
 		all = append(all, l.exports...)
 	}
-	var errs []error
+	var writable []tracedShare
+	var roots []writableRoot
 	for _, e := range all {
 		if e.share.ReadOnly {
 			continue
@@ -802,10 +830,29 @@ func checkStateShares(root, stateDir string, exports []workspaceShare, live []li
 			errs = append(errs, fmt.Errorf("resolve the read-write share %s of workspace %q: %w", e.share.HostPath, e.workspace, err))
 			continue
 		}
+		r, err := newWritableRoot(e, t)
+		if err != nil {
+			return err
+		}
+		writable = append(writable, tracedShare{e, t})
+		roots = append(roots, r)
+	}
+	// A state path component that a read-write export lets a guest change
+	// can be replaced, whichever VM the export belongs to: the state
+	// directories then lead elsewhere than the checks below resolved.
+	for _, r := range trusted {
+		if err := throughShare("the VM state directory "+r.spelled, traces[r.spelled], roots); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, w := range writable {
+		e, t := w.e, w.t
 		if e.state != "" {
-			own, err := tracePath(e.state)
-			if err != nil {
-				return fmt.Errorf("resolve the VM state directory %s: %w", e.state, err)
+			own, ok := traces[e.state]
+			if !ok {
+				if own, err = tracePath(e.state); err != nil {
+					return fmt.Errorf("resolve the VM state directory %s: %w", e.state, err)
+				}
 			}
 			rel, err := filepath.Rel(e.state, e.share.HostPath)
 			if err != nil || rel == "." || !filepath.IsLocal(rel) || t.real != filepath.Join(own.real, rel) {
