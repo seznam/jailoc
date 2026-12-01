@@ -246,7 +246,7 @@ func Resolve(cfg *config.Config, name string) (*Resolved, error) {
 		TimeZone:          stringWithDefault(cfg.Defaults.TimeZone, ws.TimeZone, ""),
 		Notifications:     cmp.Or(ws.Notifications, cfg.Defaults.Notifications, config.NotificationsAuto),
 		EnableDocker:      boolPtrWithDefault(cfg.Defaults.EnableDocker, ws.EnableDocker, false),
-		Desktop:           resolveDesktop(cfg.Defaults.Desktop.Get(), ws.Desktop.Get()),
+		Desktop:           resolveDesktop(cfg.Defaults.DesktopSettings(), ws.DesktopSettings()),
 		IsolatedBuild:     boolPtrWithDefault(cfg.Defaults.IsolatedBuild, ws.IsolatedBuild, false),
 		ProtectGit:        boolPtrWithDefault(cfg.Defaults.ProtectGit, ws.ProtectGit, false),
 		IPv6:              boolPtrWithDefault(cfg.Defaults.Network.Get().IPv6, ws.Network.Get().IPv6, false),

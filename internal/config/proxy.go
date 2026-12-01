@@ -268,7 +268,7 @@ type reservedPort struct {
 // on guest port ProxyRelayPort in every workspace VM, whether or not it has
 // routes; the desktop and Chrome ports are reserved only while they run.
 func validateProxy(cfg *Config, name string, ws Workspace) error {
-	desktop, chrome := ResolveDesktop(cfg.Defaults.Desktop.Get(), ws.Desktop.Get())
+	desktop, chrome := ResolveDesktop(cfg.Defaults.DesktopSettings(), ws.DesktopSettings())
 	hostGuest := map[int]bool{}
 	for _, t := range MergeHostPorts(cfg.Defaults.HostPorts, ws.HostPorts) {
 		hostGuest[t.Guest] = true

@@ -45,13 +45,37 @@ func (d *Desktop) Get() Desktop {
 	return *d
 }
 
-// legacyEnableDesktop rejects the removed top-level enable_desktop key.
-// table is the table that replaces it, for example "workspaces.w.desktop".
-func legacyEnableDesktop(table string, legacy *bool) error {
-	if legacy == nil {
+// withLegacyEnable returns the settings of a desktop table with the
+// deprecated enable_desktop key of its scope standing in for an unset
+// desktop.enable.
+func withLegacyEnable(table *Desktop, legacy *bool) Desktop {
+	d := table.Get()
+	if d.Enable == nil {
+		d.Enable = legacy
+	}
+	return d
+}
+
+// DesktopSettings returns the [defaults.desktop] settings, including the
+// deprecated [defaults] enable_desktop.
+func (d Defaults) DesktopSettings() Desktop {
+	return withLegacyEnable(d.Desktop, d.LegacyEnableDesktop)
+}
+
+// DesktopSettings returns the workspace's desktop settings, including its
+// deprecated enable_desktop.
+func (w Workspace) DesktopSettings() Desktop {
+	return withLegacyEnable(w.Desktop, w.LegacyEnableDesktop)
+}
+
+// legacyEnableDesktop rejects a scope that sets both the deprecated
+// enable_desktop and desktop.enable. table is the desktop table of the scope,
+// for example "workspaces.w.desktop".
+func legacyEnableDesktop(table string, desktop *Desktop, legacy *bool) error {
+	if legacy == nil || desktop.Get().Enable == nil {
 		return nil
 	}
-	return fmt.Errorf("enable_desktop moved to [%s] enable = true", table)
+	return fmt.Errorf("enable_desktop and [%s] enable are both set; keep only [%s] enable", table, table)
 }
 
 // validateDesktop checks the desktop table of one scope. scope names it in

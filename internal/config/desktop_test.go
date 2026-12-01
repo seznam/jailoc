@@ -154,17 +154,23 @@ func TestDesktopValidation(t *testing.T) {
 	}
 }
 
-func TestDesktopLegacyEnableDesktopRejected(t *testing.T) {
+func TestDesktopLegacyEnableDesktop(t *testing.T) {
+	const ws = "[workspaces.w]\npaths = [\"/home/u/p\"]\n"
 	tests := []struct {
-		name    string
-		in      string
-		wantErr string
+		name        string
+		in          string
+		wantEnable  bool
+		wantChrome  bool
+		wantWarning string
+		wantErr     string
 	}{
-		{name: "defaults", in: "[defaults]\nenable_desktop = true\n", wantErr: "enable_desktop moved to [defaults.desktop] enable = true"},
-		{name: "defaults false", in: "[defaults]\nenable_desktop = false\n", wantErr: "enable_desktop moved to [defaults.desktop] enable = true"},
-		{name: "workspace", in: "[workspaces.w]\npaths = [\"/home/u/p\"]\nenable_desktop = true\n", wantErr: "enable_desktop moved to [workspaces.w.desktop] enable = true"},
-		{name: "workspace false", in: "[workspaces.w]\npaths = [\"/home/u/p\"]\nenable_desktop = false\n", wantErr: "enable_desktop moved to [workspaces.w.desktop] enable = true"},
-		{name: "workspace name is substituted", in: "[workspaces.my-ws]\npaths = [\"/home/u/p\"]\nenable_desktop = true\n", wantErr: "enable_desktop moved to [workspaces.my-ws.desktop] enable = true"},
+		{name: "defaults", in: "[defaults]\nenable_desktop = true\n" + ws, wantEnable: true, wantWarning: "[defaults]: enable_desktop is deprecated; use [defaults.desktop] enable instead"},
+		{name: "workspace", in: ws + "enable_desktop = true\n", wantEnable: true, wantWarning: "[workspaces.w]: enable_desktop is deprecated; use [workspaces.w.desktop] enable instead"},
+		{name: "workspace false over defaults table", in: "[defaults.desktop]\nenable = true\n" + ws + "enable_desktop = false\n", wantWarning: "[workspaces.w]: enable_desktop is deprecated"},
+		{name: "workspace with chrome in its table", in: ws + "enable_desktop = true\n[workspaces.w.desktop]\nchrome = true\n", wantEnable: true, wantChrome: true, wantWarning: "[workspaces.w]: enable_desktop is deprecated"},
+		{name: "defaults with workspace chrome", in: "[defaults]\nenable_desktop = true\n" + ws + "[workspaces.w.desktop]\nchrome = true\n", wantEnable: true, wantChrome: true, wantWarning: "[defaults]: enable_desktop is deprecated"},
+		{name: "workspace sets both", in: ws + "enable_desktop = true\n[workspaces.w.desktop]\nenable = true\n", wantErr: "enable_desktop and [workspaces.w.desktop] enable are both set; keep only [workspaces.w.desktop] enable"},
+		{name: "defaults set both", in: "[defaults]\nenable_desktop = false\n[defaults.desktop]\nenable = true\n" + ws, wantErr: "enable_desktop and [defaults.desktop] enable are both set; keep only [defaults.desktop] enable"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -178,8 +184,22 @@ func TestDesktopLegacyEnableDesktopRejected(t *testing.T) {
 				t.Fatalf("decode: %v", err)
 			}
 			err := Validate(&cfg)
-			if err == nil || err.Error() != tt.wantErr {
-				t.Fatalf("Validate error = %v, want exactly %q", err, tt.wantErr)
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Fatalf("Validate error = %v, want exactly %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate: %v", err)
+			}
+			enable, chrome := ResolveDesktop(cfg.Defaults.DesktopSettings(), cfg.Workspaces["w"].DesktopSettings())
+			if enable != tt.wantEnable || chrome != tt.wantChrome {
+				t.Errorf("ResolveDesktop = (%v, %v), want (%v, %v)", enable, chrome, tt.wantEnable, tt.wantChrome)
+			}
+			warnings := strings.Join(DeprecationWarnings(&cfg), "\n")
+			if !strings.Contains(warnings, tt.wantWarning) {
+				t.Errorf("DeprecationWarnings = %q, want %q", warnings, tt.wantWarning)
 			}
 		})
 	}
@@ -235,6 +255,6 @@ func TestDefaultConfigDocumentsDesktop(t *testing.T) {
 		}
 	}
 	if strings.Contains(defaultConfigContent, "enable_desktop") {
-		t.Error("default config still documents the removed enable_desktop key")
+		t.Error("default config documents the deprecated enable_desktop key")
 	}
 }

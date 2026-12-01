@@ -493,8 +493,8 @@ type Defaults struct {
 	Desktop       *Desktop       `toml:"desktop,omitempty"`
 	Proxy         *ProxyDefaults `toml:"proxy,omitempty"`
 	Network       *Network       `toml:"network,omitempty"`
-	// LegacyEnableDesktop is the removed enable_desktop, kept only to reject
-	// it with a pointer to [defaults.desktop].
+	// LegacyEnableDesktop is the deprecated enable_desktop: it stands in for an
+	// unset desktop.enable, and `jailoc migrate` moves it to [defaults.desktop].
 	LegacyEnableDesktop *bool `toml:"enable_desktop,omitempty"`
 	// Legacy network settings, moved to Network; `jailoc migrate` moves them.
 	LegacyFilteredDNS     *bool      `toml:"filtered_dns,omitempty"`
@@ -541,8 +541,9 @@ type Workspace struct {
 	EnableDocker  *bool    `toml:"enable_docker,omitempty"`
 	Desktop       *Desktop `toml:"desktop,omitempty"`
 	Network       *Network `toml:"network,omitempty"`
-	// LegacyEnableDesktop is the removed enable_desktop, kept only to reject
-	// it with a pointer to [workspaces.<name>.desktop].
+	// LegacyEnableDesktop is the deprecated enable_desktop: it stands in for an
+	// unset desktop.enable, and `jailoc migrate` moves it to
+	// [workspaces.<name>.desktop].
 	LegacyEnableDesktop *bool `toml:"enable_desktop,omitempty"`
 	// Legacy network settings, moved to Network; `jailoc migrate` moves them.
 	LegacyFilteredDNS     *bool      `toml:"filtered_dns,omitempty"`
@@ -1513,10 +1514,10 @@ func validate(cfg *Config, extraCfgPaths ...string) error {
 	if err := movedToNetwork("[defaults]", cfg.Defaults.LegacyFilteredDNS, cfg.Defaults.LegacyDNSUpstream, cfg.Defaults.LegacyDNSBlockedZones); err != nil {
 		return err
 	}
-	if err := legacyEnableDesktop("defaults.desktop", cfg.Defaults.LegacyEnableDesktop); err != nil {
+	if err := legacyEnableDesktop("defaults.desktop", cfg.Defaults.Desktop, cfg.Defaults.LegacyEnableDesktop); err != nil {
 		return err
 	}
-	dd := cfg.Defaults.Desktop.Get()
+	dd := cfg.Defaults.DesktopSettings()
 	if err := validateDesktop("defaults", dd, explicitTrue(nil, dd.Enable), explicitTrue(nil, dd.Chrome)); err != nil {
 		return err
 	}
@@ -1647,10 +1648,10 @@ func validate(cfg *Config, extraCfgPaths ...string) error {
 		if err := movedToNetwork(fmt.Sprintf("[workspaces.%s]", name), ws.LegacyFilteredDNS, ws.LegacyDNSUpstream, ws.LegacyDNSBlockedZones); err != nil {
 			return err
 		}
-		if err := legacyEnableDesktop(fmt.Sprintf("workspaces.%s.desktop", name), ws.LegacyEnableDesktop); err != nil {
+		if err := legacyEnableDesktop(fmt.Sprintf("workspaces.%s.desktop", name), ws.Desktop, ws.LegacyEnableDesktop); err != nil {
 			return err
 		}
-		wd := ws.Desktop.Get()
+		wd := ws.DesktopSettings()
 		if err := validateDesktop(wsContext, wd, explicitTrue(dd.Enable, wd.Enable), explicitTrue(dd.Chrome, wd.Chrome)); err != nil {
 			return err
 		}

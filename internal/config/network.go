@@ -337,8 +337,8 @@ func validateAgentEndpoints(endpoints []string, context string) error {
 	return nil
 }
 
-// DeprecationWarnings returns one-line warnings for legacy network settings in
-// cfg that are migrated in memory.
+// DeprecationWarnings returns one-line warnings for legacy network and desktop
+// settings in cfg that are migrated in memory.
 func DeprecationWarnings(cfg *Config) []string {
 	if cfg == nil {
 		return nil
@@ -365,6 +365,9 @@ func DeprecationWarnings(cfg *Config) []string {
 		}
 	}
 	collect("[defaults]", cfg.Defaults.AllowedHosts, cfg.Defaults.AllowedNetworks, cfg.Defaults.Network)
+	if cfg.Defaults.LegacyEnableDesktop != nil {
+		warnings = append(warnings, "[defaults]: enable_desktop is deprecated; use [defaults.desktop] enable instead")
+	}
 	names := make([]string, 0, len(cfg.Workspaces))
 	for name := range cfg.Workspaces {
 		names = append(names, name)
@@ -373,6 +376,9 @@ func DeprecationWarnings(cfg *Config) []string {
 	for _, name := range names {
 		ws := cfg.Workspaces[name]
 		collect(fmt.Sprintf("[workspaces.%s]", name), ws.AllowedHosts, ws.AllowedNetworks, ws.Network)
+		if ws.LegacyEnableDesktop != nil {
+			warnings = append(warnings, fmt.Sprintf("[workspaces.%s]: enable_desktop is deprecated; use [workspaces.%s.desktop] enable instead", name, name))
+		}
 	}
 	hasRules := len(cfg.Defaults.Network.Get().Rules) > 0
 	for _, ws := range cfg.Workspaces {
