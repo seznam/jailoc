@@ -160,7 +160,7 @@ A replacement VM cannot start until both the supervisor and the runner of the ea
 
 A running workspace without an admission record prevents other VM starts. Stop that workspace and start it again to record its build inputs. This can be necessary after an upgrade.
 
-The error lists every conflict and ends with the fix:
+The error lists every conflict and ends with one fix line per kind of conflict: build inputs, VM state, or read-write shares of different workspaces that lie in or run through one another. For a build input:
 
 ```text
 workspace "p": Dockerfile /home/u/p/Dockerfile of workspace "p" lies in the read-write share /home/u/p of workspace "p"

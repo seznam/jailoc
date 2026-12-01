@@ -1489,7 +1489,10 @@ func TestCheckVMAdmission(t *testing.T) {
 	}
 	assertContains(t, err.Error(), `Dockerfile `+filepath.Join(own, "Dockerfile")+` of workspace "app"`)
 	assertContains(t, err.Error(), `Dockerfile `+filepath.Join(other, "Dockerfile")+` of workspace "other"`)
-	assertContains(t, err.Error(), "mount them read-only")
+	assertContains(t, err.Error(), buildInputsRemedy)
+	if strings.Contains(err.Error(), sharePathRemedy) {
+		t.Errorf("checkVMAdmission() = %q, want no nested share advice without a nested share", err)
+	}
 	if err := checkVMAdmission(cfg, ws, []vm.Share{{HostPath: dir, GuestPath: dir, ReadOnly: true}}, nil, t.TempDir()); err != nil {
 		t.Errorf("checkVMAdmission() with a read-only share = %v, want nil", err)
 	}
@@ -1724,6 +1727,10 @@ func TestCheckExportPaths(t *testing.T) {
 			continue
 		}
 		assertContains(t, err.Error(), tt.wantErr)
+		assertContains(t, err.Error(), sharePathRemedy)
+		if strings.Contains(err.Error(), buildInputsRemedy) {
+			t.Errorf("checkVMAdmission() %s = %q, want no build input advice without a build input conflict", tt.name, err)
+		}
 	}
 }
 
@@ -2713,7 +2720,7 @@ func TestCheckBuilderAdmission(t *testing.T) {
 			setup: func(t *testing.T, root string) {
 				fakeWorkspaceVM(t, root, "other", os.Getpid(), vm.Share{HostPath: root, GuestPath: "/r"})
 			},
-			wantErr: []string{`of workspace "` + label + `" lies in the read-write share `, `can be moved by that workspace`},
+			wantErr: []string{`of workspace "` + label + `" lies in the read-write share `, `can be moved by that workspace`, sharePathRemedy},
 		},
 		{
 			name: "read-write share of the starting caller holding the builder",
