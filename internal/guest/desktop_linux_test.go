@@ -105,7 +105,7 @@ func TestHTTPReady(t *testing.T) {
 			t.Parallel()
 			ts := httptest.NewServer(tt.handler)
 			t.Cleanup(ts.Close)
-			err := httpReady(ts.URL + "/")
+			err := httpReady(ts.URL+"/", "text/html")
 			if (err != nil) != tt.wantErr {
 				t.Errorf("httpReady err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -121,7 +121,7 @@ func TestHTTPReady(t *testing.T) {
 			w.Header().Set("Content-Type", "text/html")
 		}))
 		t.Cleanup(ts.Close)
-		if err := httpReady(desktopURL(ts.Listener.Addr().String())); err != nil {
+		if err := httpReady(desktopURL(ts.Listener.Addr().String()), "text/html"); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -130,7 +130,7 @@ func TestHTTPReady(t *testing.T) {
 		ts := httptest.NewServer(http.NotFoundHandler())
 		url := ts.URL + "/"
 		ts.Close()
-		if err := httpReady(url); err == nil {
+		if err := httpReady(url, "text/html"); err == nil {
 			t.Error("closed server reported ready")
 		}
 	})
@@ -177,18 +177,19 @@ func TestSessionEnvDesktop(t *testing.T) {
 	tests := []struct {
 		name string
 		cfg  *Config
-		want []string // DISPLAY entries
+		want []string // DISPLAY and JAILOC_CHROME_CDP entries
 	}{
 		{"without desktop", &Config{}, []string{"DISPLAY=:7"}},
 		{"desktop forces display", &Config{Desktop: &Desktop{}}, []string{"DISPLAY=:1"}},
 		{"desktop wins over configured", &Config{Desktop: &Desktop{}, Env: []string{"DISPLAY=:3"}}, []string{"DISPLAY=:1"}},
+		{"chrome names its CDP endpoint", &Config{Desktop: &Desktop{Chrome: true}}, []string{"DISPLAY=:1", "JAILOC_CHROME_CDP=http://127.0.0.1:9222"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			env, _ := sessionEnv(tt.cfg)
 			var got []string
 			for _, kv := range env {
-				if strings.HasPrefix(kv, "DISPLAY=") {
+				if strings.HasPrefix(kv, "DISPLAY=") || strings.HasPrefix(kv, ChromeCDPEnv+"=") {
 					got = append(got, kv)
 				}
 				if strings.HasPrefix(kv, "XAUTHORITY=") && tt.cfg.Desktop != nil && kv != "XAUTHORITY=" {
@@ -196,7 +197,7 @@ func TestSessionEnvDesktop(t *testing.T) {
 				}
 			}
 			if !slices.Equal(got, tt.want) {
-				t.Errorf("DISPLAY entries = %q, want %q", got, tt.want)
+				t.Errorf("DISPLAY and CDP entries = %q, want %q", got, tt.want)
 			}
 		})
 	}

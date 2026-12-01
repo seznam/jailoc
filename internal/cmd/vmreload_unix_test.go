@@ -644,8 +644,11 @@ func TestRestartOnlyChangesDesktop(t *testing.T) {
 	}{
 		{"unchanged none", guest.Config{}, guest.Config{}, nil},
 		{"unchanged desktop", guest.Config{Desktop: desktop}, guest.Config{Desktop: desktop}, nil},
-		{"desktop on", guest.Config{}, guest.Config{Desktop: desktop}, []string{"enable_desktop"}},
-		{"desktop off", guest.Config{Desktop: desktop}, guest.Config{}, []string{"enable_desktop"}},
+		{"desktop on", guest.Config{}, guest.Config{Desktop: desktop}, []string{"desktop.enable"}},
+		{"desktop off", guest.Config{Desktop: desktop}, guest.Config{}, []string{"desktop.enable"}},
+		{"chrome on", guest.Config{Desktop: desktop}, guest.Config{Desktop: &guest.Desktop{Chrome: true}}, []string{"desktop.chrome"}},
+		{"chrome off", guest.Config{Desktop: &guest.Desktop{Chrome: true}}, guest.Config{Desktop: desktop}, []string{"desktop.chrome"}},
+		{"desktop with chrome on", guest.Config{}, guest.Config{Desktop: &guest.Desktop{Chrome: true}}, []string{"desktop.enable"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -655,7 +658,7 @@ func TestRestartOnlyChangesDesktop(t *testing.T) {
 				want := vm.Spec{Agent: "opencode", GuestProtocol: guest.Protocol, Guest: &tt.want}
 				var got []string
 				for _, c := range restartOnlyChanges(running, want) {
-					if c == "enable_desktop" {
+					if strings.HasPrefix(c, "desktop.") {
 						got = append(got, c)
 					}
 				}
@@ -771,15 +774,15 @@ func TestReloadSpecDesktopRoute(t *testing.T) {
 		wantChanges []string
 		wantErr     string // "" for a reload that is fine
 	}{
-		{"desktop enabled, not running yet", true, []workspace.ProxyRoute{app, desktopRoute}, guest.Config{ProxyRelay: &guest.ProxyRelay{}}, []uint16{3000}, []string{"enable_desktop"}, ""},
+		{"desktop enabled, not running yet", true, []workspace.ProxyRoute{app, desktopRoute}, guest.Config{ProxyRelay: &guest.ProxyRelay{}}, []uint16{3000}, []string{"desktop.enable"}, ""},
 		{"desktop enabled and running with a new route", true, []workspace.ProxyRoute{app, desktopRoute}, runningDesktop, []uint16{3000, 6080}, nil, ""},
-		{"desktop disabled, still running", false, []workspace.ProxyRoute{app}, runningDesktop, []uint16{3000, 6080}, []string{"enable_desktop"}, ""},
+		{"desktop disabled, still running", false, []workspace.ProxyRoute{app}, runningDesktop, []uint16{3000, 6080}, []string{"desktop.enable"}, ""},
 		{"desktop disabled and not running", false, []workspace.ProxyRoute{app}, guest.Config{}, []uint16{3000}, nil, ""},
 		{"desktop disabled, still running, manual route on its port", false, []workspace.ProxyRoute{app, {Name: "manual", Port: config.DesktopWebPort}}, runningDesktop, nil, nil, "guest port 6080"},
 		{"desktop disabled and not running, manual route on its port", false, []workspace.ProxyRoute{{Name: "manual", Port: config.DesktopWebPort}}, guest.Config{}, []uint16{6080}, nil, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ws := &workspace.Resolved{Name: "ws", CPU: 2, Memory: "2G", DockerDisk: "20g", StateDisk: "10g", CacheDisk: "20g", EnableDesktop: tt.desktop, Proxy: tt.proxy}
+			ws := &workspace.Resolved{Name: "ws", CPU: 2, Memory: "2G", DockerDisk: "20g", StateDisk: "10g", CacheDisk: "20g", Desktop: workspace.Desktop{Enable: tt.desktop}, Proxy: tt.proxy}
 			running := vm.Spec{Image: "image", GuestProtocol: liveProxyGuestProtocol, Guest: &tt.running}
 			want, _, err := reloadSpec(t.Context(), ws, running)
 			if tt.wantErr != "" {
@@ -801,7 +804,7 @@ func TestReloadSpecDesktopRoute(t *testing.T) {
 			}
 			var changes []string
 			for _, c := range restartOnlyChanges(running, want) {
-				if c == "enable_desktop" || c == "proxy" {
+				if c == "desktop.enable" || c == "proxy" {
 					changes = append(changes, c)
 				}
 			}

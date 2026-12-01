@@ -29,8 +29,10 @@ type proxyVM struct {
 	name    string
 	home    string
 	project string
-	// desktop is enable_desktop of the written configuration.
+	// desktop and chrome are desktop.enable and desktop.chrome of the
+	// written configuration; chrome needs desktop.
 	desktop bool
+	chrome  bool
 }
 
 func (d proxyVM) stateDir() string {
@@ -54,12 +56,15 @@ backend = "vm"
 paths = [%[4]q]
 cpu = 2.0
 memory = "3g"
-enable_desktop = %[6]t
 protect_git = true
+
+[workspaces.%[3]s.desktop]
+enable = %[6]t
+chrome = %[7]t
 
 %[5]s[workspaces.%[3]s.network]
 ipv6 = false
-`, os.Getenv("JAILOC_VM_RUNNER"), os.Getenv("JAILOC_VM_LIBDIR"), d.name, d.project, table, d.desktop)
+`, os.Getenv("JAILOC_VM_RUNNER"), os.Getenv("JAILOC_VM_LIBDIR"), d.name, d.project, table, d.desktop, d.chrome)
 	dir := filepath.Join(d.home, ".config", "jailoc")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)

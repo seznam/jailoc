@@ -65,11 +65,11 @@ type Resolved struct {
 	// TimeZone is the time zone name for the VM; empty means the host's zone.
 	TimeZone     string
 	EnableDocker bool
-	// EnableDesktop runs a desktop in the VM, served by the "desktop" proxy
-	// route. Changing it takes a restart.
-	EnableDesktop bool
+	// Desktop is the desktop of the VM and its optional Chrome. Changing it
+	// takes a restart.
+	Desktop Desktop
 	// Proxy are the HTTPS proxy routes of the workspace sorted by name, with
-	// the "desktop" route (guest port 6080) added when EnableDesktop is set.
+	// the "desktop" route (guest port 6080) added when Desktop.Enable is set.
 	Proxy []ProxyRoute
 	// ProxyPorts are the effective host ports of the proxy listeners from the
 	// global [proxy] table; they are the same for every workspace.
@@ -246,7 +246,7 @@ func Resolve(cfg *config.Config, name string) (*Resolved, error) {
 		TimeZone:          stringWithDefault(cfg.Defaults.TimeZone, ws.TimeZone, ""),
 		Notifications:     cmp.Or(ws.Notifications, cfg.Defaults.Notifications, config.NotificationsAuto),
 		EnableDocker:      boolPtrWithDefault(cfg.Defaults.EnableDocker, ws.EnableDocker, false),
-		EnableDesktop:     boolPtrWithDefault(cfg.Defaults.EnableDesktop, ws.EnableDesktop, false),
+		Desktop:           resolveDesktop(cfg.Defaults.Desktop.Get(), ws.Desktop.Get()),
 		IsolatedBuild:     boolPtrWithDefault(cfg.Defaults.IsolatedBuild, ws.IsolatedBuild, false),
 		ProtectGit:        boolPtrWithDefault(cfg.Defaults.ProtectGit, ws.ProtectGit, false),
 		IPv6:              boolPtrWithDefault(cfg.Defaults.Network.Get().IPv6, ws.Network.Get().IPv6, false),
@@ -261,7 +261,7 @@ func Resolve(cfg *config.Config, name string) (*Resolved, error) {
 	if r.ProtectGit {
 		r.EnableDocker = false
 	}
-	r.Proxy = resolveProxy(cfg.Defaults.Proxy.Get(), ws.Proxy.Get(), r.EnableDesktop)
+	r.Proxy = resolveProxy(cfg.Defaults.Proxy.Get(), ws.Proxy.Get(), r.Desktop.Enable)
 	r.ProxyPorts = cfg.Proxy.Ports()
 	r.Ports = config.MergePorts(cfg.Defaults.Ports, ws.Ports)
 	r.HostPorts = config.MergeHostPorts(cfg.Defaults.HostPorts, ws.HostPorts)
@@ -673,6 +673,27 @@ func stringWithDefault(defaultVal *string, override *string, fallback string) st
 		return *defaultVal
 	}
 	return fallback
+}
+
+// Desktop is the resolved [desktop] table of a workspace.
+type Desktop struct {
+	// Enable runs the desktop in the VM.
+	Enable bool
+	// Chrome adds Google Chrome to the desktop; it implies Enable.
+	Chrome bool
+	// ChromeVersion is the exact Chrome version of the image layer: the
+	// configured one or config.DefaultChromeVersion. Empty without Chrome.
+	ChromeVersion string
+}
+
+// resolveDesktop merges the workspace desktop table over the defaults one.
+func resolveDesktop(defaults, ws config.Desktop) Desktop {
+	enable, chrome := config.ResolveDesktop(defaults, ws)
+	d := Desktop{Enable: enable, Chrome: chrome}
+	if chrome {
+		d.ChromeVersion = cmp.Or(ws.ChromeVersion, defaults.ChromeVersion, config.DefaultChromeVersion)
+	}
+	return d
 }
 
 // resolveProxy returns the proxy routes sorted by name, resolving each route's

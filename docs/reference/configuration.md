@@ -238,7 +238,7 @@ Defaults applied to all workspaces. A workspace can override or extend them; see
 | `tmp_size` | string | `"1g"` | Capacity of `/tmp`, at least `16m` with `tmp_storage = "disk"`. Needs `jailoc restart`. |
 | `tmp_ttl` | string | `"8h"` | Age after which `/tmp` entries are removed, or `"0"` to keep them. Applied by `jailoc reload`. |
 | `enable_docker` | bool | `false` | Run a Docker daemon inside the workspace VM. See [`enable_docker`](#enable_docker). |
-| `enable_desktop` | bool | `false` | Run a desktop in the workspace VM, served by the reserved `desktop` proxy route. See [`enable_desktop`](#enable_desktop). |
+| `desktop` | table | `{}` | Run a desktop, optionally with Google Chrome, in the workspace VM. See [`[defaults.desktop]`](#defaultsdesktop). |
 
 ### Git protection and build fields
 
@@ -746,6 +746,26 @@ ports = [5432]
 
 ---
 
+## `[defaults.desktop]`
+
+Desktop settings of the workspace VM. `[workspaces.<name>.desktop]` takes the same fields. A set workspace field wins; an unset one inherits from `[defaults.desktop]` field by field. Behavior and validation are in [`desktop`](#desktop); the [how-to](../how-to/desktop.md) shows the setup.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enable` | bool | `false` | Run the VM desktop (Xvfb, Openbox, Selkies), served by the reserved `desktop` proxy route. |
+| `chrome` | bool | `false` | Also run Google Chrome on the desktop, with remote debugging on guest loopback for agents. Requires `enable = true`. |
+| `chrome_version` | string | the version pinned by the jailoc release (`158.0.8127.88`) | Exact four-part Chrome version `MAJOR.MINOR.BUILD.PATCH`. Channel names aren't accepted. Requires `chrome = true`. |
+
+### Example
+
+```toml
+[workspaces.web.desktop]
+enable = true
+chrome = true
+```
+
+---
+
 ## `[workspaces.<name>]`
 
 Each workspace is a TOML table under `[workspaces]`, keyed by name. Names must match `^[a-z0-9-]+$`.
@@ -772,12 +792,13 @@ Each workspace is a TOML table under `[workspaces]`, keyed by name. Names must m
 | `agents` | table | `{}` | Settings per coding agent; a set field overrides `[defaults.agents.<name>]`. See [`agents`](#agents). |
 | `image` | string | (none) | Pre-built image used directly, bypassing all build steps. Cannot be combined with `dockerfile` or `build_context`. |
 | `network` | table | `{}` | Same fields as [`[defaults.network]`](#defaultsnetwork); a set field wins. |
+| `desktop` | table | `{}` | Same fields as [`[defaults.desktop]`](#defaultsdesktop); a set field wins, an unset one inherits. |
 
 Fields with the same meaning as in [`[defaults]`](#defaults); the workspace value wins and the default is inherited. Each takes the type of its `[defaults]` field:
 
 - `ssh_auth_sock`, `gpg_agent`, `git_config`, `import_agent_config`
 - `cpu`, `memory`, `docker_disk`, `state_disk`, `cache_disk`, `tmp_storage`, `tmp_size`, `tmp_ttl`, `timezone`, `notifications`
-- `enable_docker`, `enable_desktop`, `protect_git`, `isolated_build`, `ca_bundle`
+- `enable_docker`, `protect_git`, `isolated_build`, `ca_bundle`
 
 ### Merged fields
 
@@ -1290,24 +1311,32 @@ When `ca_bundle` selects an external bundle (a custom path, or a file picked by 
 - `enable_docker = true` together with `protect_git = true` is rejected, because Docker access is root access inside the VM. `protect_git` alone turns Docker off.
 - In the images jailoc builds, Docker is installed only when `enable_docker` is on; see [Docker layer](image-resolution.md#docker-layer-steps-2-4-and-5).
 
-### `enable_desktop`
+### `desktop`
 
-`enable_desktop = true` runs a native desktop in the workspace VM and serves it to a browser on the host through the reserved [`proxy`](#proxy) route `desktop`, at `https://desktop.<workspace>.jailoc.local`. See the [how-to](../how-to/desktop.md).
+`desktop.enable = true` runs a native desktop in the workspace VM and serves it to a browser on the host through the reserved [`proxy`](#proxy) route `desktop`, at `https://desktop.<workspace>.jailoc.local`. `desktop.chrome = true` also runs Google Chrome on it, which agents drive over the Chrome DevTools Protocol (CDP). See the [how-to](../how-to/desktop.md).
 
 | Item | Guest side |
 |------|------------|
 | Desktop | Xvfb on display `:1` that resizes to the browser window, up to 7680x4320 (X11 over TCP off), Openbox with D-Bus and an `xterm`, and the Selkies server (pinned upstream 2.2.1, HTTP and WebSockets only, software encoding, no VNC) on loopback port 6080 |
 | Streamed channels | Screen, keyboard, pointer and text clipboard. Audio, microphone, webcam, gamepads, printing and file transfer are off |
-| `desktop` route | Reserved. Exists only with `enable_desktop = true`, always serves guest port 6080 and opens at `/` |
-| Session environment | `DISPLAY=:1` while the desktop is on |
+| `desktop` route | Reserved. Exists only with `desktop.enable = true`, always serves guest port 6080 and opens at `/` |
+| Chrome | With `desktop.chrome = true`: `/opt/google/chrome/google-chrome` of the version `desktop.chrome_version`, started automatically after Selkies with its sandbox on. Profile `/home/agent/.local/share/jailoc/chrome`, which persists in the workspace home |
+| Remote debugging | `127.0.0.1:9222` inside the VM only; not reachable from the host or the network |
+| Chrome restarts | jailoc restarts Chrome when it exits, for example when its window is closed, with a backoff of up to 30 s |
+| `google-chrome` | `/usr/local/bin/google-chrome` wrapper that opens a page in Chrome with the same profile |
+| CA bundle | A forwarded [`ca_bundle`](#ca_bundle) is imported into Chrome's NSS database |
+| Session environment | `DISPLAY=:1` while the desktop is on; `JAILOC_CHROME_CDP=http://127.0.0.1:9222` while Chrome is on |
 | Desktop environment | A snapshot taken at boot, without the `env` and secrets delivered afterwards; programs an agent session launches inherit that session's environment |
 
-- `enable_desktop` defaults to `false` and can be set in `[defaults]` and per workspace.
-- `ports`, `host_ports`, and custom `proxy` routes can't use guest port 6080 while the desktop is on. The `desktop` route has no entry of its own: it takes `auth` and `https_redirect` from `[workspaces.<name>.proxy]`, then `[defaults.proxy]`. The desktop has no authentication beyond `auth`.
+- All three fields default as in [`[defaults.desktop]`](#defaultsdesktop) and can be set in `[defaults.desktop]` and per workspace; unset workspace fields inherit field by field.
+- `desktop.chrome = true` without `desktop.enable = true` fails with `desktop.chrome requires desktop.enable = true`. A `desktop.chrome_version` without `desktop.chrome = true` fails with `desktop.chrome_version requires desktop.chrome = true`.
+- `enable_desktop` in `[defaults]` or a workspace is not accepted: config load fails with `enable_desktop moved to [workspaces.<ws>.desktop] enable = true` (or `[defaults.desktop]`), and `jailoc migrate` doesn't rewrite it.
+- `ports`, `host_ports`, and custom `proxy` routes can't use guest port 6080 while the desktop is on, or 9222 while Chrome is on. The `desktop` route has no entry of its own: it takes `auth` and `https_redirect` from `[workspaces.<name>.proxy]`, then `[defaults.proxy]`. The desktop has no authentication beyond `auth`.
 - The workspace name must be a DNS label (the pattern for workspace names allows more).
-- Changing `enable_desktop` takes effect after `jailoc restart`; `jailoc reload` doesn't start or stop the desktop. A running VM keeps port 6080 reserved until it restarts, even after the configuration drops `enable_desktop`. If a new setting uses that port, `jailoc reload` asks for `jailoc restart`.
-- In the images jailoc builds, the desktop packages and Selkies are installed only when `enable_desktop` is on; see [Desktop layer](image-resolution.md#desktop-layer-steps-2-4-and-5). An explicit `image` must contain them, and `jailoc up` fails naming the missing programs.
-- Software rendering needs CPU: `cpu = 4` and `memory = "6g"` are a reasonable start. The VM has no GPU, and the desktop streams no audio.
+- Changing any `desktop` field takes effect after `jailoc restart`; `jailoc reload` doesn't start or stop the desktop or Chrome. A running VM keeps port 6080 (and 9222 with Chrome) reserved until it restarts, even after the configuration drops them. If a new setting uses such a port, `jailoc reload` asks for `jailoc restart`.
+- In the images jailoc builds, the desktop packages and Selkies are installed only when `desktop.enable` is on, and Chrome only when `desktop.chrome` is on; see [Desktop layer](image-resolution.md#desktop-layer-steps-2-4-and-5) and [Chrome layer](image-resolution.md#chrome-layer-steps-2-4-and-5). An explicit `image` must contain the desktop programs, and with `desktop.chrome` Chrome at `/opt/google/chrome/google-chrome` (package `google-chrome-stable`); `jailoc up` fails naming what is missing.
+- Google's apt repository keeps only recent Chrome versions. When `desktop.chrome_version` has left it, the image build fails with `Chrome <ver> is no longer in Google's repository (<arch>); set desktop.chrome_version to a current version or upgrade jailoc`.
+- Software rendering needs CPU: `cpu = 4` and `memory = "6g"` are a reasonable start; use `memory = "6g"` or more with Chrome. The VM has no GPU, and the desktop streams no audio.
 
 ### `proxy`
 
@@ -1332,15 +1361,15 @@ legacy = { port = 9000, https_redirect = false }
 
 Validation:
 
-- `proxy` route keys are lowercase DNS labels (1 to 63 characters of `a-z`, `0-9` and `-`, not starting or ending with `-`); `desktop` is rejected as a key; `enable_desktop` provides that route.
+- `proxy` route keys are lowercase DNS labels (1 to 63 characters of `a-z`, `0-9` and `-`, not starting or ending with `-`); `desktop` is rejected as a key; `desktop.enable` provides that route.
 - `proxy` ports are 1 to 65535. Port 6081 is rejected, and so is a port that `host_ports` or `ports` also lists as a guest port (the effective `ports`, after merging with `[defaults]`). A `ports` entry whose host side matches a `proxy` port is fine; only the guest side counts.
 - With the desktop or any `proxy` route, the workspace name must be a DNS label (the pattern for workspace names allows more).
-- `ports` and `host_ports` can't use guest port 6081 in any workspace, with or without `proxy` routes: it is reserved for the proxy relay, and with `enable_desktop` also 6080 (see [`enable_desktop`](#enable_desktop)).
+- `ports` and `host_ports` can't use guest port 6081 in any workspace, with or without `proxy` routes: it is reserved for the proxy relay, and with `desktop.enable` also 6080, with `desktop.chrome` also 9222 (see [`desktop`](#desktop)). A `proxy` route can't target 9222 while Chrome is on.
 - A proxy route is not a published port: nothing listens on the host except the local proxy listeners (HTTPS and the HTTP redirect).
 
 `jailoc reload` applies every change to `proxy` routes: adding, renaming or removing a route, changing its port, `auth` or `https_redirect`, and going from no routes to some or back. The guest relay allowlist is replaced live and connections through a removed route's port are closed; other sessions keep running. The proxy refuses a running VM whose routes don't match the configuration until it is reloaded. `jailoc up`, `jailoc restart` and `jailoc reload` start or update the background proxy, and `jailoc down` removes the workspace's routes from it.
 
-A VM started by a jailoc release whose guest protocol predates live proxy reloads applies route changes only after `jailoc restart`. Such a VM also keeps the guest ports of its `proxy` routes reserved until it restarts, even after the configuration drops `proxy`; `jailoc reload` rejects a `host_ports` or `ports` entry that uses one of them and asks for `jailoc restart`. A VM started before the proxy feature has no relay and needs `jailoc restart` for any route. The `desktop` route exists with `enable_desktop` and changes only with `jailoc restart`.
+A VM started by a jailoc release whose guest protocol predates live proxy reloads applies route changes only after `jailoc restart`. Such a VM also keeps the guest ports of its `proxy` routes reserved until it restarts, even after the configuration drops `proxy`; `jailoc reload` rejects a `host_ports` or `ports` entry that uses one of them and asks for `jailoc restart`. A VM started before the proxy feature has no relay and needs `jailoc restart` for any route. The `desktop` route exists with `desktop.enable` and changes only with `jailoc restart`.
 
 ### `protect_git`
 
@@ -1612,7 +1641,7 @@ See the [secrets how-to](../how-to/secrets.md).
 - A workspace secret replaces a default secret with the same name entirely, also across `env` and `file`.
 - An inherited default secret can't be unset in a workspace.
 
-**Scalar settings**: `agent`, `ssh_auth_sock`, `gpg_agent`, `git_config`, `import_agent_config`, `cpu`, `memory`, `docker_disk`, `state_disk`, `cache_disk`, `tmp_storage`, `tmp_size`, `tmp_ttl`, `timezone`, `notifications`, `enable_docker`, `enable_desktop`, `protect_git`, `isolated_build`, `ca_bundle`, and `network.ipv6`, `network.filtered_dns` take the workspace value when set, otherwise `[defaults]`, otherwise the built-in default.
+**Scalar settings**: `agent`, `ssh_auth_sock`, `gpg_agent`, `git_config`, `import_agent_config`, `cpu`, `memory`, `docker_disk`, `state_disk`, `cache_disk`, `tmp_storage`, `tmp_size`, `tmp_ttl`, `timezone`, `notifications`, `enable_docker`, `protect_git`, `isolated_build`, `ca_bundle`, and `network.ipv6`, `network.filtered_dns`, `desktop.enable`, `desktop.chrome`, `desktop.chrome_version` take the workspace value when set, otherwise `[defaults]`, otherwise the built-in default.
 
 **`agents.<name>`**:
 

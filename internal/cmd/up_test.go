@@ -495,15 +495,16 @@ func TestWorkspaceLayerSet(t *testing.T) {
 		name                   string
 		ws                     workspace.Resolved
 		docker, desktop, agent bool
+		chrome                 string
 	}{
 		{name: "none"},
 		{name: "docker", ws: workspace.Resolved{EnableDocker: true}, docker: true},
-		{name: "desktop", ws: workspace.Resolved{EnableDesktop: true}, desktop: true},
+		{name: "desktop", ws: workspace.Resolved{Desktop: workspace.Desktop{Enable: true}}, desktop: true},
 		{name: "agent", ws: workspace.Resolved{AgentInstall: true}, agent: true},
 		{
 			name:   "all",
-			ws:     workspace.Resolved{EnableDocker: true, EnableDesktop: true, AgentInstall: true},
-			docker: true, desktop: true, agent: true,
+			ws:     workspace.Resolved{EnableDocker: true, Desktop: workspace.Desktop{Enable: true, Chrome: true, ChromeVersion: "158.0.8127.88"}, AgentInstall: true},
+			docker: true, desktop: true, agent: true, chrome: "158.0.8127.88",
 		},
 	}
 	for _, tt := range tests {
@@ -511,8 +512,8 @@ func TestWorkspaceLayerSet(t *testing.T) {
 			t.Parallel()
 			tt.ws.Agent.Name = "claude"
 			got := workspaceLayerSet(cfg, &tt.ws)
-			if got.Docker != tt.docker || got.Desktop != tt.desktop || (got.Agent != nil) != tt.agent {
-				t.Errorf("layers = %+v, want docker %v, desktop %v, agent %v", got, tt.docker, tt.desktop, tt.agent)
+			if got.Docker != tt.docker || got.Desktop != tt.desktop || got.Chrome != tt.chrome || (got.Agent != nil) != tt.agent {
+				t.Errorf("layers = %+v, want docker %v, desktop %v, chrome %q, agent %v", got, tt.docker, tt.desktop, tt.chrome, tt.agent)
 			}
 			if got.Agent != nil && got.Agent.Name != "claude" {
 				t.Errorf("agent = %q, want claude", got.Agent.Name)
