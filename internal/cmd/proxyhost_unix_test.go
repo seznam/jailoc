@@ -1368,6 +1368,12 @@ func TestProxyPrivilegedHelpersCheckInstallDirectories(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
+	// The case is a symlink not owned by root; as root, hand it to another user.
+	if os.Geteuid() == 0 {
+		if err := os.Lchown(link, 1, -1); err != nil {
+			t.Fatal(err)
+		}
+	}
 	writable := filepath.Join(base, "writable")
 	if err := os.Mkdir(writable, 0o700); err != nil {
 		t.Fatal(err)
