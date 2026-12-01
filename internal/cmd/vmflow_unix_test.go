@@ -1595,3 +1595,26 @@ func TestDownVMPurgeDeletesWorkspaceHostFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestRunUpVMWritesNoHostFilesWithoutStartLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := &workspace.Resolved{Name: "app"}
+	lock, err := holdStartLock(vmStateDir(ws.Name), ws.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+
+	err = runUpVM(context.Background(), &config.Config{}, ws)
+	if err == nil {
+		t.Fatal("runUpVM() while another process holds the start lock = nil error, want it refused")
+	}
+	assertContains(t, err.Error(), "being started by another jailoc process")
+	// A purge deletes these directories under the same lock, so a start
+	// that has not taken it must not have written them.
+	for _, dir := range []string{workspaceCacheDir(ws.Name), filepath.Join(config.ConfigDir(), "workspaces", ws.Name)} {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s after a refused start: %v, want it absent", dir, err)
+		}
+	}
+}
