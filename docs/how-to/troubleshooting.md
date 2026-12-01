@@ -306,7 +306,7 @@ keep build inputs out of read-write shares: share directories without them, moun
 
 If the error names two nested read-write shares instead of a build input, change the share paths so one does not sit inside the other, make one read-only, or stop the other workspace before starting this one.
 
-If the error names the VM state directory, change the read-write share so it neither contains nor sits inside that directory. If the share belongs to a running workspace, stop it with `jailoc down <workspace>` before retrying.
+If the error names a VM state directory, keep read-write shares outside that directory and off any symbolic links or replaceable directories on its path. If the writable export is jailoc-managed, move the state path off that export instead. If the export belongs to a running workspace, stop it with `jailoc down <workspace>` before retrying.
 
 `jailoc reload` and `jailoc up` on a running workspace print a `WARNING` instead when the running VM's read-write shares expose build inputs; the affected builds are refused until the shares change and the workspace is restarted. Check the exposed files before the next build: removing the share does not undo what the guest changed.
 
