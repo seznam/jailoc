@@ -710,6 +710,131 @@ func contextHardLink(dir string, limit int, linked func(fs.FileInfo) bool) (stri
 	return found, nil
 }
 
+// stateShareRemedy follows a read-write share that overlaps VM state.
+const stateShareRemedy = "keep read-write shares out of the jailoc VM state: share a directory outside it, or mount it read-only; a running workspace that shares it must be stopped with `jailoc down <workspace>` and started again with the corrected paths or mounts"
+
+// admissionRemedy is the advice that follows an admission refusal; stateErr is
+// the refusal of checkStateShares, nil when that check passed.
+func admissionRemedy(stateErr error) string {
+	if stateErr == nil {
+		return buildInputsRemedy
+	}
+	return stateShareRemedy + "\n" + buildInputsRemedy
+}
+
+// stateRoot is a directory of trusted VM state with its real path.
+type stateRoot struct {
+	real string
+	info fs.FileInfo // nil while the directory does not exist
+}
+
+// vmStateDirs returns the directories that hold the state of the VMs under
+// root as spelled: the root itself, the shared builder, and every entry of
+// the workspaces directory with its isolated builder. A symbolic link to a
+// directory counts too, since a start follows it (isStateDirEntry).
+func vmStateDirs(root string) ([]string, error) {
+	workspaces := filepath.Join(root, "workspaces")
+	dirs := []string{root, workspaces, sharedBuilderDir(root)}
+	entries, err := os.ReadDir(workspaces)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("list workspace VMs: %w", err)
+	}
+	for _, e := range entries {
+		isState, err := isStateDirEntry(workspaces, e)
+		if err != nil {
+			return nil, err
+		}
+		if isState {
+			state := filepath.Join(workspaces, e.Name())
+			dirs = append(dirs, state, isolatedBuilderDir(state))
+		}
+	}
+	return dirs, nil
+}
+
+// checkStateShares rejects the read-write user shares in exports, and in the
+// exports of the VMs in live, that lie in or contain the state of a VM: the
+// VM root with everything below it, the state directory stateDir of the VM
+// being admitted and every state directory under root (vmStateDirs), each at
+// its real path, so a symbolic link that moves a state directory out of the
+// root is followed. User shares are the exports without a state directory;
+// through such a share the guest could change keys, specs, records or boot
+// roots. An internal export, which jailoc creates below its own state
+// directory, is not a user share and is accepted at its expected location,
+// but not when a link redirects it onto another path. Paths resolve as in
+// checkBuildInputs, a missing descendant by the path it would have, and one
+// that cannot be resolved fails the check. Read-only shares are allowed.
+// Limits: a state directory that a symbolic link moved is known only while
+// that link lies under root, and a share that overlaps state and runs in a VM
+// started before this check keeps being refused until that VM is stopped and
+// started again with the corrected mounts.
+func checkStateShares(root, stateDir string, exports []workspaceShare, live []liveWorkspace) error {
+	states, err := vmStateDirs(root)
+	if err != nil {
+		return err
+	}
+	states = append(states, stateDir)
+	trusted := make([]stateRoot, 0, len(states))
+	for _, s := range states {
+		t, err := tracePath(s)
+		if err != nil {
+			return fmt.Errorf("resolve the VM state directory %s: %w", s, err)
+		}
+		r := stateRoot{real: t.real}
+		if info, err := os.Stat(t.real); err == nil {
+			r.info = info
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("stat VM state directory %s: %w", s, err)
+		}
+		trusted = append(trusted, r)
+	}
+	all := slices.Clone(exports)
+	for _, l := range live {
+		all = append(all, l.exports...)
+	}
+	var errs []error
+	for _, e := range all {
+		if e.share.ReadOnly {
+			continue
+		}
+		t, err := tracePath(e.share.HostPath)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("resolve the read-write share %s of workspace %q: %w", e.share.HostPath, e.workspace, err))
+			continue
+		}
+		if e.state != "" {
+			own, err := tracePath(e.state)
+			if err != nil {
+				return fmt.Errorf("resolve the VM state directory %s: %w", e.state, err)
+			}
+			rel, err := filepath.Rel(e.state, e.share.HostPath)
+			if err != nil || rel == "." || !filepath.IsLocal(rel) || t.real != filepath.Join(own.real, rel) {
+				errs = append(errs, fmt.Errorf("the internal writable path %s of workspace %q was redirected from trusted VM state", e.share.HostPath, e.workspace))
+			}
+			continue
+		}
+		var shareInfo fs.FileInfo
+		if info, err := os.Stat(t.real); err == nil {
+			shareInfo = info
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("stat read-write share %s: %w", e.share.HostPath, err))
+			continue
+		}
+		for _, r := range trusted {
+			switch {
+			case inDir(t.real, r.real, r.info):
+				errs = append(errs, fmt.Errorf("the read-write share %s of workspace %q overlaps the VM state directory %s: it lies in it", e.share.HostPath, e.workspace, r.real))
+			case inDir(r.real, t.real, shareInfo):
+				errs = append(errs, fmt.Errorf("the read-write share %s of workspace %q overlaps the VM state directory %s: it contains it", e.share.HostPath, e.workspace, r.real))
+			default:
+				continue
+			}
+			break
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // buildInputsRemedy follows a build input conflict.
 const buildInputsRemedy = "keep build inputs out of read-write shares: share directories without them, mount them read-only, or use a prebuilt image"
 
@@ -751,7 +876,8 @@ func admitVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved, sh
 // checkVMAdmission rejects starting the VM of ws with shares and runner files
 // writableFiles (vm.RunnerWritableFiles) under root while
 // the supervisor or the runner of an earlier VM of ws is alive
-// (checkEarlierVMGone), and when a read-write export exposes build inputs:
+// (checkEarlierVMGone), when a read-write user share overlaps trusted VM state
+// (checkStateShares), and when a read-write export exposes build inputs:
 // those of ws, to its exports or to those of a workspace VM or image builder
 // VM running or starting under root (checkBuildAdmission), or those of another
 // configured or starting workspace to its exports (checkShareExposure).
@@ -765,9 +891,10 @@ func checkVMAdmission(cfg *config.Config, ws *workspace.Resolved, shares []vm.Sh
 		return fmt.Errorf("workspace %q: %w", ws.Name, err)
 	}
 	exports := workspaceExports(ws.Name, stateDir, shares, writableFiles)
-	err = errors.Join(checkBuildAdmission(cfg, ws, exports, live), checkLiveExports(cfg, exports, ws.Name, live))
+	stateErr := checkStateShares(root, stateDir, exports, live)
+	err = errors.Join(stateErr, checkBuildAdmission(cfg, ws, exports, live), checkLiveExports(cfg, exports, ws.Name, live))
 	if err != nil {
-		return fmt.Errorf("workspace %q: %w\n%s", ws.Name, err, buildInputsRemedy)
+		return fmt.Errorf("workspace %q: %w\n%s", ws.Name, err, admissionRemedy(stateErr))
 	}
 	return nil
 }
@@ -818,7 +945,8 @@ func reserveBuilder(cfg *config.Config, ws *workspace.Resolved, spec vm.Spec, la
 // supervisor or runner: a live builder is refused, never replaced or reused,
 // since only the builder lock of the build that started it would stop it), and
 // when its read-write exports, which are those of builderExports for shares
-// and runner files writableFiles, expose a build input: those of ws as the
+// and runner files writableFiles, overlap trusted VM state (checkStateShares)
+// or expose a build input: those of ws as the
 // build reads them and as its start reserved them, and those of every other
 // configured, running or starting workspace (checkShareExposure), or when
 // their paths run through an export of a live VM or the other way round
@@ -833,13 +961,14 @@ func checkBuilderAdmission(cfg *config.Config, ws *workspace.Resolved, spec vm.S
 	if err != nil {
 		return fmt.Errorf("%s: %w", label, err)
 	}
+	exports := builderExports(label, spec.StateDir, spec.Shares, writableFiles)
+	stateErr := checkStateShares(root, spec.StateDir, exports, live)
 	inputs, err := effectiveBuildInputs(cfg, ws)
 	if err != nil {
-		return fmt.Errorf("%s: %w", label, err)
+		return fmt.Errorf("%s: %w", label, errors.Join(stateErr, err))
 	}
-	exports := builderExports(label, spec.StateDir, spec.Shares, writableFiles)
-	if err := checkLiveExports(cfg, exports, "", withInputs(live, ws.Name, inputs)); err != nil {
-		return fmt.Errorf("%s: %w\n%s", label, err, buildInputsRemedy)
+	if err := errors.Join(stateErr, checkLiveExports(cfg, exports, "", withInputs(live, ws.Name, inputs))); err != nil {
+		return fmt.Errorf("%s: %w\n%s", label, err, admissionRemedy(stateErr))
 	}
 	return nil
 }
@@ -1008,8 +1137,8 @@ func liveVMs(root, except, exceptBuilder string) ([]liveWorkspace, error) {
 		return nil, fmt.Errorf("list workspace VMs: %w", err)
 	}
 	var live []liveWorkspace
-	probe := func(name, what, stateDir string, exportsOf func(string, string, []vm.Share, []string) []workspaceShare) error {
-		l, ok, err := liveVM(name, what, stateDir, exportsOf)
+	probe := func(name, what, stateDir, remedy string, exportsOf func(string, string, []vm.Share, []string) []workspaceShare) error {
+		l, ok, err := liveVM(name, what, stateDir, remedy, exportsOf)
 		if ok {
 			live = append(live, l)
 		}
@@ -1020,7 +1149,7 @@ func liveVMs(root, except, exceptBuilder string) ([]liveWorkspace, error) {
 			return nil
 		}
 		label := builderLabel(workspace)
-		return probe(label, label, stateDir, builderExports)
+		return probe(label, label, stateDir, "", builderExports)
 	}
 	for _, e := range entries {
 		isState, err := isStateDirEntry(dir, e)
@@ -1037,7 +1166,8 @@ func liveVMs(root, except, exceptBuilder string) ([]liveWorkspace, error) {
 		}
 		name, stateDir := e.Name(), filepath.Join(dir, e.Name())
 		if !excepted {
-			if err := probe(name, fmt.Sprintf("workspace %q", name), stateDir, workspaceExports); err != nil {
+			remedy := fmt.Sprintf("stop it with `jailoc down %s`, then start it again with `jailoc up %s`", name, name)
+			if err := probe(name, fmt.Sprintf("workspace %q", name), stateDir, remedy, workspaceExports); err != nil {
 				return nil, err
 			}
 		}
@@ -1054,8 +1184,12 @@ func liveVMs(root, except, exceptBuilder string) ([]liveWorkspace, error) {
 // liveVM returns the VM in stateDir, called name and described as what in
 // errors, when it runs or a jailoc process is starting it, with exportsOf its
 // shares and runner files: those of its spec while it runs, else those of the
-// admission record of the start.
-func liveVM(name, what, stateDir string, exportsOf func(name, stateDir string, shares []vm.Share, writableFiles []string) []workspaceShare) (liveWorkspace, bool, error) {
+// admission record of the start. A VM that runs went through admitVM, which
+// records its build inputs before the supervisor takes over the start lock, so
+// a running VM without a record fails the call, naming remedy as the way out:
+// its inputs are unknown and no check can vouch for them. An empty remedy
+// leaves the record optional, for the image builders, whose inputs are none.
+func liveVM(name, what, stateDir, remedy string, exportsOf func(name, stateDir string, shares []vm.Share, writableFiles []string) []workspaceShare) (liveWorkspace, bool, error) {
 	// The lock first: the supervisor keeps it until its state is ready,
 	// so a start that is not holding it any more is visible as running.
 	starting, err := startLockHeld(stateDir)
@@ -1077,11 +1211,14 @@ func liveVM(name, what, stateDir string, exportsOf func(name, stateDir string, s
 		}
 		l.exports = exportsOf(name, stateDir, spec.Shares, vm.RunnerWritableFiles(*spec))
 	}
-	// A start that has not reached the admission lock yet has no
-	// record; it checks the VMs here once it does.
 	rec, err := readAdmission(stateDir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		if running && remedy != "" {
+			return liveWorkspace{}, false, fmt.Errorf("%s: the running VM has no admission record, so the shares and build inputs it was admitted with are unknown; %s", what, remedy)
+		}
+		// A start that has not reached the admission lock yet has no
+		// record; it checks the VMs here once it does.
 	case err != nil:
 		return liveWorkspace{}, false, fmt.Errorf("%s: %w", what, err)
 	default:
