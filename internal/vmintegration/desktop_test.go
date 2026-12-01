@@ -5,6 +5,7 @@ package vmintegration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -69,7 +70,7 @@ func TestDesktopProxy(t *testing.T) {
 		}
 		info := d.mustGuest(ctx, t, `/.jailoc/jailoc-guest run -- sh -c 'xdpyinfo -display :1'`)
 		if !xdpyDimensions.MatchString(info) || !xdpyDepth.MatchString(info) {
-			t.Fatalf("display :1 is not 1280x800 at depth 24:\n%s", tail([]byte(info), 800))
+			t.Fatalf("display :1 is not 7680x4320 at depth 24:\n%s", tail([]byte(info), 800))
 		}
 		// No X11 over TCP: display :1 would be port 6001.
 		if out, err := d.guest(ctx, t, "xdpyinfo -display 127.0.0.1:1"); err == nil {
@@ -135,6 +136,9 @@ func TestDesktopProxy(t *testing.T) {
 		}
 		t.Logf("first video message: type 0x%02x, %d bytes", frame.data[0], len(frame.data))
 		s.drain()
+		resized := fmt.Sprintf("%dx%d", desktopWidth, desktopHeight)
+		d.waitGuest(ctx, t, 30*time.Second, "display resized to the client's "+resized,
+			`/.jailoc/jailoc-guest run -- sh -c 'xdpyinfo -display :1 | grep -Eq "dimensions: +`+resized+` pixels"'`)
 
 		d.startXev(ctx, t)
 		t.Cleanup(func() {
