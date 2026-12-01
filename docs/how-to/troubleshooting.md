@@ -429,7 +429,7 @@ jailoc -w <workspace> exec -- sh -c 'bak=~/.local/share/opencode/db-backup-$(dat
 
 ## Clean up
 
-Stop a workspace and delete its persistent home, Docker data and isolated builder:
+Stop a workspace and delete its persistent home, Docker data, isolated builder and generated per-workspace files:
 
 ```bash
 jailoc down <workspace> --purge
