@@ -62,6 +62,10 @@ tasks:
   runtime:
     desc: Build the VM runtime tarballs for this host into internal/vm/runtimebin
     preconditions:
+      # The runtime scripts build for the machine they run on (uname), so a
+      # GOOS/GOARCH override would embed a runtime for another platform.
+      - sh: test "{{.PLATFORM}}" = "$(go env GOHOSTOS)-$(go env GOHOSTARCH)"
+        msg: "the VM runtime builds for the host only; unset GOOS and GOARCH (target {{.PLATFORM}})"
       - sh: case "{{.PLATFORM}}" in darwin-arm64|linux-amd64|linux-arm64) ;; *) exit 1 ;; esac
         msg: "jailoc has no VM runtime for {{.PLATFORM}}; supported are darwin-arm64, linux-amd64 and linux-arm64"
       - sh: command -v podman || command -v docker
