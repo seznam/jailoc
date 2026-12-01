@@ -268,7 +268,7 @@ func TestProxyHeadersAndCookies(t *testing.T) {
 	}
 }
 
-const gatewayWorkerPolicy = "worker-src 'none'"
+const gatewayWorkerPolicy = "worker-src blob:"
 
 func countPolicy(h http.Header) int {
 	n := 0

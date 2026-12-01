@@ -82,7 +82,7 @@ To keep one route from planting `Domain=jailoc.local` cookies on another, the pr
 
 ### Service workers and origin reuse
 
-The proxy doesn't support service workers. It answers every service worker script fetch with `403` and adds `worker-src 'none'` to every response, next to any policy the guest sends, so a page can't install or update a worker through the proxy.
+The proxy doesn't support service workers. It answers every service worker script fetch with `403` and adds `worker-src blob:` to every response, next to any policy the guest sends, so a page can't install or update a worker through the proxy. Browsers only register service workers from `http` and `https` script URLs, so the policy still allows dedicated and shared workers that a page builds from `blob:` URLs, such as the video decoders of browser desktop streamers. Workers loaded from a script URL (`new Worker('/worker.js')`) are blocked.
 
 That can't undo a worker that is already installed. A route name such as `foo.demo.jailoc.local` is stable: a later VM, or a different guest service, can be served on the same origin. A root-scoped service worker that an earlier guest installed on that origin, for example over plain HTTP or through another proxy, stays registered in your browser and can intercept requests to the proxy, including the `/.jailoc/login` form post. The proxy can't stop a worker that already controls the page.
 
