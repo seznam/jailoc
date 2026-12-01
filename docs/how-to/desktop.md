@@ -48,7 +48,7 @@ The `desktop` route follows the same proxy rules as any other: `https_port`, `ht
 ## Images
 
 - Images jailoc builds (the embedded Dockerfile, a `[base] dockerfile`, or `defaults.image` with a workspace overlay) get a stock desktop layer when `desktop.enable` is on. The layer supports Ubuntu 24.04 and 26.04 and Debian bookworm and trixie, on `amd64` and `arm64`. It installs `apt` packages and the pinned upstream Selkies 2.2.1 package, which the build verifies against a checksum before installing.
-- With `desktop.chrome` on, a Chrome layer follows: Google's apt repository, a signing key verified against a pinned fingerprint, `google-chrome-stable` at `desktop.chrome_version` and `libnss3-tools`. The repository is removed afterwards, so Chrome gets no updates. See [Chrome version](#chrome-version).
+- With `desktop.chrome` on, a Chrome layer follows: `google-chrome-stable` at `desktop.chrome_version` and `libnss3-tools`. The pinned default comes from Google's package pool with a pinned SHA-256; another version comes from Google's apt repository with a signing key verified against a pinned fingerprint. No Google repository stays in the image, so Chrome gets no updates. See [Chrome version](#chrome-version).
 - An image you set explicitly (`image`, or `defaults.image` without an overlay) gets no layer and must contain the desktop itself: `Xvfb`, `openbox`, `dbus-run-session`, `xterm` and the `selkies` server with its bundled web client. On Debian or Ubuntu the first four come from the packages `xvfb`, `openbox`, `dbus-x11` and `xterm`. Selkies 2.2.1 comes from its [upstream releases](https://github.com/selkies-project/selkies/releases). With `desktop.chrome` it must also contain Chrome at `/opt/google/chrome/google-chrome` (package `google-chrome-stable`). As with `dockerd` for `enable_docker`, `jailoc up` checks the image on the host for these programs and fails before the VM boots, naming what is missing. It doesn't check the web client: if that is absent, the desktop doesn't become ready. See [Image Resolution](../reference/image-resolution.md#desktop-layer-steps-2-4-and-5).
 
 The stock layer adapts Selkies' text clipboard to run without browser workers. With an explicit image, the web client must support worker-free clipboard operation as well; the proxy blocks workers on all routes.
@@ -100,10 +100,10 @@ chrome = true
 [workspaces.web.desktop]
 enable = true
 chrome = true
-chrome_version = "158.0.8127.88"
+chrome_version = "158.0.8127.107"
 ```
 
-Google keeps only recent versions in its apt repository. When the version has left it, the image build fails with `Chrome <ver> is no longer in Google's repository (<arch>); set desktop.chrome_version to a current version or upgrade jailoc`.
+The version jailoc pins is checked against a pinned SHA-256 and stays installable. Google's apt repository serves only its current stable version, so another `chrome_version` builds only while it is that version. Otherwise the image build fails with `Chrome <ver> is not the current stable version in Google's repository (<current>, <arch>)`; set the version the message names, or remove `chrome_version`.
 
 ## Troubleshoot
 
@@ -114,7 +114,7 @@ Google keeps only recent versions in its apt repository. When the version has le
 | `desktop` route missing after you set `desktop.enable` | Run `jailoc restart <workspace>`; `jailoc reload` doesn't start the desktop. |
 | Validation error that `desktop` is reserved | Remove the `desktop` entry from `proxy`; `desktop.enable` provides the route. |
 | `desktop.chrome requires desktop.enable = true`, `desktop.chrome_version requires desktop.chrome = true` | Set the field the message names. |
-| Image build fails with `Chrome <ver> is no longer in Google's repository` | Set `desktop.chrome_version` to a current version or upgrade jailoc; see [Chrome version](#chrome-version). |
+| Image build fails with `Chrome <ver> is not the current stable version in Google's repository` | Set `desktop.chrome_version` to the version the message names, or remove it; see [Chrome version](#chrome-version). |
 | Agent can't reach Chrome | Check `JAILOC_CHROME_CDP` in the session; Chrome listens only inside the VM, on `127.0.0.1:9222`. |
 | Certificate warning, name doesn't resolve, login code rejected | Same causes as for any route; see [Troubleshoot](proxy-routes.md#troubleshoot) in Proxy Routes. |
 

@@ -7,10 +7,18 @@ import (
 
 // DefaultChromeVersion is the Google Chrome version installed into the
 // desktop layer when desktop.chrome is on and desktop.chrome_version is
-// unset. It is bumped with each jailoc release, like the harness versions:
-// the layer is pinned, so a version that Google's repository has dropped
-// makes the build fail with a hint to set desktop.chrome_version.
-const DefaultChromeVersion = "158.0.8127.88"
+// unset. It is bumped with each jailoc release, like the harness versions,
+// together with DefaultChromeSHA256. Google's package pool keeps older
+// versions, so the pinned one stays installable after newer releases.
+const DefaultChromeVersion = "158.0.8127.107"
+
+// DefaultChromeSHA256 holds the SHA256 of the google-chrome-stable package of
+// DefaultChromeVersion per Debian architecture, as listed in Google's signed
+// apt index (dists/stable/main/binary-<arch>/Packages).
+var DefaultChromeSHA256 = map[string]string{
+	"amd64": "fad824640cf22c30d0107952e4fa725da307e249e3401ffce67106e9229d6c78",
+	"arm64": "5219b93ae567c8ccc4e80626d1c5f959147222caee961b8efa6bd2f60f1b9fa5",
+}
 
 // chromeVersionRe matches the four-part version of a Chrome package. Channel
 // names such as stable are rejected: the layer is rebuilt only when its

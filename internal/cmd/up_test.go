@@ -503,8 +503,8 @@ func TestWorkspaceLayerSet(t *testing.T) {
 		{name: "agent", ws: workspace.Resolved{AgentInstall: true}, agent: true},
 		{
 			name:   "all",
-			ws:     workspace.Resolved{EnableDocker: true, Desktop: workspace.Desktop{Enable: true, Chrome: true, ChromeVersion: "158.0.8127.88"}, AgentInstall: true},
-			docker: true, desktop: true, agent: true, chrome: "158.0.8127.88",
+			ws:     workspace.Resolved{EnableDocker: true, Desktop: workspace.Desktop{Enable: true, Chrome: true, ChromeVersion: "158.0.8127.107"}, AgentInstall: true},
+			docker: true, desktop: true, agent: true, chrome: "158.0.8127.107",
 		},
 	}
 	for _, tt := range tests {

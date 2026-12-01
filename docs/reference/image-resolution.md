@@ -120,11 +120,11 @@ Skipped when `desktop.enable = false`. Images used directly (steps 1 and 3) get 
 
 Added when `desktop.chrome` is on, which requires `desktop.enable`:
 
-- Google Chrome is installed from Google's apt repository after the desktop steps. The repository's signing key is verified against the pinned fingerprint `EB4C 1BFD 4F04 2F6D DDCC EC91 7721 F63B D38B 4796` before it is trusted.
-- The step installs `google-chrome-stable=<version>-1` (`<version>` is `desktop.chrome_version`, by default the version pinned by the jailoc release) and `libnss3-tools`. Chrome lands in `/opt/google/chrome/google-chrome`. The version is part of the Dockerfile, so a new version rebuilds the layers from this step on.
+- Google Chrome is installed after the desktop steps, together with `libnss3-tools`. Chrome lands in `/opt/google/chrome/google-chrome`. The version (`desktop.chrome_version`, by default the version pinned by the jailoc release) is part of the Dockerfile, so a new version rebuilds the layers from this step on.
+- The pinned default version is downloaded from Google's package pool (`dl.google.com/linux/chrome/deb/pool`) and verified against a SHA-256 checksum pinned per architecture before it is installed. The pool keeps older versions, so the default stays installable after Google releases newer ones.
+- Any other `desktop.chrome_version` is installed as `google-chrome-stable=<version>-1` from Google's apt repository, whose signing key is verified against the pinned fingerprint `EB4C 1BFD 4F04 2F6D DDCC EC91 7721 F63B D38B 4796` before it is trusted. The repository lists only the current stable version, so the build fails with `Chrome <ver> is not the current stable version in Google's repository (<current>, <arch>); set desktop.chrome_version = "<current>", or remove desktop.chrome_version to use the version jailoc pins` for any other one. A layer that is already built stays cached.
 - The Google repository is removed after the install, so the image gets no Chrome updates and the version stays pinned.
 - The step supports `amd64` and `arm64`.
-- Google keeps only recent versions in its apt repository. When `desktop.chrome_version` has left it, the build fails with `Chrome <ver> is no longer in Google's repository (<arch>); set desktop.chrome_version to a current version or upgrade jailoc`.
 
 Skipped when `desktop.chrome = false`. Images used directly (steps 1 and 3) get no Chrome layer; with `desktop.chrome` on, such an image must already contain Chrome at `/opt/google/chrome/google-chrome` (package `google-chrome-stable`).
 

@@ -569,12 +569,20 @@ func desktopInstall(run []byte, clipboardPatch string) string {
 const chromeLayerArg = "JAILOC_CHROME_VERSION"
 
 // chromeInstall returns run, the RUN fragment of the Chrome layer, for
-// version. The version is a literal default of the build argument, so the
-// Dockerfile, and with it the layer tag, names it. version must be a valid
+// version. The version and, for config.DefaultChromeVersion, the package
+// checksums are literal defaults of the build arguments, so the Dockerfile,
+// and with it the layer tag, names them. Other versions get empty checksums
+// and are installed from Google's apt repository. version must be a valid
 // Chrome version: it is not quoted.
 func chromeInstall(run []byte, version string) string {
+	var sums map[string]string
+	if version == config.DefaultChromeVersion {
+		sums = config.DefaultChromeSHA256
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "ARG %s=%s\n", chromeLayerArg, version)
+	fmt.Fprintf(&b, "ARG JAILOC_CHROME_SHA256_AMD64=%s\n", sums["amd64"])
+	fmt.Fprintf(&b, "ARG JAILOC_CHROME_SHA256_ARM64=%s\n", sums["arm64"])
 	b.Write(run)
 	if !bytes.HasSuffix(run, []byte("\n")) {
 		b.WriteString("\n")

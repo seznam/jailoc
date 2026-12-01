@@ -12,12 +12,12 @@ import (
 func TestDesktopTOML(t *testing.T) {
 	t.Parallel()
 	var cfg Config
-	in := "[defaults.desktop]\nenable = true\nchrome = true\nchrome_version = \"158.0.8127.88\"\n[workspaces.w.desktop]\nenable = false\n"
+	in := "[defaults.desktop]\nenable = true\nchrome = true\nchrome_version = \"158.0.8127.107\"\n[workspaces.w.desktop]\nenable = false\n"
 	if _, err := toml.Decode(in, &cfg); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	dd := cfg.Defaults.Desktop.Get()
-	if dd.Enable == nil || !*dd.Enable || dd.Chrome == nil || !*dd.Chrome || dd.ChromeVersion != "158.0.8127.88" {
+	if dd.Enable == nil || !*dd.Enable || dd.Chrome == nil || !*dd.Chrome || dd.ChromeVersion != "158.0.8127.107" {
 		t.Fatalf("Defaults.Desktop = %+v, want enable, chrome and chrome_version set", dd)
 	}
 	wd := cfg.Workspaces["w"].Desktop.Get()
@@ -33,7 +33,7 @@ func TestDesktopTOML(t *testing.T) {
 		t.Fatalf("round-trip decode: %v\n%s", err, encoded)
 	}
 	rd := roundTrip.Defaults.Desktop.Get()
-	if rd.Enable == nil || !*rd.Enable || rd.Chrome == nil || !*rd.Chrome || rd.ChromeVersion != "158.0.8127.88" {
+	if rd.Enable == nil || !*rd.Enable || rd.Chrome == nil || !*rd.Chrome || rd.ChromeVersion != "158.0.8127.107" {
 		t.Fatalf("round-trip Defaults.Desktop = %+v\n%s", rd, encoded)
 	}
 	if got := roundTrip.Workspaces["w"].Desktop.Get().Enable; got == nil || *got {
@@ -103,22 +103,22 @@ func TestDesktopValidation(t *testing.T) {
 		{name: "defaults host_ports 6080 with desktop override", in: "[defaults]\nhost_ports = [6080]\n" + ws + on, wantErr: "6080"},
 
 		{name: "chrome", in: ws + on + "chrome = true\n"},
-		{name: "chrome with version", in: ws + on + "chrome = true\nchrome_version = \"158.0.8127.88\"\n"},
+		{name: "chrome with version", in: ws + on + "chrome = true\nchrome_version = \"158.0.8127.107\"\n"},
 		{name: "chrome from defaults", in: "[defaults.desktop]\nenable = true\nchrome = true\n" + ws},
-		{name: "chrome version in workspace, chrome in defaults", in: "[defaults.desktop]\nenable = true\nchrome = true\n" + ws + "[workspaces.w.desktop]\nchrome_version = \"158.0.8127.88\"\n"},
+		{name: "chrome version in workspace, chrome in defaults", in: "[defaults.desktop]\nenable = true\nchrome = true\n" + ws + "[workspaces.w.desktop]\nchrome_version = \"158.0.8127.107\"\n"},
 		{name: "chrome without desktop", in: ws + "[workspaces.w.desktop]\nchrome = true\n", wantErr: `workspace "w": desktop.chrome requires desktop.enable = true`},
 		{name: "chrome with desktop explicitly off", in: ws + off + "chrome = true\n", wantErr: `workspace "w": desktop.chrome requires desktop.enable = true`},
 		{name: "chrome false without desktop", in: ws + "[workspaces.w.desktop]\nchrome = false\n"},
 		{name: "defaults chrome without defaults desktop", in: "[defaults.desktop]\nchrome = true\n" + ws, wantErr: "defaults: desktop.chrome requires desktop.enable = true"},
 		{name: "defaults chrome, workspace disables the desktop", in: "[defaults.desktop]\nenable = true\nchrome = true\n" + ws + off},
-		{name: "chrome_version without desktop", in: ws + "[workspaces.w.desktop]\nchrome_version = \"158.0.8127.88\"\n", wantErr: `workspace "w": desktop.chrome_version requires desktop.enable = true`},
-		{name: "chrome_version without chrome", in: ws + on + "chrome_version = \"158.0.8127.88\"\n", wantErr: `workspace "w": desktop.chrome_version requires desktop.chrome = true`},
-		{name: "chrome_version with chrome off", in: ws + on + "chrome = false\nchrome_version = \"158.0.8127.88\"\n", wantErr: "desktop.chrome_version requires desktop.chrome = true"},
-		{name: "defaults chrome_version without chrome", in: "[defaults.desktop]\nenable = true\nchrome_version = \"158.0.8127.88\"\n" + ws, wantErr: "defaults: desktop.chrome_version requires desktop.chrome = true"},
-		{name: "chrome_version stable", in: ws + on + "chrome = true\nchrome_version = \"stable\"\n", wantErr: `invalid desktop.chrome_version "stable": must be an exact four-part version such as 158.0.8127.88`},
+		{name: "chrome_version without desktop", in: ws + "[workspaces.w.desktop]\nchrome_version = \"158.0.8127.107\"\n", wantErr: `workspace "w": desktop.chrome_version requires desktop.enable = true`},
+		{name: "chrome_version without chrome", in: ws + on + "chrome_version = \"158.0.8127.107\"\n", wantErr: `workspace "w": desktop.chrome_version requires desktop.chrome = true`},
+		{name: "chrome_version with chrome off", in: ws + on + "chrome = false\nchrome_version = \"158.0.8127.107\"\n", wantErr: "desktop.chrome_version requires desktop.chrome = true"},
+		{name: "defaults chrome_version without chrome", in: "[defaults.desktop]\nenable = true\nchrome_version = \"158.0.8127.107\"\n" + ws, wantErr: "defaults: desktop.chrome_version requires desktop.chrome = true"},
+		{name: "chrome_version stable", in: ws + on + "chrome = true\nchrome_version = \"stable\"\n", wantErr: `invalid desktop.chrome_version "stable": must be an exact four-part version such as 158.0.8127.107`},
 		{name: "chrome_version three parts", in: ws + on + "chrome = true\nchrome_version = \"158.0.8127\"\n", wantErr: "desktop.chrome_version"},
-		{name: "chrome_version suffix", in: ws + on + "chrome = true\nchrome_version = \"158.0.8127.88-1\"\n", wantErr: "desktop.chrome_version"},
-		{name: "chrome_version v prefix", in: ws + on + "chrome = true\nchrome_version = \"v158.0.8127.88\"\n", wantErr: "desktop.chrome_version"},
+		{name: "chrome_version suffix", in: ws + on + "chrome = true\nchrome_version = \"158.0.8127.107-1\"\n", wantErr: "desktop.chrome_version"},
+		{name: "chrome_version v prefix", in: ws + on + "chrome = true\nchrome_version = \"v158.0.8127.107\"\n", wantErr: "desktop.chrome_version"},
 		{name: "defaults chrome_version stable", in: "[defaults.desktop]\nenable = true\nchrome = true\nchrome_version = \"beta\"\n" + ws, wantErr: `defaults: invalid desktop.chrome_version "beta"`},
 		{name: "ports publish 9222 with chrome", in: ws + "ports = [9222]\n" + on + "chrome = true\n", wantErr: "9222"},
 		{name: "host_ports 9222 with chrome", in: ws + "host_ports = [9222]\n" + on + "chrome = true\n", wantErr: "host_ports guest port 9222 is reserved for the desktop Chrome"},

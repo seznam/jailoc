@@ -61,7 +61,7 @@ const (
 # [defaults.desktop]  # restart to apply
 # enable = false  # run a desktop in the VM, served at https://desktop.<workspace>.jailoc.local
 # chrome = false  # add Google Chrome to the desktop; agents reach it over CDP at $JAILOC_CHROME_CDP (needs enable)
-# chrome_version = "158.0.8127.88"  # exact Chrome version instead of the pinned one (needs chrome)
+# chrome_version = "158.0.8127.107"  # exact Chrome version instead of the pinned one (needs chrome)
 
 [defaults.network]
 # ipv6 = false  # true: give the VM IPv6 connectivity (public destinations only)
@@ -188,7 +188,7 @@ paths = []
 # [workspaces.default.desktop]  # omitted fields inherit [defaults.desktop] (restart to apply)
 # enable = false
 # chrome = false
-# chrome_version = "158.0.8127.88"
+# chrome_version = "158.0.8127.107"
 
 # [workspaces.default.proxy]  # guest web services served at https://<name>.<workspace>.jailoc.local ("desktop" is reserved)
 # app = 3000

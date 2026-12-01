@@ -754,7 +754,7 @@ Desktop settings of the workspace VM. `[workspaces.<name>.desktop]` takes the sa
 |-------|------|---------|-------------|
 | `enable` | bool | `false` | Run the VM desktop (Xvfb, Openbox, Selkies), served by the reserved `desktop` proxy route. |
 | `chrome` | bool | `false` | Also run Google Chrome on the desktop, with remote debugging on guest loopback for agents. Requires `enable = true`. |
-| `chrome_version` | string | the version pinned by the jailoc release (`158.0.8127.88`) | Exact four-part Chrome version `MAJOR.MINOR.BUILD.PATCH`. Channel names aren't accepted. Requires `chrome = true`. |
+| `chrome_version` | string | the version pinned by the jailoc release (`158.0.8127.107`) | Exact four-part Chrome version `MAJOR.MINOR.BUILD.PATCH`. Channel names aren't accepted. Requires `chrome = true`. |
 
 ### Example
 
@@ -1335,7 +1335,7 @@ When `ca_bundle` selects an external bundle (a custom path, or a file picked by 
 - The workspace name must be a DNS label (the pattern for workspace names allows more).
 - Changing any `desktop` field takes effect after `jailoc restart`; `jailoc reload` doesn't start or stop the desktop or Chrome. A running VM keeps port 6080 (and 9222 with Chrome) reserved until it restarts, even after the configuration drops them. If a new setting uses such a port, `jailoc reload` asks for `jailoc restart`.
 - In the images jailoc builds, the desktop packages and Selkies are installed only when `desktop.enable` is on, and Chrome only when `desktop.chrome` is on; see [Desktop layer](image-resolution.md#desktop-layer-steps-2-4-and-5) and [Chrome layer](image-resolution.md#chrome-layer-steps-2-4-and-5). An explicit `image` must contain the desktop programs, and with `desktop.chrome` Chrome at `/opt/google/chrome/google-chrome` (package `google-chrome-stable`); `jailoc up` fails naming what is missing.
-- Google's apt repository keeps only recent Chrome versions. When `desktop.chrome_version` has left it, the image build fails with `Chrome <ver> is no longer in Google's repository (<arch>); set desktop.chrome_version to a current version or upgrade jailoc`.
+- The version jailoc pins is installed from Google's package pool after a pinned SHA-256 check. Any other `desktop.chrome_version` comes from Google's apt repository, which serves only the current stable version; for any other version the image build fails with `Chrome <ver> is not the current stable version in Google's repository (<current>, <arch>)`. See [Chrome layer](image-resolution.md#chrome-layer-steps-2-4-and-5).
 - Software rendering needs CPU: `cpu = 4` and `memory = "6g"` are a reasonable start; use `memory = "6g"` or more with Chrome. The VM has no GPU, and the desktop streams no audio.
 
 ### `proxy`
