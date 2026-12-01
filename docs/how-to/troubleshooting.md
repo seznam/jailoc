@@ -294,7 +294,7 @@ workspace "p": Dockerfile /home/u/p/Dockerfile of workspace "p" lies in the read
 keep build inputs out of read-write shares: share directories without them, mount them read-only, or use a prebuilt image
 ```
 
-**Cause:** a read-write share (`paths`, read-write `mounts`, profile state shares, the VM's guest data directory and boot root) of this workspace or of a running or starting workspace contains, equals or lies inside a local Dockerfile or `build_context` of an image build, or the build input's path runs through a symbolic link inside the share or a directory inside it that a later `..` leaves. A Dockerfile or build context file with other hard links on the device of a read-write share is refused too. Read-write shares of this workspace that expose the build inputs of any other configured workspace are refused as well, running or not. When a running workspace is named, the error also tells you to stop it with `jailoc down <workspace>`.
+**Cause:** a writable path of this VM or of a running or starting workspace or builder VM overlaps a local Dockerfile or `build_context`. The check includes read-write shares, the runner's log and writable disk images, and paths that pass through a writable share before leaving it via a symbolic link or `..`. Hard links to writable files, or other hard links on the device of a read-write directory share, can also cause refusal. A start is refused if it would expose another configured workspace's build inputs, even when that workspace is stopped.
 
 **Fix:** use one of these, then run `jailoc up` or `jailoc restart` again:
 
@@ -302,6 +302,7 @@ keep build inputs out of read-write shares: share directories without them, moun
 - mount the directory read-only (`host:container:ro`);
 - use a URL `dockerfile` without `build_context`, or a prebuilt `image`;
 - stop the running workspace named in the error with `jailoc down <workspace>`.
+- if a builder is named, wait for its build to finish and its VM to stop before retrying.
 
 If the error names two nested read-write shares instead of a build input, change the share paths so one does not sit inside the other, make one read-only, or stop the other workspace before starting this one.
 
@@ -309,7 +310,7 @@ If the error names two nested read-write shares instead of a build input, change
 
 `workspace "p" is being started by another jailoc process` means a second `jailoc up` or `jailoc restart` of the same workspace runs; wait for the first one.
 
-If the error says `the earlier VM still runs`, wait for its supervisor and runner to exit. If the VM is not ready or has lost its supervisor, `jailoc down` cannot stop it. Use the state directory named in the error to identify the remaining VM processes with your host's process tools and stop them before retrying. A purge also refuses while either process is alive.
+If the error says `the earlier VM still runs`, wait for its supervisor and runner to exit. If the VM is not ready or has lost its supervisor, `jailoc down` cannot stop it. Use the state directory named in the error to identify the remaining VM processes with your host's process tools and stop them before retrying. A purge also refuses while the workspace VM or its isolated builder is still starting or running.
 
 If the error names `runner-spawn.json`, jailoc could not confirm whether the earlier start left a runner. Check for a runner for that workspace with your host's process tools and stop it if found. Remove only the `runner-spawn.json` file named in the error after confirming the runner has exited. Until then, starts and purges that depend on this state can be refused.
 

@@ -146,13 +146,15 @@ A workspace `image`, or `defaults.image` without a workspace `dockerfile`, build
 
 Paths are resolved the way the build opens them: symbolic links are followed before a later `..`, a dangling link counts by its target, and a missing input counts by where it would be. A path that goes up with `..` from a component that does not exist is refused. Directories are also compared by identity, so another spelling of a share on a case-insensitive file system, or a bind mount of the share itself, counts as the same directory. A host bind mount of a directory inside a share, and a file system mounted inside a share, are not detected; jailoc relies on the host's mount layout, which the guest cannot change.
 
-When checking the VM's guest data directory and boot root, jailoc rejects ambiguous overlaps in VM state. A missing path can conflict even if its spelling differs. Existing sibling directories with distinct identities do not count as aliases.
+The check includes shared and isolated builder VMs, including their boot root and writable control share. A builder start is refused if its exports expose build inputs, including the inputs of the workspace that requested the build. The check also covers individual files the runner can write, such as attached writable disks and its log. A path to the same file, including a hard link, counts; a grant on one file does not make its parent directory writable.
+
+When checking these jailoc-managed paths, jailoc rejects ambiguous overlaps in VM state. A missing path can conflict even if its spelling differs. Existing sibling paths with distinct identities do not count as aliases.
 
 A workspace whose read-write shares expose the build inputs of any other configured workspace, running or not, is refused too: its guest could change them before that workspace's next build. The build inputs of a workspace that runs or is starting count as well, also when another configuration file defines it. A read-write share whose own path runs through a symbolic link, or a directory left by `..`, inside a read-write share of another running or starting workspace is refused in both start orders: that guest could repoint the path after the check. So is a read-write share nested strictly inside a read-write share of another running or starting workspace, in either start order: that guest could replace the parent directory with a link. Sharing the same directory in both workspaces is not nesting. A second start of the same workspace while one is in progress fails, and so does `jailoc down --purge` of it, or of a workspace whose VM processes still run.
 
 Read-only shares (`mounts` with `:ro`) of build inputs are allowed. jailoc never converts a share to read-only, and there is no opt-out.
 
-A replacement VM cannot start until both the supervisor and the runner of the earlier VM have exited. Until then jailoc keeps the earlier VM's share records.
+A replacement VM cannot start until both the supervisor and the runner of the earlier VM have exited. Until then jailoc keeps the earlier VM's share records. Purging a workspace also requires its isolated builder to have stopped.
 
 The error lists every conflict and ends with the fix:
 
