@@ -13,7 +13,10 @@ import (
 
 // workerPolicy is added to every gateway response. Browsers enforce every
 // Content-Security-Policy header, so an upstream policy cannot weaken it.
-const workerPolicy = "worker-src 'none'"
+// Only blob: workers may start: register() rejects non-http(s) script URLs,
+// so no service worker can be installed, while dedicated and shared workers
+// built from page scripts (video decoders, transports) keep working.
+const workerPolicy = "worker-src blob:"
 
 func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w = &policyWriter{ResponseWriter: w}
