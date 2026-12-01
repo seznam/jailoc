@@ -97,6 +97,20 @@ func runUpVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved) (e
 	if err := validateSecretSources(ws); err != nil {
 		return fmt.Errorf("validate secrets for workspace %q: %w", ws.Name, err)
 	}
+	shares, err := vmShares(ws)
+	if err != nil {
+		return err
+	}
+	// Before the build reads its inputs; repeated under the admission lock
+	// at boot. The start lock is held until the VM runs or the start fails;
+	// the detached supervisor inherits it and keeps it until it is ready.
+	startLock, err := admitVM(ctx, cfg, ws, shares)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = startLock.Close() }()
+	// Written under the start lock: a purge holds it too, so it cannot
+	// delete these files between their creation and the boot that needs them.
 	// Snapshotted once: the guest copy, image builds, the builder VM and
 	// the recorded spec all see the same bundle.
 	buildCA, err := prepareCABundle(ws)
@@ -110,18 +124,6 @@ func runUpVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved) (e
 	if err := writeAgentFiles(ws, cacheDir); err != nil {
 		return err
 	}
-	shares, err := vmShares(ws)
-	if err != nil {
-		return err
-	}
-	// Before the build reads its inputs; repeated under the admission lock
-	// at boot. The start lock is held until the VM runs or the start fails;
-	// the detached supervisor inherits it and keeps it until it is ready.
-	startLock, err := admitVM(ctx, cfg, ws, shares)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = startLock.Close() }()
 	if err := claimProfile(ws); err != nil {
 		return fmt.Errorf("workspace %q: %w", ws.Name, err)
 	}
