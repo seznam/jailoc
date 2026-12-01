@@ -55,6 +55,12 @@ func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "upgrade not supported", http.StatusBadRequest)
 			return
 		}
+		// The icon is public artwork, so it needs no login: browsers may fetch
+		// manifest icons without the session cookie.
+		if route.App != nil && r.URL.Path == appIconPath {
+			serveAsset(w, r, "image/png", route.App.Icon)
+			return
+		}
 		if !route.Auth {
 			w.Header().Set("Cache-Control", "no-store")
 			if r.Method == http.MethodGet || r.Method == http.MethodHead {
@@ -97,6 +103,16 @@ func (g *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, start, http.StatusSeeOther)
 		return
 	}
+	if route.App != nil && upgrade == "" {
+		if r.URL.Path == manifestPath {
+			serveAsset(w, r, "application/manifest+json", route.App.manifest())
+			return
+		}
+		if slices.Contains(route.App.IconPaths, r.URL.Path) {
+			serveAsset(w, r, "image/png", route.App.Icon)
+			return
+		}
+	}
 	if route.StaticBody != "" {
 		serveStatic(w, r, route, upgrade)
 		return
@@ -115,19 +131,11 @@ func serveStatic(w http.ResponseWriter, r *http.Request, route Route, upgrade st
 		http.Error(w, "upgrade not supported", http.StatusBadRequest)
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if r.URL.Path != "/" {
+	if r.URL.Path != "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodGet {
-		_, _ = w.Write([]byte(route.StaticBody)) // the client may have gone away; there is nothing to recover
-	}
+	serveAsset(w, r, "text/plain; charset=utf-8", []byte(route.StaticBody))
 }
 
 // externalHostname returns the hostname of an HTTPS authority, or "" when the

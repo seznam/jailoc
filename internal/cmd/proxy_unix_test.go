@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/seznam/jailoc/internal/config"
+	"github.com/seznam/jailoc/internal/embed"
 	"github.com/seznam/jailoc/internal/guest"
 	"github.com/seznam/jailoc/internal/proxyhost"
 	"github.com/seznam/jailoc/internal/vm"
@@ -400,6 +401,24 @@ func TestProxyRoutes(t *testing.T) {
 	noRoutes := inst.routesFor(nil)
 	if len(noRoutes) != 0 {
 		t.Errorf("routesFor(nil) = %v, want none", noRoutes)
+	}
+}
+
+func TestProxyDesktopRouteNamesItsWebApp(t *testing.T) {
+	t.Parallel()
+	inst, _ := testInstance(t, &vmIdentity{pid: 1}, nil)
+	routes := inst.routesFor([]workspace.ProxyRoute{{Name: config.DesktopRouteName, Port: config.DesktopWebPort}, {Name: "app", Port: 3000}})
+	for _, r := range routes {
+		switch r.Host {
+		case "desktop.ws.jailoc.local":
+			if r.App == nil || r.App.Name != "jailoc ws" || !bytes.Equal(r.App.Icon, embed.DesktopIcon()) || !slices.Equal(r.App.IconPaths, []string{"/icon.png", "/icon-512.png"}) {
+				t.Errorf("desktop route app = %+v, want jailoc ws with the desktop icon at Selkies' icon paths", r.App)
+			}
+		default:
+			if r.App != nil {
+				t.Errorf("route %s app = %+v, want none", r.Host, r.App)
+			}
+		}
 	}
 }
 

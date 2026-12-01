@@ -40,6 +40,9 @@ type Route struct {
 	// DisableRedirect opts the route out of the plain-HTTP redirect served by
 	// ServeHTTPRedirect. The zero value keeps the redirect enabled.
 	DisableRedirect bool
+	// App, when set, makes the proxy answer the route's web app manifest and
+	// icon itself instead of the upstream; see WebApp.
+	App *WebApp
 }
 
 const (

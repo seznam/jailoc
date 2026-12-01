@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/seznam/jailoc/internal/config"
+	"github.com/seznam/jailoc/internal/embed"
 	"github.com/seznam/jailoc/internal/guest"
 	"github.com/seznam/jailoc/internal/proxy"
 	"github.com/seznam/jailoc/internal/proxyhost"
@@ -717,7 +718,13 @@ func (i *proxyInstance) routesFor(proxyRoutes []workspace.ProxyRoute) []proxy.Ro
 	out := make([]proxy.Route, 0, len(proxyRoutes)+1)
 	for _, r := range proxyRoutes {
 		route := &proxyRoute{inst: i, port: uint16(r.Port), ctx: i.ctx} //nolint:gosec // G115: validated to 1-65535
-		out = append(out, proxy.Route{Host: proxyHost(r.Name, i.target.ws.Name), Dial: route.dialContext, Auth: r.Auth, DisableRedirect: !r.Redirect, Generation: i.gen})
+		pr := proxy.Route{Host: proxyHost(r.Name, i.target.ws.Name), Dial: route.dialContext, Auth: r.Auth, DisableRedirect: !r.Redirect, Generation: i.gen}
+		if r.Name == config.DesktopRouteName {
+			// Selkies names itself; the tab and an installed app carry the workspace.
+			// Its page links the favicon and the Apple touch icon directly.
+			pr.App = &proxy.WebApp{Name: "jailoc " + i.target.ws.Name, Icon: embed.DesktopIcon(), IconPaths: []string{"/icon.png", "/icon-512.png"}}
+		}
+		out = append(out, pr)
 	}
 	if len(proxyRoutes) > 0 {
 		out = append(out, proxy.Route{Host: proxyWorkspaceHost(i.target.ws.Name), StaticBody: "OK", Generation: i.gen})
