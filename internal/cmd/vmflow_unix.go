@@ -144,6 +144,9 @@ func runUpVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved) (e
 	if err := configureVMDocker(ws, &spec); err != nil {
 		return err
 	}
+	if err := configureVMDesktop(ws, &spec); err != nil {
+		return err
+	}
 	if ws.ProtectGit {
 		pins, readOnly, err := gitProtection(shares, gitInheritedConfig())
 		if err != nil {
@@ -785,8 +788,12 @@ func workspaceSpec(ctx context.Context, ws *workspace.Resolved, rt vmRuntimeFile
 	for _, s := range hostServices {
 		g.HostPorts = append(g.HostPorts, s.GuestPort)
 	}
+	if ws.EnableDesktop {
+		g.Desktop = &guest.Desktop{}
+	}
 	// The relay and its broker forward exist in every workspace VM, so a
 	// reload can add proxy routes later; without routes its allowlist is empty.
+	// The desktop route is one of the routes, so its port is on the allowlist.
 	g.ProxyRelay = &guest.ProxyRelay{Ports: proxyRelayPorts(ws.Proxy)}
 	spec := vm.Spec{
 		Kind:          vm.KindWorkspace,
@@ -1226,6 +1233,9 @@ func statusRestartChanges(ws *workspace.Resolved, running vm.Spec) []string {
 	if running.Guest != nil && guestIPv6(running) != ws.IPv6 {
 		out = append(out, "network.ipv6")
 	}
+	if running.Guest != nil && desktopChanged(ws, running.Guest) {
+		out = append(out, "enable_desktop")
+	}
 	// A reload replaces the relay allowlist of a VM whose guest supports it.
 	if running.Guest != nil && !proxyReloadable(running) {
 		out = append(out, proxyChanges(ws, running.Guest)...)
@@ -1576,6 +1586,71 @@ func configureVMDocker(ws *workspace.Resolved, spec *vm.Spec) error {
 	return nil
 }
 
+// desktopFiles are the programs and files the guest needs to run the
+// desktop: what jailoc's desktop layer installs, by the name that error
+// messages use and the image paths that satisfy it.
+var desktopFiles = []struct {
+	name  string
+	paths []string
+}{
+	{"Xvfb", []string{"usr/bin/Xvfb", "usr/local/bin/Xvfb", "bin/Xvfb"}},
+	{"openbox", []string{"usr/bin/openbox", "usr/local/bin/openbox", "bin/openbox"}},
+	{"dbus-run-session", []string{"usr/bin/dbus-run-session", "usr/local/bin/dbus-run-session", "bin/dbus-run-session"}},
+	{"xterm", []string{"usr/bin/xterm", "usr/local/bin/xterm", "bin/xterm"}},
+	// Selkies' package links /usr/bin/selkies to /opt/selkies/bin/selkies,
+	// so the lookup finds the program only while that link resolves in the
+	// image. Its web client sits under a Python-version-specific path that
+	// the guest's readiness check covers instead.
+	{"selkies", []string{"usr/bin/selkies", "usr/local/bin/selkies", "bin/selkies"}},
+}
+
+// missingDesktopFiles returns the names of the desktopFiles that has, which
+// reports whether the image holds any of the given paths, does not find.
+func missingDesktopFiles(has func(paths ...string) (bool, error)) ([]string, error) {
+	var missing []string
+	for _, f := range desktopFiles {
+		found, err := has(f.paths...)
+		if err != nil {
+			return nil, fmt.Errorf("look for %s: %w", f.name, err)
+		}
+		if !found {
+			missing = append(missing, f.name)
+		}
+	}
+	return missing, nil
+}
+
+// desktopImageError is the error for a workspace image that lacks the
+// desktop files, or nil when none is missing.
+func desktopImageError(workspace string, missing []string) error {
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("workspace %q: enable_desktop is on, but the workspace image has no %s; "+
+		"jailoc adds the desktop only to images it builds (leave image unset or use a dockerfile), "+
+		"so an explicit image must already contain it: install xvfb, openbox, dbus-x11 and xterm (apt-get install) "+
+		"and the Selkies .deb package for its distribution from https://github.com/selkies-project/selkies/releases, "+
+		"or set enable_desktop = false",
+		workspace, strings.Join(missing, ", "))
+}
+
+// configureVMDesktop checks that the workspace image ships the desktop when
+// enable_desktop is on. Images jailoc builds get the desktop layer; an
+// explicit image is used as it is and must bring its own. workspaceSpec
+// already asks the guest to run the desktop.
+func configureVMDesktop(ws *workspace.Resolved, spec *vm.Spec) error {
+	if !ws.EnableDesktop {
+		return nil
+	}
+	missing, err := missingDesktopFiles(func(paths ...string) (bool, error) {
+		return vm.ImageHasFile(spec.ImageCache, spec.Image, paths...)
+	})
+	if err != nil {
+		return fmt.Errorf("workspace %q: %w", ws.Name, err)
+	}
+	return desktopImageError(ws.Name, missing)
+}
+
 // proxyRelayPorts returns the unique guest ports of routes in ascending order:
 // the allowlist of the guest's proxy relay.
 func proxyRelayPorts(routes []workspace.ProxyRoute) []uint16 {
@@ -1593,6 +1668,20 @@ func guestProxyPorts(g *guest.Config) []uint16 {
 		return nil
 	}
 	return slices.Compact(slices.Sorted(slices.Values(g.ProxyRelay.Ports)))
+}
+
+// liveProxyRoutes returns the routes a running guest serves: those of the
+// configuration, with the desktop route following the desktop the guest
+// runs, not the configured one, because only a restart toggles the desktop.
+// A reload puts only these routes on the relay allowlist.
+func liveProxyRoutes(routes []workspace.ProxyRoute, desktopRunning bool) []workspace.ProxyRoute {
+	live := slices.DeleteFunc(slices.Clone(routes), func(r workspace.ProxyRoute) bool {
+		return r.Name == config.DesktopRouteName
+	})
+	if desktopRunning {
+		live = append(live, workspace.ProxyRoute{Name: config.DesktopRouteName, Port: config.DesktopWebPort})
+	}
+	return live
 }
 
 func vmForwards(ports []config.PortForward) []vm.Forward {

@@ -1,8 +1,10 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -389,6 +391,22 @@ func BuildDockerImage(ctx context.Context, base, mirror string, cas ...*BuildCA)
 	}, ca)
 }
 
+// BuildDesktopImage adds the embedded desktop layer (Xvfb, Openbox, xterm and
+// the checksum-verified Selkies package) on top of base and returns the tag of
+// the result. The base image must be Debian 12 or 13, or Ubuntu 24.04 or 26.04.
+// The layer runs apt in base, so it uses the Ubuntu archive mirror already set
+// in the embedded base image and takes no mirror of its own. The optional
+// trailing ca is the CA bundle forwarded into the build; see optionalBuildCA.
+func BuildDesktopImage(ctx context.Context, base string, cas ...*BuildCA) (string, error) {
+	ca, err := optionalBuildCA(cas)
+	if err != nil {
+		return "", fmt.Errorf("build desktop image: %w", err)
+	}
+	return buildLayerImage(ctx, base, "jailoc-desktop", "desktop", proxyBuildArgs(), func(user string) []byte {
+		return desktopLayerDockerfile(embed.DesktopLayer(), embed.SelkiesClipboardPatch(), user)
+	}, ca)
+}
+
 // buildLayerImage builds the Dockerfile that dockerfile returns for the user
 // of base, with buildArgs and base as the BASE build argument, and tags the
 // result repo with a hash of the base image ID and the Dockerfile. A non-nil
@@ -498,6 +516,28 @@ func dockerLayerDockerfile(stages []byte, user string) []byte {
 		"    && if [ -n \"$%s\" ]; then apt-get clean && rm -rf /var/lib/apt/lists/*; fi)\n", cleanCachesArg)
 	b.WriteString("COPY --from=docker /out/bin/ /usr/local/bin/\n")
 	b.WriteString("COPY --from=docker /out/cli-plugins/ /usr/local/lib/docker/cli-plugins/\n")
+	if switchUser {
+		fmt.Fprintf(&b, "USER %s\n", user)
+	}
+	return []byte(b.String())
+}
+
+// desktopLayerDockerfile runs run, the RUN fragment of the desktop layer, on
+// BASE as root, restoring the user.
+func desktopLayerDockerfile(run []byte, clipboardPatch, user string) []byte {
+	var b strings.Builder
+	b.WriteString(layerHead + "FROM ${BASE}\n")
+	switchUser := asRoot(user)
+	if switchUser {
+		b.WriteString("USER root\n")
+	}
+	fmt.Fprintf(&b, "ARG %s\n", cleanCachesArg)
+	b.Write(run)
+	if !bytes.HasSuffix(run, []byte("\n")) {
+		b.WriteString("\n")
+	}
+	patch, _ := json.Marshal([3]string{"python3", "-c", clipboardPatch}) // strings always marshal
+	fmt.Fprintf(&b, "RUN %s\n", patch)
 	if switchUser {
 		fmt.Fprintf(&b, "USER %s\n", user)
 	}

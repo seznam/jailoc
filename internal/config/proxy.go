@@ -9,9 +9,17 @@ import (
 	"strings"
 )
 
-// ProxyRelayPort is the guest relay port that fronts every proxy route. It mirrors
-// the guest's immutable relay allowlist; config does not import the guest packages.
-const ProxyRelayPort = 6081
+// Guest ports of the desktop and proxy routes. They mirror the guest listener
+// ports; config does not import the guest packages.
+const (
+	// DesktopRouteName is the proxy route name reserved for the desktop.
+	DesktopRouteName = "desktop"
+	// DesktopWebPort is the port of the desktop's web server that the desktop
+	// route targets.
+	DesktopWebPort = 6080
+	// ProxyRelayPort is the guest relay port that fronts every proxy route.
+	ProxyRelayPort = 6081
+)
 
 // proxyLabelRe is a canonical DNS label: lowercase, 1-63 characters, no hyphen
 // at either end.
@@ -245,25 +253,39 @@ func (p *ProxyTable) UnmarshalTOML(v any) error {
 	return nil
 }
 
-// validateProxy checks the proxy settings of workspace name against its
-// effective defaults, host_ports and ports. The proxy relay listens on guest
-// port ProxyRelayPort in every workspace VM, whether or not it has routes.
+// reservedPort is a guest port the workspace config must not publish or
+// forward, and the feature that owns it.
+type reservedPort struct {
+	port int
+	use  string
+}
+
+// validateProxy checks the desktop and proxy settings of workspace name
+// against its effective defaults, host_ports and ports. The proxy relay listens
+// on guest port ProxyRelayPort in every workspace VM, whether or not it has
+// routes; the desktop port is reserved only while the desktop is enabled.
 func validateProxy(cfg *Config, name string, ws Workspace) error {
+	desktop := explicitTrue(cfg.Defaults.EnableDesktop, ws.EnableDesktop)
 	hostGuest := map[int]bool{}
 	for _, t := range MergeHostPorts(cfg.Defaults.HostPorts, ws.HostPorts) {
 		hostGuest[t.Guest] = true
 	}
 	published := MergePorts(cfg.Defaults.Ports, ws.Ports)
-	if hostGuest[ProxyRelayPort] {
-		return fmt.Errorf("workspace %q: host_ports guest port %d is reserved for the proxy relay", name, ProxyRelayPort)
+	reserved := []reservedPort{{ProxyRelayPort, "the proxy relay"}}
+	if desktop {
+		reserved = append(reserved, reservedPort{DesktopWebPort, "the desktop"})
 	}
-	if slices.ContainsFunc(published, func(f PortForward) bool { return f.Guest == ProxyRelayPort }) {
-		return fmt.Errorf("workspace %q: ports must not publish guest port %d, reserved for the proxy relay", name, ProxyRelayPort)
+	for _, r := range reserved {
+		if hostGuest[r.port] {
+			return fmt.Errorf("workspace %q: host_ports guest port %d is reserved for %s", name, r.port, r.use)
+		}
+		if slices.ContainsFunc(published, func(f PortForward) bool { return f.Guest == r.port }) {
+			return fmt.Errorf("workspace %q: ports must not publish guest port %d, reserved for %s", name, r.port, r.use)
+		}
 	}
 	proxy := ws.Proxy.Get()
-	if len(proxy.Routes) == 0 {
-		return nil
-	}
+	hasRoutes := desktop || len(proxy.Routes) > 0
+
 	routes := make([]string, 0, len(proxy.Routes))
 	for route := range proxy.Routes {
 		routes = append(routes, route)
@@ -272,16 +294,23 @@ func validateProxy(cfg *Config, name string, ws Workspace) error {
 	for _, route := range routes {
 		port := proxy.Routes[route].Port
 		switch {
+		case route == DesktopRouteName:
+			return fmt.Errorf("workspace %q: proxy route %q is reserved for enable_desktop", name, route)
 		case !ValidProxyLabel(route):
 			return fmt.Errorf("workspace %q: invalid proxy route name %q: must be a lowercase DNS label (1-63 characters of a-z, 0-9 and -, not starting or ending with -)", name, route)
 		case port < 1 || port > 65535:
 			return fmt.Errorf("workspace %q: proxy route %q: port %d out of range 1-65535", name, route, port)
 		case port == ProxyRelayPort:
 			return fmt.Errorf("workspace %q: proxy route %q: port %d is reserved for the proxy relay", name, route, port)
+		case desktop && port == DesktopWebPort:
+			return fmt.Errorf("workspace %q: proxy route %q: port %d is reserved for the desktop", name, route, port)
 		}
 	}
+	if !hasRoutes {
+		return nil
+	}
 	if !ValidProxyLabel(name) {
-		return fmt.Errorf("workspace %q: name must be a DNS label (1-63 characters of a-z, 0-9 and -, not starting or ending with -) when proxy is used", name)
+		return fmt.Errorf("workspace %q: name must be a DNS label (1-63 characters of a-z, 0-9 and -, not starting or ending with -) when enable_desktop or proxy is used", name)
 	}
 
 	for _, route := range routes {

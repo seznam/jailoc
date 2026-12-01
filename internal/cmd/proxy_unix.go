@@ -12,8 +12,10 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -51,6 +53,7 @@ type proxyOptions struct {
 	listen         string
 	listenerBroker bool
 	foreground     bool
+	reload         bool
 }
 
 // proxyBrokerTarget is the listener broker `jailoc proxy
@@ -173,7 +176,7 @@ func runProxy(cmd *cobra.Command, args []string, opts proxyOptions) error {
 		return err
 	}
 	var notes bytes.Buffer
-	targets, err := selectProxyTargets(cfg, names, &notes)
+	targets, err := proxyTargets(cfg, names, &notes, os.Getenv(proxyReloadEnv) == "1")
 	if err != nil {
 		return err
 	}
@@ -475,6 +478,10 @@ type proxyTarget struct {
 // that has routes and runs, and notes the others on w. A running VM that
 // does not match the configured routes fails either way.
 func selectProxyTargets(cfg *config.Config, names []string, w io.Writer) ([]proxyTarget, error) {
+	return proxyTargets(cfg, names, w, false)
+}
+
+func proxyTargets(cfg *config.Config, names []string, w io.Writer, reload bool) ([]proxyTarget, error) {
 	explicit := len(names) > 0
 	if !explicit {
 		names = slices.Sorted(maps.Keys(cfg.Workspaces))
@@ -487,9 +494,9 @@ func selectProxyTargets(cfg *config.Config, names []string, w io.Writer) ([]prox
 		if err != nil {
 			return nil, fmt.Errorf("resolve workspace %q: %w", name, err)
 		}
-		if len(ws.Proxy) == 0 {
+		if len(ws.Proxy) == 0 && (!reload || !hasRunningDesktop(ws.Name)) {
 			if explicit {
-				return nil, fmt.Errorf("workspace %q has no proxy routes; add a [workspaces.%s.proxy] table", name, name)
+				return nil, fmt.Errorf("workspace %q has no proxy routes; set enable_desktop or add a [workspaces.%s.proxy] table", name, name)
 			}
 			continue
 		}
@@ -504,8 +511,14 @@ func selectProxyTargets(cfg *config.Config, names []string, w io.Writer) ([]prox
 		case err != nil:
 			return nil, fmt.Errorf("workspace %q: %w", name, err)
 		}
-		if err := checkProxyVM(ws, stateDir); err != nil {
+		if err := reconcileProxyVM(cfg, ws, stateDir, reload); err != nil {
 			return nil, err
+		}
+		if len(ws.Proxy) == 0 {
+			if explicit {
+				return nil, fmt.Errorf("workspace %q has no live proxy routes; run `jailoc restart %s` to enable its desktop", name, name)
+			}
+			continue
 		}
 		targets = append(targets, proxyTarget{ws: ws, stateDir: stateDir, id: id})
 	}
@@ -515,12 +528,12 @@ func selectProxyTargets(cfg *config.Config, names []string, w io.Writer) ([]prox
 	return targets, nil
 }
 
-// checkProxyVM verifies that the running VM of ws was started with the
-// routes the configuration now has, so that mapping a route to its guest
-// port is safe: the guest relay allows every route port. A VM that does not
-// match needs a reload first, or a restart when its guest cannot replace the
-// relay allowlist.
-func checkProxyVM(ws *workspace.Resolved, stateDir string) error {
+func hasRunningDesktop(name string) bool {
+	spec, err := vm.ReadSpec(vmStateDir(name))
+	return err == nil && spec.Guest != nil && spec.Guest.Desktop != nil
+}
+
+func reconcileProxyVM(cfg *config.Config, ws *workspace.Resolved, stateDir string, reload bool) error {
 	running, err := vm.ReadSpec(stateDir)
 	if err != nil {
 		return fmt.Errorf("workspace %q: read running VM configuration: %w", ws.Name, err)
@@ -528,19 +541,43 @@ func checkProxyVM(ws *workspace.Resolved, stateDir string) error {
 	if running.Guest == nil {
 		return fmt.Errorf("workspace %q: running VM has no guest configuration; run `jailoc restart %s`", ws.Name, ws.Name)
 	}
+	if !reload && desktopChanged(ws, running.Guest) {
+		return fmt.Errorf("workspace %q: the running VM does not match the configured enable_desktop; run `jailoc restart %s` first (this ends running sessions)", ws.Name, ws.Name)
+	}
+	if running.Guest.Desktop != nil && !ws.EnableDesktop {
+		for _, r := range ws.Proxy {
+			if r.Port == config.DesktopWebPort {
+				return fmt.Errorf("workspace %q: proxy route %q targets the running desktop; run `jailoc restart %s` first", ws.Name, r.Name, ws.Name)
+			}
+		}
+	}
 	if changed := proxyChanges(ws, running.Guest); len(changed) > 0 {
 		if proxyReloadable(*running) {
 			return fmt.Errorf("workspace %q: the running VM does not match the configured %s; run `jailoc reload %s` first", ws.Name, joinList(changed), ws.Name)
 		}
 		return fmt.Errorf("workspace %q: the running VM does not match the configured %s; run `jailoc restart %s` first (this ends running sessions)", ws.Name, joinList(changed), ws.Name)
 	}
+	if desktopChanged(ws, running.Guest) {
+		ws.Proxy = slices.DeleteFunc(ws.Proxy, func(r workspace.ProxyRoute) bool { return r.Name == config.DesktopRouteName })
+		if running.Guest.Desktop != nil {
+			ws.Proxy = append(ws.Proxy, workspace.DesktopProxyRoute(cfg, ws.Name))
+			slices.SortFunc(ws.Proxy, func(a, b workspace.ProxyRoute) int { return strings.Compare(a.Name, b.Name) })
+		}
+	}
 	return nil
 }
 
-// proxyChanges names the proxy settings of ws that differ from the running guest
-// configuration g and need a restart.
+// desktopChanged reports whether the desktop setting of ws differs from the
+// running guest configuration g; only a restart changes it.
+func desktopChanged(ws *workspace.Resolved, g *guest.Config) bool {
+	return (g.Desktop != nil) != ws.EnableDesktop
+}
+
+// proxyChanges names the proxy settings of ws that differ from the running
+// guest configuration g. The desktop route is compared only when the running
+// guest runs the desktop; desktopChanged reports the desktop itself.
 func proxyChanges(ws *workspace.Resolved, g *guest.Config) []string {
-	if !slices.Equal(guestProxyPorts(g), proxyRelayPorts(ws.Proxy)) {
+	if !slices.Equal(guestProxyPorts(g), proxyRelayPorts(liveProxyRoutes(ws.Proxy, g.Desktop != nil))) {
 		return []string{"proxy"}
 	}
 	return nil
@@ -625,7 +662,12 @@ func readVMIdentity(stateDir string) (vmIdentity, error) {
 	if !st.Ready || !processAlive(st.PID) {
 		return vmIdentity{}, errVMNotRunning
 	}
-	sock, err := os.Stat(vm.ProxySocket(stateDir))
+	root, err := os.OpenRoot(stateDir)
+	if err != nil {
+		return vmIdentity{}, fmt.Errorf("open VM state directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	sock, err := root.Stat(filepath.Base(vm.ProxySocket(stateDir)))
 	if err != nil {
 		return vmIdentity{}, fmt.Errorf("the VM has no proxy socket (run `jailoc restart` if it predates the proxy routes): %w", err)
 	}

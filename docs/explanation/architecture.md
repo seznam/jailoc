@@ -171,7 +171,7 @@ The broker also carries a few host services:
 | Host gpg-agent extra socket (`gpg_agent` on) | Exposes it as `/run/user/<uid>/gnupg/S.gpg-agent` |
 | `ports` | Publishes guest ports on host `127.0.0.1` |
 | `host_ports` | Relays guest connections on the gateway to host loopback ports or Unix sockets. `jailoc-guest` mirrors each entry on guest loopback and maps `host.jailoc.internal` and `host.docker.internal` to the gateway in `/etc/hosts`. |
-| `proxy` routes | The background HTTPS proxy connects to a private Unix socket (`proxy.sock`); the broker relays it to guest NIC port 6081, and `jailoc-guest` forwards it to the route's loopback port. The relay runs in every workspace VM; its allowlist of route ports is replaced on `jailoc reload`. |
+| `proxy` routes and the desktop (`enable_desktop`) | The background HTTPS proxy connects to a private Unix socket (`proxy.sock`); the broker relays it to guest NIC port 6081, and `jailoc-guest` forwards it to the route's loopback port. The relay runs in every workspace VM; its allowlist of route ports is replaced on `jailoc reload`. The desktop (Xvfb on display `:1`, Openbox, and the Selkies server on loopback port 6080, speaking HTTP and WebSockets) is started by `jailoc-guest` and reached through the reserved `desktop` route. |
 
 ## Trade-offs
 

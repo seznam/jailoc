@@ -31,6 +31,7 @@ import (
 
 const (
 	proxyStartupFDEnv = "JAILOC_WEB_STARTUP_FD"
+	proxyReloadEnv    = "JAILOC_PROXY_RELOAD"
 	proxyStartTimeout = 10 * time.Second
 )
 
@@ -106,6 +107,7 @@ type proxyControlRequest struct {
 	// Config is the caller's configuration file. A proxy serves the
 	// workspaces of one configuration and rejects a sync for another.
 	Config string `json:"config,omitempty"`
+	Reload bool   `json:"reload,omitempty"`
 }
 
 type proxyControlResponse struct {
@@ -391,7 +393,7 @@ func (m *proxyManager) sync(req proxyControlRequest) proxyControlResponse {
 	var notes bytes.Buffer
 	if len(reqNames) > 0 {
 		// Validate the explicitly requested workspaces first.
-		if _, err := selectProxyTargets(cfg, reqNames, &notes); err != nil {
+		if _, err := proxyTargets(cfg, reqNames, &notes, req.Reload); err != nil {
 			return proxyControlResponse{Error: err.Error()}
 		}
 	}
@@ -409,7 +411,7 @@ func (m *proxyManager) sync(req proxyControlRequest) proxyControlResponse {
 			continue
 		}
 		ws, err := workspace.Resolve(cfg, name)
-		if err != nil || len(ws.Proxy) == 0 {
+		if err != nil {
 			continue
 		}
 		stateDir := vmStateDir(name)
@@ -417,10 +419,13 @@ func (m *proxyManager) sync(req proxyControlRequest) proxyControlResponse {
 		if err != nil {
 			continue
 		}
-		if err := checkProxyVM(ws, stateDir); err != nil {
+		if err := reconcileProxyVM(cfg, ws, stateDir, req.Reload); err != nil {
 			if len(reqNames) > 0 {
 				return proxyControlResponse{Error: err.Error()}
 			}
+			continue
+		}
+		if len(ws.Proxy) == 0 {
 			continue
 		}
 		m.addInstanceLocked(proxyTarget{ws: ws, stateDir: stateDir, id: id})
@@ -464,7 +469,13 @@ func (m *proxyManager) pruneLocked(cfg *config.Config, refresh bool) bool {
 		// Only a refresh installs the configured routes, so only a refresh
 		// needs the running VM to match them; a prune keeps the routes the
 		// instance was added with.
-		if ws == nil || len(ws.Proxy) == 0 || (refresh && checkProxyVM(ws, inst.target.stateDir) != nil) {
+		if ws != nil && refresh && reconcileProxyVM(cfg, ws, inst.target.stateDir, true) != nil {
+			ws = nil
+		}
+		if ws != nil && !refresh {
+			ws.Proxy = liveProxyRoutes(ws.Proxy, hasRunningDesktop(name))
+		}
+		if ws == nil || len(ws.Proxy) == 0 {
 			delete(m.instances, name)
 			delete(m.wsRoutes, name)
 			inst.cancel(errProxyVMGone)
@@ -710,6 +721,9 @@ func startBackgroundProxy(ctx context.Context, names []string, opts proxyOptions
 	child.Stderr = logFile
 	child.ExtraFiles = []*os.File{bannerW}
 	child.Env = append(os.Environ(), proxyStartupFDEnv+"=3")
+	if opts.reload {
+		child.Env = append(child.Env, proxyReloadEnv+"=1")
+	}
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := child.Start(); err != nil {
 		_ = bannerW.Close()
@@ -901,7 +915,7 @@ func autoManageProxyOnUp(ctx context.Context, ws *workspace.Resolved, out, errw 
 		return
 	}
 	if st := runningProxy(); st != nil {
-		resp, err := sendProxyControl(st.ControlSocket, proxyControlRequest{Action: "sync", Workspaces: []string{ws.Name}, Config: proxyConfigPath()})
+		resp, err := sendProxyControl(st.ControlSocket, proxyControlRequest{Action: "sync", Workspaces: []string{ws.Name}, Config: proxyConfigPath(), Reload: true})
 		if err == nil {
 			if resp.Error != "" {
 				_, _ = color.New(color.FgYellow).Fprintf(errw, "WARNING: could not sync background proxy (%s); run `jailoc proxy %s`\n", resp.Error, ws.Name)
@@ -912,7 +926,9 @@ func autoManageProxyOnUp(ctx context.Context, ws *workspace.Resolved, out, errw 
 			return
 		}
 	}
-	if err := startBackgroundProxy(ctx, []string{ws.Name}, loadProxySavedOptions(), out); err != nil {
+	opts := loadProxySavedOptions()
+	opts.reload = true
+	if err := startBackgroundProxy(ctx, []string{ws.Name}, opts, out); err != nil {
 		_, _ = color.New(color.FgYellow).Fprintf(errw, "WARNING: could not start background proxy (%v); run `jailoc proxy %s`\n", err, ws.Name)
 		return
 	}
