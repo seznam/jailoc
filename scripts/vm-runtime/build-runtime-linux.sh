@@ -34,7 +34,8 @@ firmware_name=go-microvm-firmware-linux-$arch
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
-trap 'rm -r "$work"' EXIT
+# -f: the bundles hold read-only files, rm -r would prompt.
+trap 'rm -rf "$work"' EXIT
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/vm-runtime/builder-image.sh
 . "$here/builder-image.sh"
