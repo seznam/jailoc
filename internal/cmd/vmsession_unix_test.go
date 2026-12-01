@@ -240,7 +240,7 @@ func TestSessionRecoveryCommands(t *testing.T) {
 			name: "lost connection",
 			err:  lostSessionError(ws, "74d6ef", "/src/my proj"),
 			want: []string{
-				"`jailoc --config '/tmp/my config.toml' -w szn --attach 74d6ef`",
+				"`jailoc --config '/tmp/my config.toml' -w szn --attach 74d6ef '/src/my proj'`",
 				"`jailoc --config '/tmp/my config.toml' -w szn -c '/src/my proj'`",
 			},
 		},
@@ -261,6 +261,17 @@ func TestSessionRecoveryCommands(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRunningSessionDir(t *testing.T) {
+	t.Parallel()
+	infos := []session.Info{{ID: "aaaaaa", Dir: "/src/a"}, {ID: "74d6ef", Dir: "/src/b"}}
+	if dir, ok := runningSessionDir(infos, "74d6ef"); !ok || dir != "/src/b" {
+		t.Fatalf("runningSessionDir(74d6ef) = %q, %v; want /src/b, true", dir, ok)
+	}
+	if dir, ok := runningSessionDir(infos, "f15714"); ok {
+		t.Fatalf("runningSessionDir(f15714) = %q, true; want not found", dir)
 	}
 }
 
