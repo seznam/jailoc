@@ -1296,7 +1296,7 @@ When `ca_bundle` selects an external bundle (a custom path, or a file picked by 
 
 | Item | Guest side |
 |------|------------|
-| Desktop | Xvfb on display `:1` at a fixed 1280x800 (X11 over TCP off), Openbox with D-Bus and an `xterm`, and the Selkies server (pinned upstream 2.2.1, HTTP and WebSockets only, software encoding, no VNC) on loopback port 6080 |
+| Desktop | Xvfb on display `:1` that resizes to the browser window, up to 7680x4320 (X11 over TCP off), Openbox with D-Bus and an `xterm`, and the Selkies server (pinned upstream 2.2.1, HTTP and WebSockets only, software encoding, no VNC) on loopback port 6080 |
 | Streamed channels | Screen, keyboard, pointer and text clipboard. Audio, microphone, webcam, gamepads, printing and file transfer are off |
 | `desktop` route | Reserved. Exists only with `enable_desktop = true`, always serves guest port 6080 and opens at `/` |
 | Session environment | `DISPLAY=:1` while the desktop is on |

@@ -35,8 +35,8 @@ const (
 	selkiesH264Stripe  = 0x04
 	jpegHeaderLen      = 6
 	h264HeaderLen      = 12
-	desktopWidth       = 1280
-	desktopHeight      = 800
+	desktopWidth       = 1600 // the client's size; the display resizes to it
+	desktopHeight      = 1000
 	selkiesModeMessage = "MODE websockets"
 	xevLog             = "/tmp/jailoc-xev.log"
 )
@@ -107,7 +107,7 @@ type selkiesSession struct {
 
 // openSelkiesSession connects with the signed-in client's cookies and exact
 // Origin, waits for the server's mode message and sends the page's initial
-// settings (the fixed display size) and the video start.
+// settings (the client's display size) and the video start.
 func (g *desktopGateway) openSelkiesSession(ctx context.Context, t *testing.T, host string) *selkiesSession {
 	t.Helper()
 	ws, err := g.dialWebSocket(ctx, host, g.origin(host), g.cookies(t, host))
@@ -171,9 +171,9 @@ func (s *selkiesSession) drain() {
 	}()
 }
 
-// checkVideoFrame verifies that m is a nonempty picture of the 1280x800
-// desktop: a JPEG stripe with the JPEG magic or an H.264 stripe whose header
-// sizes fit the screen.
+// checkVideoFrame verifies that m is a nonempty picture of the desktop at
+// the client's size: a JPEG stripe with the JPEG magic or an H.264 stripe
+// whose header sizes fit that size.
 func checkVideoFrame(m wsMessage) error {
 	if !m.binary || len(m.data) == 0 {
 		return errors.New("not a binary message")

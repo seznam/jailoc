@@ -56,7 +56,8 @@ print("listeners-ok")
 PY`
 
 var (
-	xdpyDimensions = regexp.MustCompile(`dimensions:\s+1280x800 pixels`)
+	// Xvfb starts at its largest screen; the first client resizes it.
+	xdpyDimensions = regexp.MustCompile(`dimensions:\s+7680x4320 pixels`)
 	xdpyDepth      = regexp.MustCompile(`depth of root window:\s+24 planes`)
 	scriptSrc      = regexp.MustCompile(`<script[^>]*\ssrc="([^"]+)"`)
 )

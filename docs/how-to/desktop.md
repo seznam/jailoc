@@ -6,7 +6,7 @@ The examples use a workspace named `demo`. Its desktop is at `https://desktop.de
 
 ## Limits
 
-- The desktop uses software rendering: no GPU. The screen is a fixed 1280x800 and the browser can't resize it.
+- The desktop uses software rendering: no GPU. The screen follows the size of the browser window, up to 7680x4320; on a HiDPI display it matches the window's device pixels, so a large window costs more CPU to encode.
 - It streams the screen, keyboard, pointer and text clipboard. Audio, microphone, webcam, gamepads, printing and file transfer are off.
 - It is a native desktop in the VM, not a Docker Desktop container and not your host's browser.
 - A browser is not preinstalled. The agent installs one.
@@ -52,7 +52,7 @@ The stock layer adapts Selkies' text clipboard to run without browser workers. W
 
 ## Run a browser in the desktop
 
-The desktop is an X11 session on display `:1`, served by Xvfb at a fixed 1280x800, with the Openbox window manager and no panel or background. X11 over TCP is off, so only programs inside the VM reach the display. It opens with an `xterm`; right-click the desktop for the Openbox menu. Sessions of the agent get `DISPLAY=:1`, so a GUI program the agent starts appears on the desktop.
+The desktop is an X11 session on display `:1`, served by Xvfb, with the Openbox window manager and no panel or background. X11 over TCP is off, so only programs inside the VM reach the display. It opens with an `xterm`; right-click the desktop for the Openbox menu. Sessions of the agent get `DISPLAY=:1`, so a GUI program the agent starts appears on the desktop. Until a browser first connects, the screen is at its largest size, 7680x4320; the first browser resizes it to its window.
 
 No browser is installed. Ask the agent to install one with Playwright, for example `npx playwright install chromium`, and to launch it headful (`headless: false`). Chromium needs system libraries the image may lack; add them in a [custom Dockerfile](custom-images.md) rather than disabling the browser sandbox.
 

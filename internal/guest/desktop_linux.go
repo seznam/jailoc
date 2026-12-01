@@ -67,6 +67,11 @@ type desktop struct {
 	termWait time.Duration
 }
 
+// desktopMaxScreen is the initial Xvfb screen and so the largest size RandR
+// can switch it to. It matches the cap Selkies puts on a browser's resize
+// request; the display shows this size until the first browser connects.
+const desktopMaxScreen = "7680x4320"
+
 // desktopSpecs are the desktop programs in start order: the X display
 // (Xvfb), the window manager on that display, and the Selkies server that
 // streams it to the browser. Xvfb listens on its unix socket only and Selkies
@@ -78,7 +83,7 @@ func desktopSpecs() []desktopSpec {
 			name: "Xvfb",
 			argv: []string{
 				"Xvfb", DesktopDisplay,
-				"-screen", "0", "1280x800x24",
+				"-screen", "0", desktopMaxScreen + "x24",
 				"-noreset", "-s", "0", "-dpms",
 				"-nolisten", "tcp",
 			},
@@ -98,7 +103,8 @@ func desktopSpecs() []desktopSpec {
 		// GPU, and the striped encoders keep a software-only browser path.
 		// Everything beyond the screen, keyboard, pointer and text clipboard
 		// is off, and the device channels are locked off so a client cannot
-		// turn them back on. The proxy supplies the access control.
+		// turn them back on. The proxy supplies the access control. Resize
+		// stays on: Selkies sets the display to the browser window's size.
 		{
 			name: "selkies",
 			argv: []string{
@@ -115,7 +121,7 @@ func desktopSpecs() []desktopSpec {
 				"--file-transfers=none", "--printing-enabled=false",
 				"--enable-sharing=false", "--enable-shared=false", "--enable-collab=false",
 				"--command-enabled=false", "--enable-metrics-http=false",
-				"--enable-resize=false|locked",
+				"--enable-resize=true",
 			},
 			ready: func() error { return httpReady(desktopURL(desktopAddr)) },
 		},

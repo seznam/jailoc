@@ -28,7 +28,7 @@ func TestDesktopSpecs(t *testing.T) {
 		idx  int
 		want []string
 	}{
-		{"xvfb", 0, []string{"Xvfb", ":1", "-screen", "0", "1280x800x24", "-noreset", "-s", "0", "-dpms", "-nolisten", "tcp"}},
+		{"xvfb", 0, []string{"Xvfb", ":1", "-screen", "0", "7680x4320x24", "-noreset", "-s", "0", "-dpms", "-nolisten", "tcp"}},
 		{"openbox", 1, []string{"dbus-run-session", "--", "openbox", "--startup", "xterm"}},
 	}
 	for _, tt := range exact {
@@ -56,7 +56,7 @@ func TestDesktopSpecs(t *testing.T) {
 			"--enable-clipboard=true", "--enable-binary-clipboard=false|locked",
 			"--file-transfers=none", "--printing-enabled=false",
 			"--enable-sharing=false", "--enable-shared=false", "--enable-collab=false",
-			"--command-enabled=false", "--enable-metrics-http=false", "--enable-resize=false|locked",
+			"--command-enabled=false", "--enable-metrics-http=false", "--enable-resize=true",
 		} {
 			if !slices.Contains(argv, want) {
 				t.Errorf("selkies argv lacks %q: %q", want, argv)
