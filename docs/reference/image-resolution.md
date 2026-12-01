@@ -86,11 +86,19 @@ No build runs.
 - A running VM adopts a rebuilt image only after `jailoc restart`; `jailoc up` on a running VM reloads it without changing its image.
 - See [Default Image](default-image.md).
 
+### Workspace layers (steps 2, 4 and 5)
+
+The [Docker](#docker-layer-steps-2-4-and-5), [desktop](#desktop-layer-steps-2-4-and-5) and [agent](#agent-layer-steps-2-4-and-5) layers that apply are installed in one build on top of the base image, tagged `jailoc-layers:<content-hash>`.
+
+- BuildKit downloads the Docker binaries in a separate stage while it installs the desktop and the agent, then copies them in.
+- The steps run in the order Docker (`nftables`), desktop, agent, so a changed agent version reuses the cached Docker and desktop steps.
+- When none of the three applies, no image is built.
+
 ### Docker layer (steps 2, 4 and 5)
 
 Added when `enable_docker` is on:
 
-- Docker CE, the buildx and compose plugins and `nftables` are added in a layer on top of the base image, tagged `jailoc-docker:<content-hash>`.
+- Docker CE, the buildx and compose plugins and `nftables` are added on top of the base image.
 - The binaries are pinned and checksum-verified in the embedded `docker.Dockerfile` and copied to `/usr/local/bin` and `/usr/local/lib/docker/cli-plugins`.
 - `nftables` is installed with `apt-get` unless `nft` is on `PATH`.
 
@@ -100,7 +108,7 @@ Skipped when `enable_docker = false` or `protect_git = true`. Images used direct
 
 Added when `enable_desktop` is on:
 
-- The stock `apt` packages `xvfb`, `openbox`, `dbus-x11`, `xterm`, `fonts-dejavu-core`, `x11-utils`, `x11-xserver-utils` and `xauth`, and the upstream Selkies 2.2.1 package with its bundled web client, are installed as root in a layer on top of the Docker layer (or the base image when it is skipped). The layer is tagged `jailoc-desktop:<content-hash>`, and its hash also covers the base image ID.
+- The stock `apt` packages `xvfb`, `openbox`, `dbus-x11`, `xterm`, `fonts-dejavu-core`, `x11-utils`, `x11-xserver-utils` and `xauth`, and the upstream Selkies 2.2.1 package with its bundled web client, are installed as root.
 - The Selkies package is downloaded from the upstream GitHub release for the base image's distribution and architecture and verified against a pinned SHA-256 checksum before it is installed. The supported bases are Ubuntu 24.04 and 26.04 and Debian bookworm and trixie, each on `amd64` and `arm64`.
 - The layer adapts the bundled text clipboard codec to run without browser workers. An explicit image needs a worker-free client for clipboard sync through the proxy.
 - The base image must be Debian or Ubuntu based; the build fails when `apt-get` is missing.
@@ -111,21 +119,20 @@ Skipped when `enable_desktop = false`. Images used directly (steps 1 and 3) get 
 ### Agent layer (steps 2, 4 and 5)
 
 - The workspace's [coding agent](configuration.md#coding-agents) is installed with `npm install -g` of its pinned package (Antigravity CLI: its checksum-verified GitHub release binary).
-- The layer sits on top of the desktop layer, or the Docker layer, or the base image, whichever is the topmost that applies, and is tagged `jailoc-agent-<agent>:<content-hash>`.
 - The base image needs `npm` on `PATH` (Antigravity CLI: `curl`, `tar` and `sha256sum`).
 
 Skipped with `agents.<agent>.install = false`. Images used directly (steps 1 and 3) get no agent layer and must contain the agent binary.
 
 ### Workspace overlay (steps 4 and 5)
 
-After step 4 or 5, a workspace `dockerfile` is built on top of the agent layer (or the base image when it is skipped) with `BASE` set to it.
+After step 4 or 5, a workspace `dockerfile` is built on top of the workspace layers (or the base image when no layer applies) with `BASE` set to it.
 
 ---
 
 ## Build details
 
 - `<content-hash>` is derived from the SHA-256 of the Dockerfile content: 8 hex characters for workspace overlays, 16 for `[base] dockerfile` presets.
-- The Docker, desktop and agent layer hashes also cover the base image ID, and a layer whose tag already exists is not built again.
+- The workspace layers hash also covers the base image ID, and an image whose tag already exists is not built again.
 - Host proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `FTP_PROXY`, `ALL_PROXY` and lowercase variants) are passed as build arguments to every build.
 - With an external `ca_bundle` selected, every image jailoc builds (base, Docker, desktop and agent layers, workspace overlay) gets the bundle's trust. See [Image builds with a CA bundle](configuration.md#image-builds-with-a-ca-bundle) for stage requirements and exceptions. Images used as is (steps 1 and 3) are not built. The bundle's digest is part of the tags of the images jailoc builds, of jailoc's build decisions and of the build's cache keys, so a changed bundle, including one edited in place, or `ca_bundle = false` rebuilds the affected images.
 - Overlay build context: `build_context` when set; otherwise the Dockerfile's parent directory for a local path, or an empty temporary directory for a URL.
@@ -278,9 +285,7 @@ The image's `ENTRYPOINT`, `CMD`, `USER`, `WORKDIR` and `EXPOSE` are not used; se
 | `defaults.image` | unchanged |
 | `[base] dockerfile` | `jailoc-base:preset-<content-hash>` |
 | Embedded Dockerfile | `jailoc-base:embedded` |
-| Docker layer on step 2, 4 or 5 | `jailoc-docker:<content-hash>` |
-| Desktop layer on step 2, 4 or 5 | `jailoc-desktop:<content-hash>` |
-| Agent layer on step 2, 4 or 5 | `jailoc-agent-<agent>:<content-hash>` |
+| Docker, desktop and agent layers on step 2, 4 or 5 | `jailoc-layers:<content-hash>` |
 | Workspace overlay on step 4 or 5 | `jailoc-<workspace>:<content-hash>` |
 
 With an external `ca_bundle` selected, the tags of the images jailoc builds also depend on the bundle's digest; the exact form is internal.

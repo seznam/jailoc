@@ -149,68 +149,78 @@ func TestContentHash(t *testing.T) {
 	}
 }
 
-func TestDockerLayerDockerfile(t *testing.T) {
+func TestLayersDockerfile(t *testing.T) {
 	t.Parallel()
 
-	const stages = "FROM ubuntu:24.04 AS docker\nRUN true\n"
-	layer := "ARG JAILOC_CLEAN_CACHES\n" +
-		"RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n" +
-		"    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\\n" +
-		"    command -v nft >/dev/null || (apt-get update \\\n" +
-		"    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables \\\n" +
-		"    && if [ -n \"$JAILOC_CLEAN_CACHES\" ]; then apt-get clean && rm -rf /var/lib/apt/lists/*; fi)\n" +
-		"COPY --from=docker /out/bin/ /usr/local/bin/\n" +
-		"COPY --from=docker /out/cli-plugins/ /usr/local/lib/docker/cli-plugins/\n"
-	head := layerHead + stages + "\nFROM ${BASE}\n"
+	claude, _ := agent.Lookup("claude")
+	dockerStages := string(embed.DockerLayer()) + "\n"
+	desktop := desktopInstall(embed.DesktopLayer(), embed.SelkiesClipboardPatch())
+	npm := agentInstall(claude)
+	const (
+		from       = "FROM ${BASE}\n"
+		clean      = "ARG JAILOC_CLEAN_CACHES\n"
+		copyDocker = "COPY --from=docker /out/bin/ /usr/local/bin/\n" +
+			"COPY --from=docker /out/cli-plugins/ /usr/local/lib/docker/cli-plugins/\n"
+	)
+	all := WorkspaceLayers{Docker: true, Desktop: true, Agent: &claude}
 	tests := []struct {
+		name string
+		l    WorkspaceLayers
 		user string
 		want string
 	}{
-		{"", head + layer},
-		{"root", head + layer},
-		{"agent", head + "USER root\n" + layer + "USER agent\n"},
+		{"docker", WorkspaceLayers{Docker: true}, "", layerHead + dockerStages + from + clean + nftablesInstall + copyDocker},
+		{"desktop as root", WorkspaceLayers{Desktop: true}, "root", layerHead + from + clean + desktop},
+		{"agent as 0:0", WorkspaceLayers{Agent: &claude}, "0:0", layerHead + from + clean + npm},
+		// The Docker files are copied last, so the docker stage downloads
+		// them while the other steps run.
+		{"all as agent", all, "agent", layerHead + dockerStages + from + "USER root\n" + clean + nftablesInstall + desktop + npm + copyDocker + "USER agent\n"},
+		{"all as 1000:1000", all, "1000:1000", layerHead + dockerStages + from + "USER root\n" + clean + nftablesInstall + desktop + npm + copyDocker + "USER 1000:1000\n"},
 	}
 	for _, tt := range tests {
-		t.Run("user="+tt.user, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := string(dockerLayerDockerfile([]byte(stages), tt.user)); got != tt.want {
-				t.Fatalf("dockerLayerDockerfile() =\n%s\nwant\n%s", got, tt.want)
+			if got := string(layersDockerfile(tt.l, tt.user)); got != tt.want {
+				t.Fatalf("layersDockerfile() =\n%s\nwant\n%s", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestDesktopLayerDockerfile(t *testing.T) {
+func TestWorkspaceLayersLabel(t *testing.T) {
 	t.Parallel()
 
-	const fragment = "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n    apt-get update\n"
-	const clipboardPatch = "print('patch')"
-	layer := "ARG JAILOC_CLEAN_CACHES\n" + fragment + "RUN [\"python3\",\"-c\",\"print('patch')\"]\n"
-	head := layerHead + "FROM ${BASE}\n"
+	h := &agent.Harness{Title: "Claude Code", Version: "2.0.0"}
 	tests := []struct {
-		user string
+		l    WorkspaceLayers
 		want string
 	}{
-		{"", head + layer},
-		{"root", head + layer},
-		{"0:0", head + layer},
-		{"agent", head + "USER root\n" + layer + "USER agent\n"},
-		{"1000:1000", head + "USER root\n" + layer + "USER 1000:1000\n"},
+		{WorkspaceLayers{Docker: true}, "Docker"},
+		{WorkspaceLayers{Desktop: true, Agent: h}, "the desktop and Claude Code 2.0.0"},
+		{WorkspaceLayers{Docker: true, Desktop: true, Agent: h}, "Docker, the desktop and Claude Code 2.0.0"},
 	}
 	for _, tt := range tests {
-		t.Run("user="+tt.user, func(t *testing.T) {
-			t.Parallel()
-			if got := string(desktopLayerDockerfile([]byte(fragment), clipboardPatch, tt.user)); got != tt.want {
-				t.Fatalf("desktopLayerDockerfile() =\n%s\nwant\n%s", got, tt.want)
-			}
-		})
+		if got := tt.l.label(); got != tt.want {
+			t.Errorf("label() = %q, want %q", got, tt.want)
+		}
 	}
 }
 
-func TestDesktopLayerDockerfileEmbedded(t *testing.T) {
+func TestDesktopInstall(t *testing.T) {
 	t.Parallel()
 
-	got := string(desktopLayerDockerfile(embed.DesktopLayer(), embed.SelkiesClipboardPatch(), "agent"))
+	const patch = "RUN [\"python3\",\"-c\",\"print('patch')\"]\n"
+	for _, fragment := range []string{"RUN apt-get update\n", "RUN apt-get update"} {
+		if got, want := desktopInstall([]byte(fragment), "print('patch')"), "RUN apt-get update\n"+patch; got != want {
+			t.Errorf("desktopInstall(%q) =\n%s\nwant\n%s", fragment, got, want)
+		}
+	}
+}
+
+func TestLayersDockerfileDesktopEmbedded(t *testing.T) {
+	t.Parallel()
+
+	got := string(layersDockerfile(WorkspaceLayers{Desktop: true}, "agent"))
 	for _, want := range []string{"USER root\nARG " + cleanCachesArg + "\n", "xvfb", "selkies-2.2.1-${distro}-${arch}.deb", "Debian or Ubuntu"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("desktop Dockerfile does not contain %q:\n%s", want, got)
@@ -239,34 +249,18 @@ func TestDesktopLayerDockerfileEmbedded(t *testing.T) {
 	}
 }
 
-func TestAgentDockerfile(t *testing.T) {
+func TestAgentInstall(t *testing.T) {
 	t.Parallel()
 
 	claude, _ := agent.Lookup("claude")
-	install := "ARG JAILOC_CLEAN_CACHES\n" +
-		"RUN --mount=type=cache,target=/root/.npm npm install -g --cache /root/.npm --allow-scripts='@anthropic-ai/claude-code' '@anthropic-ai/claude-code@" + claude.Version + "' \\\n" +
+	want := "RUN --mount=type=cache,target=/root/.npm npm install -g --cache /root/.npm --allow-scripts='@anthropic-ai/claude-code' '@anthropic-ai/claude-code@" + claude.Version + "' \\\n" +
 		"    && if [ -n \"$JAILOC_CLEAN_CACHES\" ]; then rm -rf /root/.npm; fi\n"
-	tests := []struct {
-		user string
-		want string
-	}{
-		{"", layerHead + "FROM ${BASE}\n" + install},
-		{"root", layerHead + "FROM ${BASE}\n" + install},
-		{"0:0", layerHead + "FROM ${BASE}\n" + install},
-		{"agent", layerHead + "FROM ${BASE}\nUSER root\n" + install + "USER agent\n"},
-		{"1000:1000", layerHead + "FROM ${BASE}\nUSER root\n" + install + "USER 1000:1000\n"},
-	}
-	for _, tt := range tests {
-		t.Run("user="+tt.user, func(t *testing.T) {
-			t.Parallel()
-			if got := string(agentDockerfile(claude, tt.user)); got != tt.want {
-				t.Fatalf("agentDockerfile() =\n%s\nwant\n%s", got, tt.want)
-			}
-		})
+	if got := agentInstall(claude); got != want {
+		t.Fatalf("agentInstall() =\n%s\nwant\n%s", got, want)
 	}
 }
 
-func TestAgentDockerfileRelease(t *testing.T) {
+func TestAgentInstallRelease(t *testing.T) {
 	t.Parallel()
 
 	h := agent.Harness{
@@ -280,7 +274,7 @@ func TestAgentDockerfileRelease(t *testing.T) {
 			SHA256:  map[string]string{"x64": "aaa", "arm64": "bbb"},
 		},
 	}
-	install := "RUN set -eu; \\\n" +
+	want := "RUN set -eu; \\\n" +
 		"    case \"$(uname -m)\" in \\\n" +
 		"      x86_64) arch=x64 sha=aaa ;; \\\n" +
 		"      aarch64) arch=arm64 sha=bbb ;; \\\n" +
@@ -292,9 +286,8 @@ func TestAgentDockerfileRelease(t *testing.T) {
 		"    tar -xzf \"$tmp/release.tar.gz\" -C \"$tmp\" 'native'; \\\n" +
 		"    install -m 0755 \"$tmp/native\" '/usr/local/bin/cli'; \\\n" +
 		"    rm -rf \"$tmp\"\n"
-	want := layerHead + "FROM ${BASE}\nUSER root\n" + install + "USER agent\n"
-	if got := string(agentDockerfile(h, "agent")); got != want {
-		t.Fatalf("agentDockerfile() =\n%s\nwant\n%s", got, want)
+	if got := agentInstall(h); got != want {
+		t.Fatalf("agentInstall() =\n%s\nwant\n%s", got, want)
 	}
 }
 
@@ -587,11 +580,8 @@ func TestOptionalBuildCAVariadicEntryPoints(t *testing.T) {
 	if _, err := BuildOverlayImage(ctx, "base", ws, ca, ca); err == nil || !strings.Contains(err.Error(), "at most one") {
 		t.Errorf("BuildOverlayImage with two CAs = %v, want error", err)
 	}
-	if _, err := BuildAgentImage(ctx, "base", agent.Harness{}, ca, ca); err == nil || !strings.Contains(err.Error(), "at most one") {
-		t.Errorf("BuildAgentImage with two CAs = %v, want error", err)
-	}
-	if _, err := BuildDockerImage(ctx, "base", "", ca, ca); err == nil || !strings.Contains(err.Error(), "at most one") {
-		t.Errorf("BuildDockerImage with two CAs = %v, want error", err)
+	if _, err := BuildWorkspaceLayers(ctx, "base", WorkspaceLayers{Docker: true}, ca, ca); err == nil || !strings.Contains(err.Error(), "at most one") {
+		t.Errorf("BuildWorkspaceLayers with two CAs = %v, want error", err)
 	}
 }
 

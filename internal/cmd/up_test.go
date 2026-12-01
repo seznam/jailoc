@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/seznam/jailoc/internal/agent"
@@ -489,33 +488,37 @@ func TestBuildsImage(t *testing.T) {
 	}
 }
 
-func TestWorkspaceLayerPlan(t *testing.T) {
+func TestWorkspaceLayerSet(t *testing.T) {
 	t.Parallel()
+	cfg := &config.Config{Base: config.BaseConfig{UbuntuMirror: "http://mirror.example/ubuntu"}}
 	tests := []struct {
-		name string
-		ws   workspace.Resolved
-		want []string
+		name                   string
+		ws                     workspace.Resolved
+		docker, desktop, agent bool
 	}{
 		{name: "none"},
-		{name: "docker", ws: workspace.Resolved{EnableDocker: true}, want: []string{"docker"}},
-		{name: "desktop", ws: workspace.Resolved{EnableDesktop: true}, want: []string{"desktop"}},
-		{name: "agent", ws: workspace.Resolved{AgentInstall: true}, want: []string{"agent"}},
+		{name: "docker", ws: workspace.Resolved{EnableDocker: true}, docker: true},
+		{name: "desktop", ws: workspace.Resolved{EnableDesktop: true}, desktop: true},
+		{name: "agent", ws: workspace.Resolved{AgentInstall: true}, agent: true},
 		{
-			name: "desktop after docker and before agent",
-			ws:   workspace.Resolved{EnableDocker: true, EnableDesktop: true, AgentInstall: true},
-			want: []string{"docker", "desktop", "agent"},
+			name:   "all",
+			ws:     workspace.Resolved{EnableDocker: true, EnableDesktop: true, AgentInstall: true},
+			docker: true, desktop: true, agent: true,
 		},
-		{name: "desktop before agent", ws: workspace.Resolved{EnableDesktop: true, AgentInstall: true}, want: []string{"desktop", "agent"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			var got []string
-			for _, layer := range workspaceLayerPlan(&config.Config{}, &tt.ws, nil) {
-				got = append(got, layer.name)
+			tt.ws.Agent.Name = "claude"
+			got := workspaceLayerSet(cfg, &tt.ws)
+			if got.Docker != tt.docker || got.Desktop != tt.desktop || (got.Agent != nil) != tt.agent {
+				t.Errorf("layers = %+v, want docker %v, desktop %v, agent %v", got, tt.docker, tt.desktop, tt.agent)
 			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("layers = %v, want %v", got, tt.want)
+			if got.Agent != nil && got.Agent.Name != "claude" {
+				t.Errorf("agent = %q, want claude", got.Agent.Name)
+			}
+			if got.UbuntuMirror != cfg.Base.UbuntuMirror {
+				t.Errorf("mirror = %q, want %q", got.UbuntuMirror, cfg.Base.UbuntuMirror)
 			}
 		})
 	}
