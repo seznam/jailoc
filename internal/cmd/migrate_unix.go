@@ -36,8 +36,8 @@ var migrateCmd = &cobra.Command{
 	Use:   "migrate",
 	Short: "Migrate an older jailoc configuration to the current format",
 	Long: `Rewrite an older config.toml: a jailoc v1 configuration for the VM backend
-(backend = "vm"), and deprecated network settings into the network table and
-rules.
+(backend = "vm"), deprecated network settings into the network table and
+rules, and enable_desktop into the desktop table.
 
 For each Docker workspace, migrate asks how to carry over every mount (a live
 directory mount, or a read-only snapshot), removes v1 settings (mode, password_mode,
@@ -464,6 +464,7 @@ func applyMigrationAnswers(cfg *config.Config, ans migrationAnswers, stat func(s
 	}
 
 	moveNetwork("[defaults]", &d.Network, &d.AllowedHosts, &d.AllowedNetworks, &d.LegacyFilteredDNS, &d.LegacyDNSUpstream, &d.LegacyDNSBlockedZones, !moveDefaultZonesToWorkspaces, nil, m)
+	moveDesktop("[defaults]", &d.Desktop, &d.LegacyEnableDesktop, m)
 	if moveDefaultZonesToWorkspaces && defaultZones != nil {
 		m.changes = append(m.changes, fmt.Sprintf("%s: move dns_blocked_zones to inheriting workspaces", defaultZonesSrc))
 	}
@@ -474,6 +475,7 @@ func applyMigrationAnswers(cfg *config.Config, ans migrationAnswers, stat func(s
 			inherited = defaultZones
 		}
 		moveNetwork(fmt.Sprintf("[workspaces.%s]", name), &ws.Network, &ws.AllowedHosts, &ws.AllowedNetworks, &ws.LegacyFilteredDNS, &ws.LegacyDNSUpstream, &ws.LegacyDNSBlockedZones, true, inherited, m)
+		moveDesktop(fmt.Sprintf("[workspaces.%s]", name), &ws.Desktop, &ws.LegacyEnableDesktop, m)
 		cfg.Workspaces[name] = ws
 	}
 	if cfg.Defaults.Backend != config.BackendVM {
@@ -755,6 +757,25 @@ func effectiveBlockedZones(table *config.Network, legacyZones []string, label st
 		return legacyZones, label
 	}
 	return nil, ""
+}
+
+// moveDesktop moves the deprecated enable_desktop of a [defaults] or workspace
+// table to enable in its desktop table. A desktop.enable already set wins.
+func moveDesktop(label string, table **config.Desktop, legacy **bool, m *migration) {
+	if *legacy == nil {
+		return
+	}
+	desktopName := strings.TrimSuffix(label, "]") + ".desktop]"
+	if *table == nil {
+		*table = &config.Desktop{}
+	}
+	if (*table).Enable == nil {
+		(*table).Enable = *legacy
+		m.changes = append(m.changes, fmt.Sprintf("%s: move enable_desktop = %t to %s enable", label, **legacy, desktopName))
+	} else {
+		m.changes = append(m.changes, fmt.Sprintf("%s: remove enable_desktop (%s enable is set)", label, desktopName))
+	}
+	*legacy = nil
 }
 
 // moveNetwork rewrites legacy and deprecated network settings of a [defaults]

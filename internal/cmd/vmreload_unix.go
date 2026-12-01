@@ -189,7 +189,7 @@ func checkReloadProxyCollision(name string, running, want vm.Spec) error {
 
 // checkReloadDesktopRoutes fails a reload whose proxy routes use a guest port
 // of the desktop the running VM still runs because the configuration dropped
-// enable_desktop since the VM started: the route would serve the desktop. A
+// desktop.enable since the VM started: the route would serve the desktop. A
 // configuration that keeps the desktop reserves its ports itself.
 func checkReloadDesktopRoutes(name string, running, want vm.Spec) error {
 	if running.Guest == nil || running.Guest.Desktop == nil || want.Guest == nil || want.Guest.Desktop != nil || want.Guest.ProxyRelay == nil {
@@ -372,6 +372,20 @@ func snapshotsReloadable(running vm.Spec) bool {
 	return guestCompatible(running)
 }
 
+// desktopRestartChanges names the desktop settings that differ between the
+// running guest desktop and the wanted one; nil means no desktop. A new
+// desktop.chrome_version changes only the image, which the next restart
+// uses, like a new harness version.
+func desktopRestartChanges(running, want *guest.Desktop) []string {
+	switch {
+	case (running != nil) != (want != nil):
+		return []string{"desktop.enable"}
+	case running != nil && running.Chrome != want.Chrome:
+		return []string{"desktop.chrome"}
+	}
+	return nil
+}
+
 // restartOnlyChanges names the settings that differ between the running VM
 // and the configuration but cannot change while the VM runs.
 func restartOnlyChanges(running, want vm.Spec) []string {
@@ -414,9 +428,7 @@ func restartOnlyChanges(running, want vm.Spec) []string {
 	if guestIPv6(running) != want.Guest.IPv6 {
 		out = append(out, "network.ipv6")
 	}
-	if (running.Guest.Desktop != nil) != (want.Guest.Desktop != nil) {
-		out = append(out, "enable_desktop")
-	}
+	out = append(out, desktopRestartChanges(running.Guest.Desktop, want.Guest.Desktop)...)
 	if !proxyReloadable(running) && !slices.Equal(guestProxyPorts(running.Guest), guestProxyPorts(want.Guest)) {
 		out = append(out, "proxy")
 	}

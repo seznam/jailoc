@@ -176,13 +176,14 @@ func ResolveAndLayerImage(ctx context.Context, cfg *config.Config, ws *workspace
 }
 
 // workspaceLayerSet selects the layers jailoc builds for ws: Docker when
-// enable_docker is on, the desktop when enable_desktop is on, and the agent
-// unless its install is off.
+// enable_docker is on, the desktop when desktop.enable is on, Chrome when
+// desktop.chrome is on, and the agent unless its install is off.
 func workspaceLayerSet(cfg *config.Config, ws *workspace.Resolved) docker.WorkspaceLayers {
 	l := docker.WorkspaceLayers{
 		Docker:       ws.EnableDocker,
 		UbuntuMirror: cfg.Base.UbuntuMirror,
-		Desktop:      ws.EnableDesktop,
+		Desktop:      ws.Desktop.Enable,
+		Chrome:       ws.Desktop.ChromeVersion,
 	}
 	if ws.AgentInstall {
 		l.Agent = &ws.Agent

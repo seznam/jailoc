@@ -86,7 +86,7 @@ func printWorkspaceConfig(cfg *config.Config, ws *workspace.Resolved) {
 	_, _ = cyan.Fprintf(os.Stdout, "  Import Agent Config: %t\n", ws.ImportAgentConfig)
 	_, _ = cyan.Fprintf(os.Stdout, "  CA Bundle: %s\n", caBundleLabel(ws.CABundle))
 	_, _ = cyan.Fprintf(os.Stdout, "  Enable Docker: %t\n", ws.EnableDocker)
-	_, _ = cyan.Fprintf(os.Stdout, "  Enable Desktop: %t\n", ws.EnableDesktop)
+	_, _ = cyan.Fprintf(os.Stdout, "  Desktop: %s\n", desktopLabel(ws.Desktop))
 	_, _ = cyan.Fprintf(os.Stdout, "  Proxy:\n")
 	printProxyRoutes(ws.Name, ws.Proxy, ws.ProxyPorts.HTTPS, "    ")
 	_, _ = cyan.Fprintf(os.Stdout, "  Protect Git: %t\n", ws.ProtectGit)
@@ -139,6 +139,18 @@ func resolvedImageLabel(cfg *config.Config, ws *workspace.Resolved) string {
 		return "(base dockerfile: " + cfg.Base.Dockerfile + ")"
 	}
 	return "(embedded base)"
+}
+
+// desktopLabel describes the desktop of a workspace: off, on, or on with
+// Chrome and its version.
+func desktopLabel(d workspace.Desktop) string {
+	switch {
+	case d.Chrome:
+		return "true (Chrome " + d.ChromeVersion + ")"
+	case d.Enable:
+		return "true"
+	}
+	return "false"
 }
 
 func caBundleLabel(b config.CABundle) string {

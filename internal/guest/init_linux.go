@@ -781,6 +781,9 @@ func sessionEnv(cfg *Config) ([]string, *TimeZone) {
 		// desktop creates no authority file, and an invented path would
 		// break clients that honour it.
 		env = withDesktopDisplay(env)
+		if cfg.Desktop.Chrome {
+			env = append(env, ChromeCDPEnv+"="+chromeCDPURL())
+		}
 	}
 	env = append(env, tmpEnv(env)...)
 	return append(env, browserEnv(env)...), zone

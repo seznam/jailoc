@@ -26,7 +26,9 @@ package guest
 // which the host's private proxy socket reaches through the broker gateway.
 // Protocol 5: the guest always runs the proxy relay, with an allowlist that may
 // be empty, and Reload.ProxyPorts replaces the allowlist.
-const Protocol = 5
+// Protocol 6: Desktop.Chrome runs Google Chrome on the desktop with remote
+// debugging on ChromeCDPPort.
+const Protocol = 6
 
 // Paths inside the guest root file system.
 const (
@@ -102,6 +104,14 @@ const (
 	// DesktopDisplay is the X display of the desktop, exported to sessions
 	// as DISPLAY when Config.Desktop is set.
 	DesktopDisplay = ":1"
+	// ChromeCDPPort is the guest loopback port of the Chrome DevTools Protocol
+	// server of the desktop Chrome (Desktop.Chrome).
+	ChromeCDPPort = 9222
+	// ChromeBinary is the Chrome the guest runs; the package
+	// google-chrome-stable installs it.
+	ChromeBinary = "/opt/google/chrome/google-chrome"
+	// ChromeCDPEnv names the CDP endpoint of the desktop Chrome in sessions.
+	ChromeCDPEnv = "JAILOC_CHROME_CDP"
 )
 
 // HostAliases resolve to the broker gateway in /etc/hosts, where host_ports
@@ -250,9 +260,13 @@ type Config struct {
 	Cache *CacheDisk `json:"cache,omitempty"`
 }
 
-// Desktop opts a workspace VM into the native desktop. It has no settings
-// yet; its presence enables the desktop.
-type Desktop struct{}
+// Desktop opts a workspace VM into the native desktop.
+type Desktop struct {
+	// Chrome also runs Google Chrome (ChromeBinary) on the desktop, with
+	// remote debugging on loopback port ChromeCDPPort, and restarts it when it
+	// exits.
+	Chrome bool `json:"chrome,omitempty"`
+}
 
 // ProxyRelay configures the proxy relay: one listener on the guest NIC at
 // ProxyRelayPort. A client first sends a 2-byte big-endian target port; the

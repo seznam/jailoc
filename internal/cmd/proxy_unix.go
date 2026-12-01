@@ -497,7 +497,7 @@ func proxyTargets(cfg *config.Config, names []string, w io.Writer, reload bool) 
 		}
 		if len(ws.Proxy) == 0 && (!reload || !hasRunningDesktop(ws.Name)) {
 			if explicit {
-				return nil, fmt.Errorf("workspace %q has no proxy routes; set enable_desktop or add a [workspaces.%s.proxy] table", name, name)
+				return nil, fmt.Errorf("workspace %q has no proxy routes; set [workspaces.%s.desktop] enable = true or add a [workspaces.%s.proxy] table", name, name, name)
 			}
 			continue
 		}
@@ -543,9 +543,9 @@ func reconcileProxyVM(cfg *config.Config, ws *workspace.Resolved, stateDir strin
 		return fmt.Errorf("workspace %q: running VM has no guest configuration; run `jailoc restart %s`", ws.Name, ws.Name)
 	}
 	if !reload && desktopChanged(ws, running.Guest) {
-		return fmt.Errorf("workspace %q: the running VM does not match the configured enable_desktop; run `jailoc restart %s` first (this ends running sessions)", ws.Name, ws.Name)
+		return fmt.Errorf("workspace %q: the running VM does not match the configured desktop.enable; run `jailoc restart %s` first (this ends running sessions)", ws.Name, ws.Name)
 	}
-	if running.Guest.Desktop != nil && !ws.EnableDesktop {
+	if running.Guest.Desktop != nil && !ws.Desktop.Enable {
 		for _, r := range ws.Proxy {
 			if r.Port == config.DesktopWebPort {
 				return fmt.Errorf("workspace %q: proxy route %q targets the running desktop; run `jailoc restart %s` first", ws.Name, r.Name, ws.Name)
@@ -568,10 +568,10 @@ func reconcileProxyVM(cfg *config.Config, ws *workspace.Resolved, stateDir strin
 	return nil
 }
 
-// desktopChanged reports whether the desktop setting of ws differs from the
-// running guest configuration g; only a restart changes it.
+// desktopChanged reports whether the desktop.enable setting of ws differs
+// from the running guest configuration g; only a restart changes it.
 func desktopChanged(ws *workspace.Resolved, g *guest.Config) bool {
-	return (g.Desktop != nil) != ws.EnableDesktop
+	return (g.Desktop != nil) != ws.Desktop.Enable
 }
 
 // proxyChanges names the proxy settings of ws that differ from the running
