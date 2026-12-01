@@ -34,7 +34,8 @@ libkrun's virtio-fs server doesn't confine file requests to the shared directori
 - **Linux.** jailoc runs the VMM process under Landlock with access only to:
     - the VM runtime,
     - `/dev/kvm` and the null and random devices,
-    - the VM's root filesystem, data directory and disks,
+    - the VM's root filesystem, guest data share and disks,
+    - the runner log and console pipe individually, not their parent directory,
     - the image's EROFS layer files (read-only),
     - the declared shares.
 
@@ -121,6 +122,10 @@ Dockerfile `RUN` steps run where the image is built:
 Build a Dockerfile you don't trust only in a builder VM.
 
 A forwarded `ca_bundle` is baked into the image layers, so the images trust that CA for as long as they exist. The VM runtime keeps the image's own roots, so removing the bundle or `jailoc reload` doesn't revoke it, and a later layer can't remove it from the layers below; only a rebuild with `jailoc restart` produces an image without it. Image builds with a forwarded bundle always run in a builder VM, never on the host daemon, so jailoc changes no trust of the host Docker daemon or of the host. The bundle holds only the external certificates you configure, not the workspace inspection CA.
+
+A guest that could write to a Dockerfile or build context could change what runs in the next build. jailoc refuses a build when the new workspace VM or a running or starting workspace or builder VM can write to its inputs. It also refuses a VM start that would expose the inputs of a configured workspace, even if that workspace is stopped. The check covers read-write shares and individual files the runner can write, such as disk images and its log. jailoc never converts a share to read-only, and there is no opt-out. [Build inputs and read-write shares](../reference/image-resolution.md#build-inputs-and-read-write-shares) has the exact rules.
+
+The check rejects configured guest write access to build inputs. It does not protect against host processes changing them, and it does not make files immutable. It knows the workspaces of the configuration in use and those that run or are starting; a workspace that only another configuration file defines is unknown while it is stopped. A guest that already changed a build input before the share was removed leaves the change in place, so check exposed files before the next build. Host bind mounts of directories inside a share and file systems mounted inside a share are not detected. A build context with more than 500,000 entries is refused.
 
 ## Channels across the boundaries
 

@@ -136,7 +136,7 @@ sudo usermod -aG kvm "$USER"
 
 **Fix:**
 
-- On Linux, use Linux 5.19 or later and check that `landlock` appears in `/sys/kernel/security/lsm`; if it doesn't, add it to the `lsm=` kernel parameter and reboot. See [How to install jailoc](installation.md#check-your-platform).
+- On Linux, use a kernel with Landlock ABI 3 or later (Linux 6.2+) and check that `landlock` appears in `/sys/kernel/security/lsm`; if it doesn't, add it to the `lsm=` kernel parameter and reboot. See [How to install jailoc](installation.md#check-your-platform).
 - On macOS, read the exact error in `supervisor.log`. The profile is applied with `sandbox_init`, which Apple marks as deprecated but which remains available on current macOS; deprecation alone does not explain this error. Check the nested error for runner configuration or permission problems, and report unexplained failures in a [GitHub issue](https://github.com/seznam/jailoc/issues).
 
 ## VM doesn't become ready
@@ -284,6 +284,41 @@ grep -Ei "image|pull|build|dockerfile" ~/.cache/jailoc/jailoc.log
 ```
 
 See the [Image resolution reference](../reference/image-resolution.md).
+
+## Workspace refuses to start because of build inputs in read-write shares
+
+**Symptom:** `jailoc up`, `jailoc restart` or the auto-start of `jailoc` fails before anything is built or booted, with one line per conflict and a closing hint:
+
+```text
+workspace "p": Dockerfile /home/u/p/Dockerfile of workspace "p" lies in the read-write share /home/u/p of workspace "p"
+keep build inputs out of read-write shares: share directories without them, mount them read-only, or use a prebuilt image
+```
+
+**Cause:** a writable path of this VM or of a running or starting workspace or builder VM overlaps a local Dockerfile or `build_context`. The check includes read-write shares, the runner's log and writable disk images, and paths that pass through a writable share before leaving it via a symbolic link or `..`. Hard links to writable files, or other hard links on the device of a read-write directory share, can also cause refusal. A start is refused if it would expose another configured workspace's build inputs, even when that workspace is stopped.
+
+**Fix:** use one of these, then run `jailoc up` or `jailoc restart` again:
+
+- move the Dockerfile and the files it `COPY`s outside every workspace's read-write `paths` and `mounts`, for example `~/.config/jailoc/images/myproject/`, and point `dockerfile` and `build_context` there;
+- mount the directory read-only (`host:container:ro`);
+- use a URL `dockerfile` without `build_context`, or a prebuilt `image`;
+- stop the running workspace named in the error with `jailoc down <workspace>`.
+- if a builder is named, wait for its build to finish and its VM to stop before retrying.
+
+If the error names two nested read-write shares instead of a build input, change the share paths so one does not sit inside the other, make one read-only, or stop the other workspace before starting this one.
+
+If the error names a VM state directory, keep read-write shares outside that directory and off any symbolic links or replaceable directories on its path. If the writable export is jailoc-managed, move the state path off that export instead. If the export belongs to a running workspace, stop it with `jailoc down <workspace>` before retrying.
+
+`jailoc reload` and `jailoc up` on a running workspace print a `WARNING` instead when the running VM's read-write shares expose build inputs; the affected builds are refused until the shares change and the workspace is restarted. Check the exposed files before the next build: removing the share does not undo what the guest changed.
+
+`workspace "p" is being started by another jailoc process` means a second `jailoc up` or `jailoc restart` of the same workspace runs; wait for the first one.
+
+If the error says `the earlier VM still runs`, wait for its supervisor and runner to exit. If the VM is not ready or has lost its supervisor, `jailoc down` cannot stop it. Use the state directory named in the error to identify the remaining VM processes with your host's process tools and stop them before retrying. A purge also refuses while the workspace VM or its isolated builder is still starting or running.
+
+If the error names `runner-spawn.json`, jailoc could not confirm whether the earlier start left a runner. Check for a runner for that workspace with your host's process tools and stop it if found. Remove only the `runner-spawn.json` file named in the error after confirming the runner has exited. Until then, starts and purges that depend on this state can be refused.
+
+If a running workspace has no `admission.json`, stop the named workspace with `jailoc down <workspace>`, then start it again before retrying. A workspace left running across an upgrade may not have recorded its build inputs.
+
+A build context with more than 500,000 entries is refused; set a smaller `build_context`. See [Keep build inputs out of read-write shares](custom-images.md#keep-build-inputs-out-of-read-write-shares) and [Build inputs and read-write shares](../reference/image-resolution.md#build-inputs-and-read-write-shares).
 
 ## Builder VM disk is full
 

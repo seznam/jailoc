@@ -12,7 +12,7 @@ Every workspace runs in its own libkrun micro-VM. jailoc supports these host pla
 | Platform | Hypervisor | Requirement |
 |----------|------------|-------------|
 | macOS on Apple Silicon (`darwin/arm64`) | Hypervisor.framework | None |
-| Linux on x86-64 (`linux/amd64`) | KVM | Read and write access to `/dev/kvm`; Linux 5.19 or later with Landlock enabled |
+| Linux on x86-64 (`linux/amd64`) | KVM | Read and write access to `/dev/kvm`; Landlock ABI 3 or later (Linux 6.2+) |
 | Linux on ARM64 (`linux/arm64`) | KVM | Same as `linux/amd64`; experimental, not covered by the VM integration tests |
 
 On Linux, check that KVM is available and that your user can open it:
@@ -177,4 +177,3 @@ gh attestation verify jailoc_<version>_linux_amd64.tar.gz --repo seznam/jailoc
 ```bash
 gh release verify-asset v<version> jailoc_<version>_linux_amd64.tar.gz --repo seznam/jailoc
 ```
-

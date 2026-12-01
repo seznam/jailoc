@@ -41,7 +41,8 @@ libkrun's virtio-fs server does not confine the guest to the exported directorie
     - the devices it needs (`/dev/kvm` and the null and random devices),
     - a few system files the dynamic loader reads,
     - read access to `/proc` and `/sys`,
-    - the VM's own root filesystem, data directory and disks,
+    - the VM's own root filesystem, guest data share and disks,
+    - the runner log and console pipe individually, not their parent directory,
     - the image's EROFS layer files it boots from,
     - the declared shares, with the image and read-only shares read-only.
 

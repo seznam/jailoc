@@ -10,8 +10,10 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1248,6 +1250,105 @@ func TestWorkspaceSpecDesktop(t *testing.T) {
 	}
 }
 
+// benignProcess starts a sleeping child that holds extra open, and stops it
+// when the test ends.
+func benignProcess(t *testing.T, extra ...*os.File) int {
+	t.Helper()
+	cmd := exec.Command("sleep", "300")
+	cmd.ExtraFiles = extra
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return cmd.Process.Pid
+}
+
+// fakeRunner records an active VM runner with pid in stateDir, as an orphaned
+// runner whose supervisor is gone.
+func fakeRunner(t *testing.T, stateDir string, pid int) {
+	t.Helper()
+	dir := filepath.Join(stateDir, "microvm")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rec := []byte(`{"version":1,"active":true,"pid":` + strconv.Itoa(pid) + `}`)
+	if err := os.WriteFile(filepath.Join(dir, "go-microvm-state.json"), rec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fakeDetachedStart holds the start lock of stateDir in a child that outlives
+// the descriptor of this process, as a detached builder between its spawn and
+// its first state write does.
+func fakeDetachedStart(t *testing.T, stateDir, name string) {
+	t.Helper()
+	lock, err := holdStartLock(stateDir, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	benignProcess(t, lock)
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDownVMPurgeRefusesLiveBuilder(t *testing.T) {
+	tests := []struct {
+		name    string
+		setup   func(t *testing.T, stateDir string)
+		wantErr string
+	}{
+		{
+			name: "builder start in flight",
+			setup: func(t *testing.T, stateDir string) {
+				fakeDetachedStart(t, filepath.Join(stateDir, "builder"), "builder")
+			},
+			wantErr: `isolated builder of workspace "app" is being started`,
+		},
+		{
+			name: "orphaned builder runner",
+			setup: func(t *testing.T, stateDir string) {
+				fakeRunner(t, filepath.Join(stateDir, "builder"), benignProcess(t))
+			},
+			wantErr: `isolated builder VM of workspace "app" still runs`,
+		},
+		{
+			name: "orphaned workspace runner",
+			setup: func(t *testing.T, stateDir string) {
+				fakeRunner(t, stateDir, benignProcess(t))
+			},
+			wantErr: `the VM of workspace "app" still runs`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			ws := &workspace.Resolved{Name: "app"}
+			stateDir := vmStateDir(ws.Name)
+			keep := filepath.Join(stateDir, "home", "keep")
+			if err := os.MkdirAll(filepath.Dir(keep), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(keep, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tt.setup(t, stateDir)
+
+			err := downVM(context.Background(), ws, true)
+			if err == nil {
+				t.Fatal("downVM(purge) with a live builder or runner = nil, want it refused")
+			}
+			assertContains(t, err.Error(), tt.wantErr)
+			if _, err := os.Stat(keep); err != nil {
+				t.Errorf("refused purge deleted the state: %v", err)
+			}
+		})
+	}
+}
+
 func TestStatusRestartChangesDesktop(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	base := vm.Spec{Agent: "opencode", CPUs: 2, MemoryMiB: 4096, GuestProtocol: guest.Protocol}
@@ -1350,5 +1451,46 @@ func TestConfigureVMDesktopOff(t *testing.T) {
 	spec := vm.Spec{Guest: &guest.Config{}}
 	if err := configureVMDesktop(&workspace.Resolved{Name: "ws"}, &spec); err != nil {
 		t.Fatalf("desktop off: %v", err)
+	}
+}
+
+func TestDownVMPurgeDeletesWhenBuilderGone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := &workspace.Resolved{Name: "app"}
+	stateDir := vmStateDir(ws.Name)
+	builderDir := filepath.Join(stateDir, "builder")
+	// A finished start leaves its lock file and a stopped runner's record.
+	lock, err := holdStartLock(builderDir, "builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pid := benignProcess(t)
+	fakeRunner(t, builderDir, pid)
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = proc.Kill()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if alive, err := vmAlive(builderDir); err != nil {
+			t.Fatal(err)
+		} else if !alive {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("benign runner still counts as alive after it was killed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := downVM(context.Background(), ws, true); err != nil {
+		t.Fatalf("downVM(purge) with no live builder or runner = %v, want nil", err)
+	}
+	if _, err := os.Stat(stateDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("state directory after purge: %v, want it deleted", err)
 	}
 }

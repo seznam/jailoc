@@ -32,6 +32,7 @@ import (
 	"github.com/stacklok/go-microvm/hypervisor/libkrun"
 	"github.com/stacklok/go-microvm/image"
 	propnet "github.com/stacklok/go-microvm/net"
+	"github.com/stacklok/go-microvm/runner"
 	"go.opentelemetry.io/otel"
 )
 
@@ -172,6 +173,9 @@ type Spec struct {
 	ReloadUpstreamCA func(ctx context.Context) error `json:"-"`
 	// Log receives lifecycle messages and the broker's output.
 	Log io.Writer `json:"-"`
+	// StartLock is the inherited start lock of the workspace; Run closes it
+	// when it publishes the ready state or fails, whichever comes first.
+	StartLock *os.File `json:"-"`
 }
 
 // HostService relays guest connections to the gateway's GuestPort to the
@@ -246,6 +250,9 @@ type State struct {
 	Ready        bool      `json:"ready"`
 	Error        string    `json:"error,omitempty"`
 	Updated      time.Time `json:"updated"`
+	// Identity tells the supervisor from a later process with the same PID
+	// (processIdentity). Empty in states of older supervisors.
+	Identity string `json:"identity,omitempty"`
 }
 
 // ReadState returns the supervisor state, or os.ErrNotExist.
@@ -294,8 +301,21 @@ func Run(ctx context.Context, spec Spec) (err error) {
 		return d
 	}
 	otel.SetTracerProvider(stepTracer{})
+	releaseStart := func() {
+		if spec.StartLock != nil {
+			_ = spec.StartLock.Close() // closing the descriptor releases the flock
+			spec.StartLock = nil
+		}
+	}
+	defer releaseStart()
 	workspace := spec.Kind == KindWorkspace
 	st := State{PID: os.Getpid()}
+	if id, idErr := processIdentity(st.PID); idErr != nil {
+		// The state stays a legacy record: its PID alone decides liveness.
+		logf("supervisor identity unavailable: %v", idErr)
+	} else {
+		st.Identity = id
+	}
 	sockets := supervisorSockets(spec)
 	if workspace {
 		st.SSHSocket = SSHSocket(spec.StateDir)
@@ -453,6 +473,7 @@ func Run(ctx context.Context, spec Spec) (err error) {
 		stopBoth()
 		return err
 	}
+	releaseStart()
 	logf("%s ready after %s", spec.Kind, step())
 
 	// CA changes the broker reports from now on reach the running guest;
@@ -564,14 +585,16 @@ func commonOptions(spec Spec, redactor *consoleRedactor) []microvm.Option {
 	if spec.LibDir != "" {
 		backend = append(backend, libkrun.WithLibDir(spec.LibDir))
 	}
-	if s := vmmSpawner(redactor); s != nil {
-		backend = append(backend, libkrun.WithSpawner(s))
+	spawner := vmmSpawner(redactor)
+	if spawner == nil {
+		spawner = runner.DefaultSpawner{}
 	}
+	backend = append(backend, libkrun.WithSpawner(identitySpawner{next: spawner, dataDir: microVMDataDir(spec.StateDir)}))
 	opts := []microvm.Option{
 		microvm.WithName("jailoc-" + spec.Workspace),
 		microvm.WithCPUs(spec.CPUs),
 		microvm.WithMemory(spec.MemoryMiB),
-		microvm.WithDataDir(filepath.Join(spec.StateDir, "microvm")),
+		microvm.WithDataDir(microVMDataDir(spec.StateDir)),
 		microvm.WithCleanDataDir(),
 		microvm.WithBackend(libkrun.NewBackend(backend...)),
 		microvm.WithNetProvider(brokerProvider{path: nicSocket(spec.StateDir)}),
@@ -622,7 +645,7 @@ func builderOptions(spec Spec, redactor *consoleRedactor) ([]microvm.Option, err
 		return nil, err
 	}
 	opts := append(commonOptions(spec, redactor),
-		microvm.WithDisks(microvm.Disk{ID: "docker", HostPath: diskPath(spec.StateDir)}),
+		microvm.WithDisks(builderDisks(spec)...),
 		microvm.WithVirtioFS(mounts...),
 		microvm.WithInitOverride("/bin/sh", "/jailoc-init.sh"),
 		microvm.WithRootFSHook(func(rootfs string, _ *image.OCIConfig) error {
@@ -781,12 +804,26 @@ const stopGrace = 30 * time.Second
 // dockerd, sync and unmount the data disk before the VM is stopped hard.
 const guestShutdownWait = 20 * time.Second
 
+// runnerExitWait bounds how long Stop waits for the runner process to be gone
+// after go-microvm has stopped it (SIGKILL included).
+const runnerExitWait = 10 * time.Second
+
 // GuestDataDir is the per-VM directory shared read-write with the guest
 // (the workspace VM mounts all of it, the builder only its control
 // directory). The guest can change anything inside it, so the host only
 // accesses it through OpenGuestData, which never follows a link out of it,
 // and never stores host-only state such as keys or the spec in it.
 func GuestDataDir(stateDir string) string { return filepath.Join(stateDir, "guest") }
+
+// microVMDataDir is the go-microvm data directory of the VM in stateDir.
+func microVMDataDir(stateDir string) string { return filepath.Join(stateDir, "microvm") }
+
+// BootRootDir is the directory the VM in stateDir boots from: go-microvm
+// fills it from the image and gives it to libkrun as the writable root, so
+// the guest can change anything inside it.
+func BootRootDir(stateDir string) string {
+	return filepath.Join(microVMDataDir(stateDir), "rootfs-work")
+}
 
 // GuestReadOnlyDir is the per-VM directory the workspace VM mounts
 // read-only: staged snapshots and copies of jailoc configuration. The
@@ -829,6 +866,10 @@ const (
 )
 
 func controlDir(stateDir string) string { return filepath.Join(GuestDataDir(stateDir), ControlName) }
+
+// BuilderControlDir is the only part of its guest data directory that the
+// builder VM in stateDir shares with the guest, read-write.
+func BuilderControlDir(stateDir string) string { return controlDir(stateDir) }
 
 // WriteControl writes name into the control directory atomically and nudges
 // the guest SSH listener so jailoc-guest wakes from its control loop at once.
@@ -1006,5 +1047,23 @@ func (h vmHandle) Stop(ctx context.Context) error {
 			cancel()
 		}
 	}
-	return h.vm.Stop(ctx)
+	// go-microvm stops waiting for the runner as soon as its executable can
+	// no longer be read, which happens early in the exit of a process: its
+	// memory is released first, while it still holds the shares and the
+	// virtio-fs connections. Wait for the process itself, so that a supervisor
+	// that is gone means a runner that is gone.
+	rec, recErr := readRunnerRecord(microVMDataDir(h.stateDir))
+	if err := h.vm.Stop(ctx); err != nil {
+		return err
+	}
+	if recErr != nil {
+		return fmt.Errorf("read runner identity: %w", recErr)
+	}
+	if rec == nil {
+		return nil
+	}
+	if err := waitProcessGone(rec.PID, rec.Identity, runnerExitWait); err != nil {
+		return fmt.Errorf("wait for the VM runner to exit: %w", err)
+	}
+	return nil
 }

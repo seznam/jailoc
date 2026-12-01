@@ -50,6 +50,26 @@ func TestConfinedRunnerAccess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	microvm := filepath.Join(base, "state/microvm")
+	for _, name := range []string{"console.log", "runner-probe.log"} {
+		if err := os.WriteFile(filepath.Join(microvm, name), []byte("sibling"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := prepareVMLog(filepath.Join(microvm, "vm.log")); err != nil {
+		t.Fatal(err)
+	}
+	consolePipe := consolePipePath(filepath.Join(microvm, "console.log"))
+	if err := unix.Mkfifo(consolePipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A reader keeps the shell's open of the FIFO from blocking, as the
+	// console drain does in production.
+	pipeReader, err := unix.Open(consolePipe, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(pipeReader) })
 	devFile, err := os.CreateTemp("/dev/shm", "jailoc-landlock-")
 	if err != nil {
 		t.Skipf("create non-listed device file: %v", err)
@@ -82,8 +102,8 @@ func TestConfinedRunnerAccess(t *testing.T) {
 			{ID: "docker", HostPath: filepath.Join(base, "state/docker.img")},
 			{ID: "tmp", HostPath: filepath.Join(base, "state/tmp.img")},
 		},
-		ConsoleLog: filepath.Join(base, "state/microvm/console.log"),
-		VMLogPath:  filepath.Join(base, "state/microvm/vm.log"),
+		ConsoleLog: consolePipe,
+		VMLogPath:  filepath.Join(microvm, "vm.log"),
 	}
 	rules := vmmRules(cfg)
 
@@ -106,7 +126,15 @@ func TestConfinedRunnerAccess(t *testing.T) {
 		{"create file next to tmp disk", `touch "$BASE/state/tmp.img.new"`, false},
 		{"replace tmp disk by rename", `echo x > "$BASE/state/tmp.img.new" ; mv "$BASE/state/tmp.img.new" "$TMP_DISK"`, false},
 		{"delete tmp disk", `rm "$TMP_DISK"`, false},
-		{"write console log", `echo x > "$LOG"`, true},
+		{"write console pipe", `echo x > "$LOG"`, true},
+		{"write vm log as the runner opens it", `echo x > "$VMLOG"`, true},
+		{"read vm log", `cat "$VMLOG"`, false},
+		{"delete vm log", `rm "$VMLOG"`, false},
+		{"create file next to vm log", `touch "$MICROVM/sibling"`, false},
+		{"replace vm log by rename", `echo x > "$MICROVM/new" ; mv "$MICROVM/new" "$VMLOG"`, false},
+		{"write sibling console log", `echo x >> "$MICROVM/console.log"`, false},
+		{"write sibling probe log", `echo x > "$MICROVM/runner-probe.log"`, false},
+		{"read sibling console log", `cat "$MICROVM/console.log"`, false},
 		{"read outside through share", `cat "$RW/../home/key"`, false},
 		{"list outside through share", `ls "$RO/../home"`, false},
 		{"create outside through share", `touch "$RW/../home/planted"`, false},
@@ -123,6 +151,7 @@ func TestConfinedRunnerAccess(t *testing.T) {
 		"RO="+dirs["ro"], "RW="+dirs["rw"], "ROOT="+dirs["state/microvm/rootfs"],
 		"DISK="+filepath.Join(base, "state/docker.img"), "TMP_DISK="+filepath.Join(base, "state/tmp.img"),
 		"TMP_LOCK="+filepath.Join(base, "state/tmp.img.lock"), "LOG="+cfg.ConsoleLog, "BASE="+base,
+		"VMLOG="+cfg.VMLogPath, "MICROVM="+microvm,
 		"RUNNER="+cfg.RunnerPath, "RUNNER_OTHER="+filepath.Join(dirs["runtime"], "other-file"),
 		"DEV_FILE="+devFilePath,
 	)
@@ -183,6 +212,52 @@ func TestConfinedRunnerAccess(t *testing.T) {
 	})
 }
 
+// TestHandledForABI checks, without needing a Landlock kernel, that the
+// ruleset fails closed below ABI 3 (Linux 6.2) and from ABI 3 on handles
+// WRITE_FILE and TRUNCATE together: without TRUNCATE, the write grants on the
+// log files would not stop the runner from truncating them.
+func TestHandledForABI(t *testing.T) {
+	t.Parallel()
+	const writeAndTruncate = unix.LANDLOCK_ACCESS_FS_WRITE_FILE | unix.LANDLOCK_ACCESS_FS_TRUNCATE
+	tests := []struct {
+		name      string
+		abi       uintptr
+		wantErr   string
+		wantIOCTL bool
+	}{
+		{name: "ABI 0", abi: 0, wantErr: "confining the VM process needs Landlock ABI 3 (Linux 6.2 or later), the kernel has ABI 0"},
+		{name: "ABI 1", abi: 1, wantErr: "confining the VM process needs Landlock ABI 3 (Linux 6.2 or later), the kernel has ABI 1"},
+		{name: "ABI 2 cannot handle TRUNCATE", abi: 2, wantErr: "confining the VM process needs Landlock ABI 3 (Linux 6.2 or later), the kernel has ABI 2"},
+		{name: "ABI 3", abi: 3},
+		{name: "ABI 4", abi: 4},
+		{name: "ABI 5 adds device ioctls", abi: 5, wantIOCTL: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			handled, err := handledForABI(tt.abi)
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Fatalf("handledForABI(%d) = %#x, %v; want error %q", tt.abi, handled, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("handledForABI(%d): %v", tt.abi, err)
+			}
+			if handled&writeAndTruncate != writeAndTruncate {
+				t.Errorf("handled = %#x, want WRITE_FILE and TRUNCATE", handled)
+			}
+			if handled&unix.LANDLOCK_ACCESS_FS_REFER == 0 {
+				t.Errorf("handled = %#x, want REFER", handled)
+			}
+			if got := handled&unix.LANDLOCK_ACCESS_FS_IOCTL_DEV != 0; got != tt.wantIOCTL {
+				t.Errorf("handled IOCTL_DEV = %v, want %v", got, tt.wantIOCTL)
+			}
+		})
+	}
+}
+
 // TestVMMRulesGrantTmpDiskOnly checks, without needing a Landlock kernel,
 // that the tmp disk of a workspace VM is reachable through its Disks entry
 // alone: read and write on the image file, and no rule covers its state
@@ -210,6 +285,106 @@ func TestVMMRulesGrantTmpDiskOnly(t *testing.T) {
 	if got[0].access&unix.LANDLOCK_ACCESS_FS_REFER != 0 || got[0].access&unix.LANDLOCK_ACCESS_FS_REMOVE_FILE != 0 {
 		t.Fatalf("tmp disk rule may rename or remove: %#x", got[0].access)
 	}
+}
+
+// TestVMMRulesGrantLogFilesOnly checks, without needing a Landlock kernel,
+// that the runner reaches its vm.log and console pipe through one exact
+// write rule each and that no rule covers their directory, so it cannot
+// create, read or replace siblings there.
+func TestVMMRulesGrantLogFilesOnly(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "microvm")
+	cfg := runner.Config{
+		VMLogPath:  filepath.Join(dir, "vm.log"),
+		ConsoleLog: consolePipePath(filepath.Join(dir, "console.log")),
+	}
+	rules := vmmRules(cfg)
+	for _, path := range []string{cfg.VMLogPath, cfg.ConsoleLog} {
+		var got []landlockRule
+		for _, r := range rules {
+			if r.path == path {
+				got = append(got, r)
+			}
+		}
+		if len(got) != 1 || got[0].access != llWrite || got[0].optional {
+			t.Errorf("rules for %s = %+v, want one mandatory write rule", path, got)
+		}
+	}
+	for _, r := range rules {
+		if r.path == dir {
+			t.Errorf("rule %+v covers the log directory", r)
+		}
+		if r.access&unix.LANDLOCK_ACCESS_FS_MAKE_REG != 0 {
+			t.Errorf("rule %+v may create files", r)
+		}
+	}
+}
+
+// TestPrepareVMLog checks that the supervisor creates vm.log before
+// confinement as a regular file and leaves its content to the runner's own
+// truncating open.
+func TestPrepareVMLog(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := prepareVMLog(""); err != nil {
+		t.Fatalf("empty path: %v", err)
+	}
+
+	t.Run("creates a private regular file", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(dir, "new.log")
+		if err := prepareVMLog(path); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Mode().IsRegular() || st.Mode().Perm() != 0o600 {
+			t.Fatalf("mode = %v, want regular 0600", st.Mode())
+		}
+	})
+
+	t.Run("keeps an existing log", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(dir, "old.log")
+		if err := os.WriteFile(path, []byte("previous run"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := prepareVMLog(path); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path) //nolint:gosec // G304: test temp dir
+		if err != nil || string(got) != "previous run" {
+			t.Fatalf("content = %q, %v; want it left for the runner to truncate", got, err)
+		}
+	})
+
+	t.Run("rejects a symlink", func(t *testing.T) {
+		t.Parallel()
+		target := filepath.Join(dir, "target")
+		if err := os.WriteFile(target, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "link.log")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := prepareVMLog(link); err == nil {
+			t.Fatal("followed a symlink")
+		}
+	})
+
+	t.Run("rejects a non-regular file", func(t *testing.T) {
+		t.Parallel()
+		pipe := filepath.Join(dir, "fifo.log")
+		if err := unix.Mkfifo(pipe, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := prepareVMLog(pipe); err == nil {
+			t.Fatal("accepted a FIFO")
+		}
+	})
 }
 
 // TestConfinedSpawnerRejectsVsockPorts checks that jailoc's Linux VMM spawner

@@ -123,7 +123,7 @@ homebrew_casks:
     commit_msg_template: "chore(jailoc): update to {{ .Tag }}"
     caveats: |
       On Linux, jailoc needs read-write access to /dev/kvm and a kernel with
-      Landlock ABI 2+ (Linux 5.19+). Any "Landlock ABI 10" warning above comes
+      Landlock ABI 3+ (Linux 6.2+). Any "Landlock ABI 10" warning above comes
       from Homebrew's own unpack sandbox and does not affect jailoc.
       Docker is optional and only used to build images.
     hooks:
