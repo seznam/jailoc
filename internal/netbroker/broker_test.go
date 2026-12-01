@@ -55,6 +55,9 @@ func fakeGuest(t *testing.T, ctx context.Context, sock string) *stack.Stack {
 	return fakeGuestMTU(t, ctx, sock, 1500)
 }
 
+// fakeGuestQueue is the frame queue of the fake guest's NIC, see fakeGuestMTU.
+const fakeGuestQueue = 1 << 14
+
 // fakeGuestMTU is fakeGuest with an interface MTU.
 func fakeGuestMTU(t *testing.T, ctx context.Context, sock string, mtu uint32) *stack.Stack {
 	t.Helper()
@@ -63,7 +66,13 @@ func fakeGuestMTU(t *testing.T, ctx context.Context, sock string, mtu uint32) *s
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
 	t.Cleanup(s.Close)
-	link := channel.New(256, mtu+14, tcpip.LinkAddress("\x02\x00\x00\x00\x00\x02"))
+	// The link drops a frame when its queue is full, and the queue fills while
+	// the socket write below waits for the broker. A real guest NIC holds the
+	// guest back instead, so the queue is larger than the frames TCP can have
+	// in flight: tcp.MaxBufferSize (4 MiB) at MTU 1500 is under 3000 segments
+	// per connection. With 256 the guest lost tens of frames per megabyte and
+	// sometimes backed off retransmitting for longer than a test waits.
+	link := channel.New(fakeGuestQueue, mtu+14, tcpip.LinkAddress("\x02\x00\x00\x00\x00\x02"))
 	if err := s.CreateNIC(1, ethernet.New(link)); err != nil {
 		t.Fatalf("guest nic: %s", err)
 	}
