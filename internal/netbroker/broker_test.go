@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -132,33 +133,58 @@ func fakeGuestMTU(t *testing.T, ctx context.Context, sock string, mtu uint32) *s
 	return s
 }
 
+// freePort hands out ports from this window, below the default ephemeral
+// ranges of Linux (32768-60999) and macOS (49152-65535). A port the kernel
+// picked for a :0 bind is free only until the next :0 bind in this or any
+// other test process gets it too; the kernel does not pick ports in the
+// window, so between the probe in freePort and the bind in the test only
+// sockets bound to an explicit port compete for them.
+const (
+	freePortFirst = 20000
+	freePortLast  = 31999
+)
+
 var (
 	usedPortsMu sync.Mutex
 	usedPorts   = map[uint16]bool{}
+	// nextPort starts at an offset of the process so test processes that run
+	// at the same time probe different ports first.
+	nextPort = freePortFirst + os.Getpid()%(freePortLast-freePortFirst+1)
 )
 
+// freePort returns a host loopback TCP port in the freePort window that no
+// socket holds and that no running test of this process got. The port is
+// handed out again once t ends; a socket the test left open makes the probe
+// skip it until it closes.
 func freePort(t *testing.T) uint16 {
 	t.Helper()
 	usedPortsMu.Lock()
 	defer usedPortsMu.Unlock()
-	var held []net.Listener
-	defer func() {
-		for _, l := range held {
-			_ = l.Close()
+	var lastErr error
+	for range freePortLast - freePortFirst + 1 {
+		p := uint16(nextPort) //nolint:gosec // G115: the window lies within uint16
+		if nextPort++; nextPort > freePortLast {
+			nextPort = freePortFirst
 		}
-	}()
-	for {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if usedPorts[p] {
+			continue
+		}
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(p))))
 		if err != nil {
-			t.Fatalf("listen: %v", err)
+			lastErr = err
+			continue
 		}
-		held = append(held, l)
-		p := uint16(l.Addr().(*net.TCPAddr).Port) //nolint:gosec // test port
-		if !usedPorts[p] {
-			usedPorts[p] = true
-			return p
-		}
+		_ = l.Close()
+		usedPorts[p] = true
+		t.Cleanup(func() {
+			usedPortsMu.Lock()
+			defer usedPortsMu.Unlock()
+			delete(usedPorts, p)
+		})
+		return p
 	}
+	t.Fatalf("no free port in %d-%d: %v", freePortFirst, freePortLast, lastErr)
+	return 0
 }
 
 func TestBrokerEndToEnd(t *testing.T) {

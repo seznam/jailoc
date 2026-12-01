@@ -160,8 +160,12 @@ CONFIG
 # run_dockerd runs dockerd until it exits and logs why. The supervisor
 # requests a clean stop by creating $CONTROL/shutdown: dockerd then gets
 # SIGTERM, and SIGKILL after STOP_TICKS tenths of a second.
+# --allow-direct-routing stops dockerd from adding a per-container "DROP DIRECT
+# ACCESS" rule: nothing outside this VM can route to its bridge, and with the
+# nftables backend a stale rule for a reused container address fails the
+# next RUN step with "rule exists".
 run_dockerd() {
-	dockerd --config-file "$DAEMON_CONFIG" --data-root "$DATA_DIR" --firewall-backend=nftables \
+	dockerd --config-file "$DAEMON_CONFIG" --data-root "$DATA_DIR" --firewall-backend=nftables --allow-direct-routing \
 		-H unix:///var/run/docker.sock -G "$AGENT_GID" \
 		-H "tcp://$GUEST:$DOCKER_PORT" --tls=false &
 	pid=$!

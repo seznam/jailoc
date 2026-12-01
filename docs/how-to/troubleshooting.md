@@ -304,7 +304,14 @@ keep build inputs out of read-write shares: share directories without them, moun
 - stop the running workspace named in the error with `jailoc down <workspace>`.
 - if a builder is named, wait for its build to finish and its VM to stop before retrying.
 
-If the error names two nested read-write shares instead of a build input, change the share paths so one does not sit inside the other, make one read-only, or stop the other workspace before starting this one.
+If the error names two nested read-write shares instead of a build input, it ends with a hint for that case:
+
+```text
+workspace "p": the read-write share /home/u/src/p of workspace "p" lies in the read-write share /home/u/src of workspace "src" and can be moved by that workspace
+keep the read-write shares of different workspaces apart: share directories that do not lie in or run through another workspace's read-write share, mount one of them read-only, or stop the other workspace with `jailoc down <workspace>` before starting this one
+```
+
+Change the share paths so one does not sit inside the other, make one read-only, or stop the other workspace before starting this one.
 
 If the error names a VM state directory, keep read-write shares outside that directory and off any symbolic links or replaceable directories on its path. If the writable export is jailoc-managed, move the state path off that export instead. If the export belongs to a running workspace, stop it with `jailoc down <workspace>` before retrying.
 
