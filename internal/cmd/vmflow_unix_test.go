@@ -1528,3 +1528,104 @@ func TestDownVMPurgeDeletesWhenBuilderGone(t *testing.T) {
 		t.Errorf("state directory after purge: %v, want it deleted", err)
 	}
 }
+
+func TestDownVMPurgeDeletesWorkspaceHostFiles(t *testing.T) {
+	tests := []struct {
+		name string
+		// configDir returns the directory of the active configuration file
+		// for the temporary home.
+		configDir func(t *testing.T, home string) string
+	}{
+		{
+			name: "default config dir",
+			configDir: func(_ *testing.T, home string) string {
+				return filepath.Join(home, ".config", "jailoc")
+			},
+		},
+		{
+			name: "custom config file",
+			configDir: func(t *testing.T, home string) string {
+				dir := filepath.Join(home, "elsewhere")
+				t.Setenv(config.PathEnv, filepath.Join(dir, "jailoc.toml"))
+				return dir
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			configDir := tc.configDir(t, home)
+			ws := &workspace.Resolved{Name: "app"}
+
+			write := func(path string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stateDir := vmStateDir(ws.Name)
+			purged := []string{
+				filepath.Join(stateDir, "state.img"),
+				filepath.Join(workspaceCacheDir(ws.Name), "tui-container.json"),
+				filepath.Join(workspaceCacheDir(ws.Name), "tui-plugin", "index.js"),
+				filepath.Join(configDir, "workspaces", ws.Name, caBundleFilename),
+			}
+			kept := []string{
+				vmStateDir(ws.Name) + ".secret-cache.lock",
+				vmStateDir(ws.Name) + ".secret-cache.gen",
+				filepath.Join(configDir, "jailoc.toml"),
+				filepath.Join(configDir, "config.toml"),
+				filepath.Join(configDir, "workspaces", "other", caBundleFilename),
+				filepath.Join(workspaceCacheDir("other"), "tui-container.json"),
+				filepath.Join(vmStateDir("other"), "state.img"),
+				filepath.Join(jailocCacheDir(), "jailoc.log"),
+			}
+			for _, p := range slices.Concat(purged, kept) {
+				write(p)
+			}
+			if err := os.WriteFile(vmStateDir(ws.Name)+".secret-cache.gen", []byte("1"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			genBefore, err := secretCacheGeneration(ws.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A read-only directory, as the guest data tree can leave.
+			if err := os.Chmod(filepath.Join(workspaceCacheDir(ws.Name), "tui-plugin"), 0o500); err != nil { //nolint:gosec // G302: read-only directory, the purge must still delete it
+				t.Fatal(err)
+			}
+
+			if err := downVM(context.Background(), ws, true); err != nil {
+				t.Fatalf("downVM(purge) = %v, want nil", err)
+			}
+			for _, p := range purged {
+				if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s after purge: %v, want it deleted", p, err)
+				}
+			}
+			for _, dir := range []string{stateDir, workspaceCacheDir(ws.Name), filepath.Join(configDir, "workspaces", ws.Name)} {
+				if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s after purge: %v, want it deleted", dir, err)
+				}
+			}
+			for _, p := range kept {
+				if _, err := os.Stat(p); err != nil {
+					t.Errorf("%s after purge: %v, want it kept", p, err)
+				}
+			}
+			// The generation file survives, so a command started before the
+			// purge still sees an older generation.
+			genAfter, err := secretCacheGeneration(ws.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if genAfter <= genBefore {
+				t.Errorf("secret cache generation after purge = %d, want more than %d", genAfter, genBefore)
+			}
+		})
+	}
+}
