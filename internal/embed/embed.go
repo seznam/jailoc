@@ -15,6 +15,9 @@ var desktopLayerBytes []byte
 //go:embed assets/selkies-clipboard.py
 var selkiesClipboardPatch string
 
+//go:embed assets/desktop-icon.png
+var desktopIconPNG []byte
+
 //go:embed assets/tui-opencode1.js
 var tuiPluginOpenCode1JS []byte
 
@@ -43,6 +46,9 @@ func DesktopLayer() []byte { return desktopLayerBytes }
 
 // SelkiesClipboardPatch adapts the bundled clipboard codec to the proxy CSP.
 func SelkiesClipboardPatch() string { return selkiesClipboardPatch }
+
+// DesktopIcon returns the 512x512 PNG jailoc icon of the desktop web app.
+func DesktopIcon() []byte { return desktopIconPNG }
 
 // TUIPluginOpenCode1JS returns the embedded TUI plugin JavaScript for
 // OpenCode 1.
