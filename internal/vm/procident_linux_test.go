@@ -2,29 +2,112 @@
 
 package vm
 
-import "testing"
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"strconv"
+	"testing"
+	"time"
+)
 
-func TestStatStartTime(t *testing.T) {
+func TestParseStat(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name    string
-		stat    string
-		want    string
-		wantErr bool
+		name      string
+		stat      string
+		wantState string
+		wantStart string
+		wantErr   bool
 	}{
-		{"plain", "42 (sleep) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 987654 1000 100 18446744073709551615", "987654", false},
-		{"name with spaces and parentheses", "42 (a) b (c) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 555 1000 100 1", "555", false},
-		{"no name", "42 S 1", "", true},
-		{"too few fields", "42 (x) S 1 2", "", true},
-		{"start time not a number", "42 (x) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 abc 1000 100 1", "", true},
+		{"plain", "42 (sleep) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 987654 1000 100 18446744073709551615", "S", "987654", false},
+		{"zombie", "42 (true) Z 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 987654 0 0 18446744073709551615", "Z", "987654", false},
+		{"name with spaces and parentheses", "42 (a) b (c) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 555 1000 100 1", "S", "555", false},
+		{"no name", "42 S 1", "", "", true},
+		{"too few fields", "42 (x) S 1 2", "", "", true},
+		{"start time not a number", "42 (x) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 abc 1000 100 1", "", "", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := statStartTime([]byte(tt.stat))
-			if (err != nil) != tt.wantErr || got != tt.want {
-				t.Errorf("statStartTime() = %q, %v; want %q (error %v)", got, err, tt.want, tt.wantErr)
+			state, start, err := parseStat([]byte(tt.stat))
+			if (err != nil) != tt.wantErr || state != tt.wantState || start != tt.wantStart {
+				t.Errorf("parseStat() = %q, %q, %v; want %q, %q (error %v)", state, start, err, tt.wantState, tt.wantStart, tt.wantErr)
 			}
 		})
+	}
+}
+
+// waitZombie waits until the kernel reports pid, a child nobody reaps, as a
+// zombie: exited, but still in the process table.
+func waitZombie(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if err != nil {
+			t.Fatalf("read stat of child: %v", err)
+		}
+		if state, _, err := parseStat(stat); err == nil && state == "Z" {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("child %d did not become a zombie", pid)
+}
+
+// An exited process that nobody has reaped yet still answers kill(pid, 0),
+// but holds nothing: its executable link is gone, and with it everything the
+// runner served.
+func TestZombieIsNotLive(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start true: %v", err)
+	}
+	t.Cleanup(func() { _ = cmd.Wait() })
+	pid := cmd.Process.Pid
+	waitZombie(t, pid)
+	if !pidExists(pid) {
+		t.Fatalf("kill(%d, 0) failed for a zombie: the premise of this test does not hold", pid)
+	}
+	if _, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe"); err == nil {
+		t.Fatalf("zombie %d still has an executable link", pid)
+	}
+	if _, err := processIdentity(pid); !errors.Is(err, errProcessGone) {
+		t.Errorf("processIdentity(zombie) error = %v, want %v", err, errProcessGone)
+	}
+	for _, identity := range []string{"", "linux:boot:" + strconv.Itoa(pid) + ":1"} {
+		live, err := processLive(pid, identity)
+		if err != nil || live {
+			t.Errorf("processLive(zombie, %q) = %v, %v; want false", identity, live, err)
+		}
+	}
+}
+
+// A runner that exited but is not reaped is no runner: the earlier VM is gone
+// as soon as the kernel has released what the process held.
+func TestRunnerAliveZombieRunner(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	t.Cleanup(func() { _ = cmd.Wait() })
+	pid := cmd.Process.Pid
+	dir := t.TempDir()
+	writeRunnerState(t, dir, true, pid)
+	if err := recordRunnerIdentity(microVMDataDir(dir), pid); err != nil {
+		t.Fatal(err)
+	}
+	if alive, err := RunnerAlive(dir); err != nil || !alive {
+		t.Fatalf("RunnerAlive() with a live runner = %v, %v; want true", alive, err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	waitZombie(t, pid)
+	if alive, err := RunnerAlive(dir); err != nil || alive {
+		t.Errorf("RunnerAlive() with an unreaped runner = %v, %v; want false", alive, err)
 	}
 }

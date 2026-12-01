@@ -10,6 +10,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// statZombie is SZOMB of <sys/proc.h>: the process has exited and is not
+// reaped yet. It holds nothing any more, so it counts as gone.
+const statZombie = 5
+
 // processIdentity is the start time of the process the kernel keeps in its
 // process table (kinfo_proc.p_starttime). It is fixed for the life of a
 // process, independent of its name and of later wall-clock steps.
@@ -23,7 +27,7 @@ func processIdentity(pid int) (string, error) {
 		}
 		return "", fmt.Errorf("sysctl kern.proc.pid: %w", err)
 	}
-	if int(ki.Proc.P_pid) != pid {
+	if int(ki.Proc.P_pid) != pid || ki.Proc.P_stat == statZombie {
 		return "", errProcessGone
 	}
 	tv := ki.Proc.P_starttime

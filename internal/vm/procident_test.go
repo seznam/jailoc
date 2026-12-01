@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stacklok/go-microvm/runner"
 	"github.com/stacklok/go-microvm/state"
@@ -483,3 +484,63 @@ func TestIdentitySpawnerRefusesWithoutIntent(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+func TestWaitProcessGone(t *testing.T) {
+	t.Parallel()
+	live := liveChild(t)
+	liveID, err := processIdentity(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfID, err := processIdentity(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name     string
+		pid      int
+		identity string
+		wantErr  bool
+	}{
+		{"live process", live, liveID, true},
+		{"live legacy process", live, "", true},
+		{"exited process", exitedPID(t), liveID, false},
+		{"PID of another process", live, selfID, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := waitProcessGone(tt.pid, tt.identity, 30*time.Millisecond)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("waitProcessGone() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// The wait returns once the process goes away, long before its bound.
+func TestWaitProcessGoneObservesExit(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	id, err := processIdentity(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- waitProcessGone(cmd.Process.Pid, id, time.Minute) }()
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("waitProcessGone() = %v, want nil", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("waitProcessGone did not return after the process exited")
+	}
+}

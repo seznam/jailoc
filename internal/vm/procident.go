@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/stacklok/go-microvm/runner"
 	"github.com/stacklok/go-microvm/state"
@@ -43,23 +44,43 @@ func pidExists(pid int) bool {
 
 // processLive reports whether pid is still the process that recorded
 // identity. An empty identity is a legacy record: any process with the PID
-// counts. An error means the process exists but could not be inspected;
-// callers must not treat it as dead.
+// counts. A process that has exited but is not reaped yet counts for neither
+// (processIdentity). An error means the process exists but could not be
+// inspected; callers must not treat it as dead.
 func processLive(pid int, identity string) (bool, error) {
 	if !pidExists(pid) {
 		return false, nil
-	}
-	if identity == "" {
-		return true, nil
 	}
 	current, err := processIdentity(pid)
 	switch {
 	case errors.Is(err, errProcessGone):
 		return false, nil
+	case err != nil && identity == "":
+		return true, nil
 	case err != nil:
 		return false, fmt.Errorf("inspect process %d: %w", pid, err)
 	}
-	return current == identity, nil
+	return identity == "" || current == identity, nil
+}
+
+// waitProcessGone waits up to d until pid is no longer the process that
+// recorded identity, and fails when it still is. An error that keeps the
+// process from being inspected fails the wait at once.
+func waitProcessGone(pid int, identity string, d time.Duration) error {
+	deadline := time.Now().Add(d)
+	for {
+		live, err := processLive(pid, identity)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("process %d still runs %s after it was told to stop", pid, d)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // SupervisorAlive reports whether the supervisor that wrote st still runs.

@@ -39,6 +39,11 @@ func tmpDiskSize(spec Spec) int64 {
 	return 0
 }
 
+// dockerDisk is the Docker data disk of a workspace or builder VM.
+func dockerDisk(stateDir string) microvm.Disk {
+	return microvm.Disk{ID: "docker", HostPath: diskPath(stateDir)}
+}
+
 // workspaceDisks lists the virtio-blk disks of a workspace VM in attach
 // order, which is the order of the guest's /dev/vdX names (go-microvm and the
 // runner keep the order of WithDisks): the Docker disk first, so it stays
@@ -47,7 +52,7 @@ func tmpDiskSize(spec Spec) int64 {
 func workspaceDisks(spec Spec) []microvm.Disk {
 	var disks []microvm.Disk
 	if spec.Docker {
-		disks = append(disks, microvm.Disk{ID: "docker", HostPath: diskPath(spec.StateDir)})
+		disks = append(disks, dockerDisk(spec.StateDir))
 	}
 	if tmpOnDisk(spec) {
 		disks = append(disks, tmpDiskDevice(spec))

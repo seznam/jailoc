@@ -645,7 +645,7 @@ func builderOptions(spec Spec, redactor *consoleRedactor) ([]microvm.Option, err
 		return nil, err
 	}
 	opts := append(commonOptions(spec, redactor),
-		microvm.WithDisks(microvm.Disk{ID: "docker", HostPath: diskPath(spec.StateDir)}),
+		microvm.WithDisks(builderDisks(spec)...),
 		microvm.WithVirtioFS(mounts...),
 		microvm.WithInitOverride("/bin/sh", "/jailoc-init.sh"),
 		microvm.WithRootFSHook(func(rootfs string, _ *image.OCIConfig) error {
@@ -804,6 +804,10 @@ const stopGrace = 30 * time.Second
 // dockerd, sync and unmount the data disk before the VM is stopped hard.
 const guestShutdownWait = 20 * time.Second
 
+// runnerExitWait bounds how long Stop waits for the runner process to be gone
+// after go-microvm has stopped it (SIGKILL included).
+const runnerExitWait = 10 * time.Second
+
 // GuestDataDir is the per-VM directory shared read-write with the guest
 // (the workspace VM mounts all of it, the builder only its control
 // directory). The guest can change anything inside it, so the host only
@@ -862,6 +866,10 @@ const (
 )
 
 func controlDir(stateDir string) string { return filepath.Join(GuestDataDir(stateDir), ControlName) }
+
+// BuilderControlDir is the only part of its guest data directory that the
+// builder VM in stateDir shares with the guest, read-write.
+func BuilderControlDir(stateDir string) string { return controlDir(stateDir) }
 
 // WriteControl writes name into the control directory atomically and nudges
 // the guest SSH listener so jailoc-guest wakes from its control loop at once.
@@ -1039,5 +1047,23 @@ func (h vmHandle) Stop(ctx context.Context) error {
 			cancel()
 		}
 	}
-	return h.vm.Stop(ctx)
+	// go-microvm stops waiting for the runner as soon as its executable can
+	// no longer be read, which happens early in the exit of a process: its
+	// memory is released first, while it still holds the shares and the
+	// virtio-fs connections. Wait for the process itself, so that a supervisor
+	// that is gone means a runner that is gone.
+	rec, recErr := readRunnerRecord(microVMDataDir(h.stateDir))
+	if err := h.vm.Stop(ctx); err != nil {
+		return err
+	}
+	if recErr != nil {
+		return fmt.Errorf("read runner identity: %w", recErr)
+	}
+	if rec == nil {
+		return nil
+	}
+	if err := waitProcessGone(rec.PID, rec.Identity, runnerExitWait); err != nil {
+		return fmt.Errorf("wait for the VM runner to exit: %w", err)
+	}
+	return nil
 }
