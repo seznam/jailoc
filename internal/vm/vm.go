@@ -831,6 +831,12 @@ func BootRootDir(stateDir string) string {
 // what it binds read-only.
 func GuestReadOnlyDir(stateDir string) string { return filepath.Join(stateDir, "guest-ro") }
 
+// DesktopFramesDir is the per-VM directory a desktop workspace VM shares
+// with a DAX window at guest.DesktopFramesDir: the guest maps its files
+// straight from host memory, so a host process mapping the same file sees
+// frames written in the guest without a copy.
+func DesktopFramesDir(stateDir string) string { return filepath.Join(stateDir, "frames") }
+
 // OpenGuestData creates the guest data directory if needed and opens it as
 // an os.Root.
 func OpenGuestData(stateDir string) (*os.Root, error) {

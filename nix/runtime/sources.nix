@@ -10,7 +10,7 @@
 }: let
   goMicrovmOwner = "thejoeejoee";
   goMicrovmRepo = "go-microvm";
-  goMicrovmRev = "e0fa2a88b1cb7806673c0596e0e9f3f54084a43d";
+  goMicrovmRev = "33322aa87c4fe65ea6ff40d8d63da1734adb4748";
 
   libkrunVersion = "1.19.7";
   libkrunfwVersion = "5.6.2";
@@ -60,7 +60,7 @@
         owner = goMicrovmOwner;
         repo = goMicrovmRepo;
         rev = goMicrovmRev;
-        hash = "sha256-+HKeh1zETZ2Y6kEMCwpy7BIE5kNWPKonkWOWQBbW5sw=";
+        hash = "sha256-zQ+Ny3xlLpXO9PLaYsyjNzXSX8gjIsLY/aJthSqPGxU=";
       };
 in {
   goMicrovm = {

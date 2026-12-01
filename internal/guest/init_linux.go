@@ -312,7 +312,7 @@ func mountShare(logger *slog.Logger, s Share, acct account, mapper *idmapper) er
 	}
 	var err error
 	for range mountRetries {
-		if err = mapper.mountShare(s.Tag, s.GuestPath, s.ReadOnly); err == nil {
+		if err = mapper.mountShare(s); err == nil {
 			break
 		}
 		time.Sleep(250 * time.Millisecond)
@@ -320,7 +320,7 @@ func mountShare(logger *slog.Logger, s Share, acct account, mapper *idmapper) er
 	if err != nil {
 		return fmt.Errorf("mount share %s on %s: %w", s.Tag, s.GuestPath, err)
 	}
-	logger.Info("mounted share", "path", s.GuestPath, "read_only", s.ReadOnly)
+	logger.Info("mounted share", "path", s.GuestPath, "read_only", s.ReadOnly, "dax", s.DAX)
 	return nil
 }
 

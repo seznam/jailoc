@@ -69,13 +69,17 @@ func TestSpecMaxShares(t *testing.T) {
 		{"disk tmp", Spec{Guest: diskTmp}},
 		{"state and cache", Spec{StateDisk: true, CacheDisk: true}},
 		{"all disks", Spec{Docker: true, Guest: diskTmp, StateDisk: true, CacheDisk: true}},
+		{"desktop frames share", Spec{Guest: &guest.Config{Desktop: &guest.Desktop{}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			want := virtioIRQs[runtime.GOARCH] - fixedDevices - len(workspaceDisks(tt.spec))
+			if desktopFrames(tt.spec) {
+				want--
+			}
 			if got := SpecMaxShares(tt.spec); got != want {
-				t.Errorf("SpecMaxShares = %d, want %d (one share less per attached disk)", got, want)
+				t.Errorf("SpecMaxShares = %d, want %d (one share less per attached disk and for the desktop frames share)", got, want)
 			}
 		})
 	}
