@@ -340,58 +340,68 @@ func BuildOverlayImage(ctx context.Context, base string, ws workspace.Resolved, 
 	return overlayTag, nil
 }
 
-// BuildAgentImage installs the pinned npm package or release binary of
-// harness h on top of base and returns the tag of the result.
-// The optional trailing ca is the CA bundle forwarded into the build; see
-// optionalBuildCA.
-func BuildAgentImage(ctx context.Context, base string, h agent.Harness, cas ...*BuildCA) (string, error) {
-	ca, err := optionalBuildCA(cas)
-	if err != nil {
-		return "", fmt.Errorf("build agent image: %w", err)
-	}
-	label := fmt.Sprintf("%s %s", h.Title, h.Version)
-	if h.Release != nil {
-		r, err := resolveRelease(ctx, githubAPI, *h.Release, h.Version, ca)
-		if err != nil {
-			return "", fmt.Errorf("resolve the %s release: %w", label, err)
-		}
-		h.Release = &r
-	}
-	return buildLayerImage(ctx, base, "jailoc-agent-"+h.Name, label, proxyBuildArgs(), func(user string) []byte {
-		return agentDockerfile(h, user)
-	}, ca)
+// WorkspaceLayers selects what jailoc installs on top of the workspace image.
+type WorkspaceLayers struct {
+	// Docker adds Docker CE, buildx, compose and nftables. The stage that
+	// downloads Docker gets its apt packages from the Ubuntu archive mirror
+	// UbuntuMirror, DefaultUbuntuMirror when it is empty.
+	Docker       bool
+	UbuntuMirror string
+	// Desktop adds Xvfb, Openbox, xterm and the checksum-verified Selkies
+	// package. The base image must be Debian 12 or 13, or Ubuntu 24.04 or
+	// 26.04. Its apt steps run in the base image, so they use the mirror
+	// already set there.
+	Desktop bool
+	// Agent, when set, is the harness whose pinned npm package or release
+	// binary is installed.
+	Agent *agent.Harness
 }
 
-// BuildDockerImage adds the embedded Docker layer (Docker CE, buildx,
-// compose, nftables) on top of base and returns the tag of the result. The
-// stage that downloads Docker gets its apt packages from the Ubuntu archive
-// mirror, DefaultUbuntuMirror when it is empty. The optional trailing ca is the
+// label names what l installs, for the build progress output.
+func (l WorkspaceLayers) label() string {
+	var parts []string
+	if l.Docker {
+		parts = append(parts, "Docker")
+	}
+	if l.Desktop {
+		parts = append(parts, "the desktop")
+	}
+	if l.Agent != nil {
+		parts = append(parts, l.Agent.Title+" "+l.Agent.Version)
+	}
+	if len(parts) < 2 {
+		return strings.Join(parts, "")
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
+}
+
+// BuildWorkspaceLayers installs l on top of base in a single build and
+// returns the tag of the result, or base when l installs nothing. BuildKit
+// downloads Docker while it installs the rest. The optional trailing ca is the
 // CA bundle forwarded into the build; see optionalBuildCA.
-func BuildDockerImage(ctx context.Context, base, mirror string, cas ...*BuildCA) (string, error) {
+func BuildWorkspaceLayers(ctx context.Context, base string, l WorkspaceLayers, cas ...*BuildCA) (string, error) {
 	ca, err := optionalBuildCA(cas)
 	if err != nil {
-		return "", fmt.Errorf("build Docker image: %w", err)
+		return "", fmt.Errorf("build workspace layers: %w", err)
+	}
+	if !l.Docker && !l.Desktop && l.Agent == nil {
+		return base, nil
 	}
 	buildArgs := proxyBuildArgs()
-	setUbuntuMirror(buildArgs, mirror)
-	return buildLayerImage(ctx, base, "jailoc-docker", "Docker", buildArgs, func(user string) []byte {
-		return dockerLayerDockerfile(embed.DockerLayer(), user)
-	}, ca)
-}
-
-// BuildDesktopImage adds the embedded desktop layer (Xvfb, Openbox, xterm and
-// the checksum-verified Selkies package) on top of base and returns the tag of
-// the result. The base image must be Debian 12 or 13, or Ubuntu 24.04 or 26.04.
-// The layer runs apt in base, so it uses the Ubuntu archive mirror already set
-// in the embedded base image and takes no mirror of its own. The optional
-// trailing ca is the CA bundle forwarded into the build; see optionalBuildCA.
-func BuildDesktopImage(ctx context.Context, base string, cas ...*BuildCA) (string, error) {
-	ca, err := optionalBuildCA(cas)
-	if err != nil {
-		return "", fmt.Errorf("build desktop image: %w", err)
+	if l.Docker {
+		setUbuntuMirror(buildArgs, l.UbuntuMirror)
 	}
-	return buildLayerImage(ctx, base, "jailoc-desktop", "desktop", proxyBuildArgs(), func(user string) []byte {
-		return desktopLayerDockerfile(embed.DesktopLayer(), embed.SelkiesClipboardPatch(), user)
+	if l.Agent != nil && l.Agent.Release != nil {
+		h := *l.Agent
+		r, err := resolveRelease(ctx, githubAPI, *h.Release, h.Version, ca)
+		if err != nil {
+			return "", fmt.Errorf("resolve the %s %s release: %w", h.Title, h.Version, err)
+		}
+		h.Release = &r
+		l.Agent = &h
+	}
+	return buildLayerImage(ctx, base, "jailoc-layers", l.label(), buildArgs, func(user string) []byte {
+		return layersDockerfile(l, user)
 	}, ca)
 }
 
@@ -484,78 +494,73 @@ func asRoot(user string) bool {
 // BuildKit check for an ARG without a valid default in FROM only adds noise.
 const layerHead = "# check=skip=InvalidDefaultArgInFrom\nARG BASE\n"
 
-// dockerLayerDockerfile appends to stages, which leave the Docker files in
-// /out of the docker stage, a final stage that copies them onto BASE and
-// installs nftables unless nft is present, as root, restoring the user.
-func dockerLayerDockerfile(stages []byte, user string) []byte {
+// layersDockerfile installs l on BASE as root, restoring the user, in one
+// build. The docker stage of the embedded Docker layer downloads Docker while
+// the steps on BASE run, so its files are copied in last.
+func layersDockerfile(l WorkspaceLayers, user string) []byte {
 	var b strings.Builder
 	b.WriteString(layerHead)
-	b.Write(stages)
-	b.WriteString("\nFROM ${BASE}\n")
+	if l.Docker {
+		b.Write(embed.DockerLayer())
+		b.WriteString("\n")
+	}
+	b.WriteString("FROM ${BASE}\n")
 	switchUser := asRoot(user)
 	if switchUser {
 		b.WriteString("USER root\n")
 	}
 	fmt.Fprintf(&b, "ARG %s\n", cleanCachesArg)
-	fmt.Fprintf(&b, "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n"+
-		"    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\\n"+
-		"    command -v nft >/dev/null || (apt-get update \\\n"+
-		"    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables \\\n"+
-		"    && if [ -n \"$%s\" ]; then apt-get clean && rm -rf /var/lib/apt/lists/*; fi)\n", cleanCachesArg)
-	b.WriteString("COPY --from=docker /out/bin/ /usr/local/bin/\n")
-	b.WriteString("COPY --from=docker /out/cli-plugins/ /usr/local/lib/docker/cli-plugins/\n")
+	if l.Docker {
+		b.WriteString(nftablesInstall)
+	}
+	if l.Desktop {
+		b.WriteString(desktopInstall(embed.DesktopLayer(), embed.SelkiesClipboardPatch()))
+	}
+	if l.Agent != nil {
+		b.WriteString(agentInstall(*l.Agent))
+	}
+	if l.Docker {
+		b.WriteString("COPY --from=docker /out/bin/ /usr/local/bin/\n")
+		b.WriteString("COPY --from=docker /out/cli-plugins/ /usr/local/lib/docker/cli-plugins/\n")
+	}
 	if switchUser {
 		fmt.Fprintf(&b, "USER %s\n", user)
 	}
 	return []byte(b.String())
 }
 
-// desktopLayerDockerfile runs run, the RUN fragment of the desktop layer, on
-// BASE as root, restoring the user.
-func desktopLayerDockerfile(run []byte, clipboardPatch, user string) []byte {
+// nftablesInstall installs nftables, the firewall backend of dockerd, unless
+// nft is present.
+const nftablesInstall = "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\\n" +
+	"    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \\\n" +
+	"    command -v nft >/dev/null || (apt-get update \\\n" +
+	"    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables \\\n" +
+	"    && if [ -n \"$" + cleanCachesArg + "\" ]; then apt-get clean && rm -rf /var/lib/apt/lists/*; fi)\n"
+
+// desktopInstall returns run, the RUN fragment of the desktop layer, followed
+// by the RUN that applies clipboardPatch to the Selkies web client.
+func desktopInstall(run []byte, clipboardPatch string) string {
 	var b strings.Builder
-	b.WriteString(layerHead + "FROM ${BASE}\n")
-	switchUser := asRoot(user)
-	if switchUser {
-		b.WriteString("USER root\n")
-	}
-	fmt.Fprintf(&b, "ARG %s\n", cleanCachesArg)
 	b.Write(run)
 	if !bytes.HasSuffix(run, []byte("\n")) {
 		b.WriteString("\n")
 	}
 	patch, _ := json.Marshal([3]string{"python3", "-c", clipboardPatch}) // strings always marshal
 	fmt.Fprintf(&b, "RUN %s\n", patch)
-	if switchUser {
-		fmt.Fprintf(&b, "USER %s\n", user)
-	}
-	return []byte(b.String())
+	return b.String()
 }
 
-// agentDockerfile installs h as root and restores the base image's user.
-func agentDockerfile(h agent.Harness, user string) []byte {
-	var b strings.Builder
-	b.WriteString(layerHead + "FROM ${BASE}\n")
-	switchUser := asRoot(user)
-	if switchUser {
-		b.WriteString("USER root\n")
-	}
+// agentInstall returns the RUN instruction that installs h.
+func agentInstall(h agent.Harness) string {
 	if h.Release != nil {
-		b.WriteString(releaseInstall(h.Binary, *h.Release))
-	} else {
-		// npm installs the pinned version without running curl | bash. npm
-		// 11 runs install scripts of global packages only when allowed;
-		// harnesses use them to set up their native binaries. The npm cache
-		// lives in a BuildKit cache mount; see forBuilder for the classic
-		// builder.
-		fmt.Fprintf(&b, "ARG %s\n", cleanCachesArg)
-		fmt.Fprintf(&b, "RUN --mount=type=cache,target=/root/.npm npm install -g --cache /root/.npm --allow-scripts='%s' '%s@%s' \\\n"+
-			"    && if [ -n \"$%s\" ]; then rm -rf /root/.npm; fi\n", h.Package, h.Package, h.Version, cleanCachesArg)
+		return releaseInstall(h.Binary, *h.Release)
 	}
-	if switchUser {
-		fmt.Fprintf(&b, "USER %s\n", user)
-	}
-	return []byte(b.String())
+	// npm installs the pinned version without running curl | bash. npm 11 runs
+	// install scripts of global packages only when allowed; harnesses use them
+	// to set up their native binaries. The npm cache lives in a BuildKit cache
+	// mount; see forBuilder for the classic builder.
+	return fmt.Sprintf("RUN --mount=type=cache,target=/root/.npm npm install -g --cache /root/.npm --allow-scripts='%s' '%s@%s' \\\n"+
+		"    && if [ -n \"$%s\" ]; then rm -rf /root/.npm; fi\n", h.Package, h.Package, h.Version, cleanCachesArg)
 }
 
 // releaseInstall returns the RUN instruction that downloads the asset of r

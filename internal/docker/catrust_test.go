@@ -617,9 +617,9 @@ func TestCAInjectEmbeddedDockerfiles(t *testing.T) {
 		user       string
 	}{
 		{"embedded base", embed.Dockerfile(), nil, ""},
-		{"docker layer", dockerLayerDockerfile(embed.DockerLayer(), "agent"), baseArgs, "agent"},
-		{"agent layer", agentDockerfile(claude, "agent"), baseArgs, "agent"},
-		{"agent layer root", agentDockerfile(claude, "root"), baseArgs, "root"},
+		{"docker layer", layersDockerfile(WorkspaceLayers{Docker: true}, "agent"), baseArgs, "agent"},
+		{"all layers", layersDockerfile(WorkspaceLayers{Docker: true, Desktop: true, Agent: &claude}, "agent"), baseArgs, "agent"},
+		{"agent layer root", layersDockerfile(WorkspaceLayers{Agent: &claude}, "root"), baseArgs, "root"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
