@@ -225,6 +225,45 @@ func TestFormatAgentExitErrorWithConfigFlag(t *testing.T) {
 	}
 }
 
+func TestSessionRecoveryCommands(t *testing.T) {
+	prev := configFlag
+	configFlag = "/tmp/my config.toml"
+	t.Cleanup(func() { configFlag = prev })
+
+	ws := &workspace.Resolved{Name: "szn"}
+	tests := []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{
+			name: "lost connection",
+			err:  lostSessionError(ws, "74d6ef", "/src/my proj"),
+			want: []string{
+				"`jailoc --config '/tmp/my config.toml' -w szn --attach 74d6ef`",
+				"`jailoc --config '/tmp/my config.toml' -w szn -c '/src/my proj'`",
+			},
+		},
+		{
+			name: "missing session",
+			err:  missingSessionError(ws, "f15714", "/src/proj"),
+			want: []string{
+				"`jailoc --config '/tmp/my config.toml' -w szn sessions`",
+				"`jailoc --config '/tmp/my config.toml' -w szn -c /src/proj`",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, w := range tt.want {
+				if !strings.Contains(tt.err.Error(), w) {
+					t.Errorf("error %q lacks command %s", tt.err, w)
+				}
+			}
+		})
+	}
+}
+
 func TestRelaySessionRemovesPluginNotifications(t *testing.T) {
 	const seq = "\x1b]777;jailoc-notify;completed\x07"
 	for _, tt := range []struct {
