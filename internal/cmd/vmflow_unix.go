@@ -43,9 +43,28 @@ const (
 // or the workspace's own with isolated_build.
 func builderStateDir(ws *workspace.Resolved) string {
 	if ws.IsolatedBuild {
-		return filepath.Join(vmStateDir(ws.Name), "builder")
+		return isolatedBuilderDir(vmStateDir(ws.Name))
 	}
-	return filepath.Join(vmRootDir(), "builder")
+	return sharedBuilderDir(vmRootDir())
+}
+
+// sharedBuilderDir is the state directory of the builder that all workspaces
+// without isolated_build share, under the VM root.
+func sharedBuilderDir(root string) string { return filepath.Join(root, "builder") }
+
+// isolatedBuilderDir is the state directory of the isolated builder of the
+// workspace whose state directory is stateDir. Purging the workspace deletes it
+// together with its start lock.
+func isolatedBuilderDir(stateDir string) string { return filepath.Join(stateDir, "builder") }
+
+// builderLabel names the builder of workspace, or the shared builder for an
+// empty workspace, in messages and as the name of its exports. It has spaces,
+// which no workspace name has, so it never names a workspace.
+func builderLabel(workspace string) string {
+	if workspace == "" {
+		return "shared image builder VM"
+	}
+	return "image builder VM for workspace " + workspace
 }
 
 // runUpVM builds the workspace image in a builder VM and boots it as the
@@ -178,7 +197,7 @@ func runUpVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved) (e
 	// shares. A VM that started during the build without seeing this start
 	// fails it here.
 	if err := withAdmissionLock(ctx, func() error {
-		if err := checkVMAdmission(cfg, ws, shares, vmRootDir()); err != nil {
+		if err := checkVMAdmission(cfg, ws, shares, vm.RunnerWritableFiles(spec), vmRootDir()); err != nil {
 			return err
 		}
 		if _, err := startSupervisor(ctx, spec, "VM for workspace "+ws.Name, startLock); err != nil {
@@ -243,12 +262,12 @@ func buildWorkspaceImage(ctx context.Context, cfg *config.Config, ws *workspace.
 	}
 
 	policy := []byte(`{}`)
-	label := "shared image builder VM"
+	label := builderLabel("")
 	if ws.IsolatedBuild {
 		if policy, err = vmBuilderPolicy(ctx, ws); err != nil {
 			return "", err
 		}
-		label = "image builder VM for workspace " + ws.Name
+		label = builderLabel(ws.Name)
 	}
 	// The builder VM reaches registries through the static defaults proxy
 	// only; the host Docker daemon above is not affected.
@@ -268,10 +287,6 @@ func buildWorkspaceImage(ctx context.Context, cfg *config.Config, ws *workspace.
 	if err != nil {
 		return "", err
 	}
-	caPath, err := writeBuilderCABundle(dir, builderCA)
-	if err != nil {
-		return "", err
-	}
 	spec := vm.Spec{
 		Kind:       vm.KindBuilder,
 		Workspace:  "builder",
@@ -287,8 +302,8 @@ func buildWorkspaceImage(ctx context.Context, cfg *config.Config, ws *workspace.
 		Broker:     []string{exe, "netbroker"},
 		// The builder restarts with each workspace's external bundle, so
 		// pulls behind a TLS-intercepting proxy work in the shared builder
-		// too. The digest restarts it when the bundle changes at the same path.
-		CABundle:       caPath,
+		// too. The digest restarts it when the bundle changes at the same path;
+		// the bundle itself is written once the start is admitted.
 		CABundleDigest: builderCA.Digest(),
 		UpstreamProxy:  upstream != nil,
 	}
@@ -296,7 +311,7 @@ func buildWorkspaceImage(ctx context.Context, cfg *config.Config, ws *workspace.
 		spec.Workspace = ws.Name + "-builder"
 	}
 	start := time.Now()
-	st, err := startSupervisor(ctx, spec, label, nil)
+	st, err := startBuilder(ctx, cfg, ws, &spec, label, builderCA)
 	if err != nil {
 		return "", fmt.Errorf("start image builder: %w", err)
 	}
@@ -327,6 +342,31 @@ func buildWorkspaceImage(ctx context.Context, cfg *config.Config, ws *workspace.
 		return "", builderPullError(err, label, ws.IsolatedBuild, vm.TrafficLog(dir))
 	}
 	return ref, err
+}
+
+// startBuilder boots the image builder VM of spec for the build of ws and
+// returns once it is ready. The caller holds the broad builder lock, which
+// serializes the builds that use this builder; it is taken before the
+// admission lock and never waited for below it. Under the admission lock the
+// start is admitted like that of a workspace VM (reserveBuilder), and the
+// detached supervisor inherits the start lock until it is ready
+// (startSupervisor). The CA bundle is written only after the admission: a
+// live earlier builder may still read it.
+func startBuilder(ctx context.Context, cfg *config.Config, ws *workspace.Resolved, spec *vm.Spec, label string, ca *docker.BuildCA) (*vm.State, error) {
+	var st *vm.State
+	err := withAdmissionLock(ctx, func() error {
+		lock, err := reserveBuilder(cfg, ws, *spec, label, vmRootDir())
+		if err != nil {
+			return err
+		}
+		defer func() { _ = lock.Close() }()
+		if spec.CABundle, err = writeBuilderCABundle(spec.StateDir, ca); err != nil {
+			return err
+		}
+		st, err = startSupervisor(ctx, *spec, label, lock)
+		return err
+	})
+	return st, err
 }
 
 func builderPullError(err error, label string, isolated bool, trafficLog string) error {
@@ -1077,10 +1117,14 @@ func downVM(ctx context.Context, ws *workspace.Resolved, purge bool) error {
 			return fmt.Errorf("workspace %q: %w", ws.Name, err)
 		}
 	}
-	if err := stopSupervisor(filepath.Join(stateDir, "builder")); err != nil {
+	builderDir := isolatedBuilderDir(stateDir)
+	if err := stopSupervisor(builderDir); err != nil {
 		return err
 	}
 	if purge {
+		if err := checkBuilderGone(builderDir, ws.Name); err != nil {
+			return err
+		}
 		if err := checkVMGone(stateDir, ws.Name); err != nil {
 			return err
 		}
@@ -1098,6 +1142,29 @@ func downVM(ctx context.Context, ws *workspace.Resolved, purge bool) error {
 	}
 	_, _ = color.New(color.FgGreen).Printf("Workspace %s stopped\n", ws.Name)
 	pruneBackgroundProxy()
+	return nil
+}
+
+// checkBuilderGone fails while the isolated builder of workspace name in
+// builderDir starts or runs, so a purge never deletes the tree of a builder
+// in use. A detached builder holds its inherited start lock from its spawn,
+// before it writes any state, so the lock is checked before the state; an
+// orphaned runner outlives its supervisor and shows only in the runner state.
+func checkBuilderGone(builderDir, name string) error {
+	held, err := startLockHeld(builderDir)
+	if err != nil {
+		return fmt.Errorf("isolated builder of workspace %q: %w", name, err)
+	}
+	if held {
+		return fmt.Errorf("the isolated builder of workspace %q is being started; wait for it to finish before purging", name)
+	}
+	alive, err := vmAlive(builderDir)
+	if err != nil {
+		return fmt.Errorf("isolated builder of workspace %q: %w", name, err)
+	}
+	if alive {
+		return fmt.Errorf("the isolated builder VM of workspace %q still runs; stop its processes before purging", name)
+	}
 	return nil
 }
 

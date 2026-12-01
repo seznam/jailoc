@@ -112,7 +112,7 @@ func reloadVMLocked(ctx context.Context, cfg *config.Config, ws *workspace.Resol
 		return fmt.Errorf("deliver secrets to workspace %q: %w", ws.Name, err)
 	}
 	_, _ = color.New(color.FgGreen).Printf("Workspace %s reloaded\n", ws.Name)
-	warnBuildInputExposure(os.Stderr, cfg, ws.Name, running.Shares, vmRootDir())
+	warnBuildInputExposure(os.Stderr, cfg, ws.Name, running, vmRootDir())
 	changed := restartOnlyChanges(running, want)
 	if len(changed) > 0 {
 		_, _ = color.New(color.FgYellow).Printf("Changes to %s apply after `jailoc restart %s` (this ends running sessions)\n", joinList(changed), ws.Name)

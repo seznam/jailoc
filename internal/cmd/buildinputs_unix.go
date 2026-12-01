@@ -19,6 +19,7 @@ import (
 	"github.com/fatih/color"
 	"github.com/seznam/jailoc/internal/config"
 	"github.com/seznam/jailoc/internal/docker"
+	"github.com/seznam/jailoc/internal/guest"
 	"github.com/seznam/jailoc/internal/vm"
 	"github.com/seznam/jailoc/internal/workspace"
 )
@@ -87,19 +88,61 @@ func effectiveBuildInputs(cfg *config.Config, ws *workspace.Resolved) ([]buildIn
 // workspaceShare is a share of the VM of a workspace. state is the state
 // directory of the VM for the exports it has without a share, the guest data
 // directory and the boot root, which jailoc and go-microvm create below it.
+// exactFile marks a path that names one writable regular file, such as the
+// runner log or a disk image the runner opens read-write: the guest changes
+// that file and its other hard links, not its parent directory or siblings.
 type workspaceShare struct {
 	workspace string
 	share     vm.Share
 	state     string
+	exactFile bool
 }
 
-// vmExports returns what the VM of workspace name in stateDir exports to its
-// guest: shares, the guest data directory and the root file system it boots
-// from, which the guest can change.
-func vmExports(name, stateDir string, shares []vm.Share) []workspaceShare {
-	return append(ownShares(name, shares),
-		workspaceShare{workspace: name, share: vm.Share{HostPath: vm.GuestDataDir(stateDir)}, state: stateDir},
+// workspaceExports returns what the VM of workspace name in stateDir exports
+// to its guest: shares, the guest data directory and the root file system it
+// boots from, which the guest can change, and the exact files its runner can
+// write (vm.RunnerWritableFiles): the disk images and the runner log, whose
+// content and other hard links the guest controls.
+func workspaceExports(name, stateDir string, shares []vm.Share, writableFiles []string) []workspaceShare {
+	return vmExports(name, stateDir, vm.GuestDataDir(stateDir), shares, writableFiles)
+}
+
+// builderExports is workspaceExports for an image builder VM, which shares
+// only its control directory of the guest data directory
+// (vm.BuilderControlDir). Its name, the label of the builder, has spaces, so
+// it is no workspace name and no two builders share one.
+func builderExports(label, stateDir string, shares []vm.Share, writableFiles []string) []workspaceShare {
+	return vmExports(label, stateDir, vm.BuilderControlDir(stateDir), shares, writableFiles)
+}
+
+// vmExports returns what the VM in stateDir exports to its guest: shares,
+// dataDir, the boot root and the runner files.
+func vmExports(name, stateDir, dataDir string, shares []vm.Share, writableFiles []string) []workspaceShare {
+	exports := append(ownShares(name, shares),
+		workspaceShare{workspace: name, share: vm.Share{HostPath: dataDir}, state: stateDir},
 		workspaceShare{workspace: name, share: vm.Share{HostPath: vm.BootRootDir(stateDir)}, state: stateDir})
+	for _, f := range writableFiles {
+		exports = append(exports, workspaceShare{workspace: name, share: vm.Share{HostPath: f}, state: stateDir, exactFile: true})
+	}
+	return exports
+}
+
+// plannedRunnerFiles are the runner files (vm.RunnerWritableFiles) of the VM
+// that ws and shares will boot, for the admission of a start before its image
+// is built and its spec exists. They follow workspaceSpec: the state and cache
+// disks workspaceStorageDisks selects, the tmp disk workspaceTmp asks for, and
+// the Docker disk that configureVMDocker adds exactly when enable_docker is on
+// (it fails the start otherwise).
+func plannedRunnerFiles(ws *workspace.Resolved, shares []vm.Share) []string {
+	stateDirs, cache := workspaceStorageDisks(ws, shares)
+	return vm.RunnerWritableFiles(vm.Spec{
+		Kind:      vm.KindWorkspace,
+		StateDir:  vmStateDir(ws.Name),
+		Docker:    ws.EnableDocker,
+		StateDisk: len(stateDirs) > 0,
+		CacheDisk: cache,
+		Guest:     &guest.Config{Tmp: workspaceTmp(ws)},
+	})
 }
 
 // ownShares are shares as the shares of workspace name.
@@ -287,7 +330,28 @@ func implicitAnchor(e workspaceShare, real string) (string, []string, error) {
 // covers), because the root is replaced when the VM boots and its identity,
 // as writableRoots sampled it, then no longer leads to it.
 func (r writableRoot) holds(p string) bool {
-	return inDir(p, r.real, r.info) || r.covers(p)
+	if r.export.exactFile {
+		return r.isFile(p)
+	}
+	return inDir(p, r.real, r.identity()) || r.covers(p)
+}
+
+// identity is the file info that tells the root from other directories. The
+// sample of an implicit root is stale once the boot replaces the root: the file
+// system may give its inode to a sibling created since, so the sample would
+// match that sibling. The root is stat'ed again (nil while it is missing, so
+// covers decides). An exact file is stat'ed again too, since a replaced file
+// has another inode and the runner or the guest may have created it since.
+// Other roots keep their sample.
+func (r writableRoot) identity() fs.FileInfo {
+	if r.anchor == "" && !r.export.exactFile {
+		return r.info
+	}
+	info, err := os.Stat(r.real)
+	if err != nil {
+		return nil
+	}
+	return info
 }
 
 // insideOf reports whether the root lies in the directory dir, whose identity
@@ -307,26 +371,11 @@ func (r writableRoot) insideOf(dir string, info fs.FileInfo) bool {
 // system has it now. An existing directory beside it, such as "home" in the
 // state directory, does not count. The scope is private VM state; roots that
 // are not implicit and paths that cannot lie in one keep the exact comparison.
+// Nothing lies below an exact file.
 func (r writableRoot) covers(p string) bool {
-	if r.anchor == "" {
+	c, rest, ok := r.belowAnchor(p)
+	if !ok || (r.export.exactFile && len(rest) > len(r.below)) {
 		return false
-	}
-	anchor, err := os.Stat(r.anchor)
-	if err != nil {
-		return false
-	}
-	var rest []string
-	c := p
-	for {
-		if info, err := os.Stat(c); err == nil && os.SameFile(info, anchor) {
-			break
-		}
-		parent := filepath.Dir(c)
-		if parent == c {
-			return false
-		}
-		rest = append([]string{filepath.Base(c)}, rest...)
-		c = parent
 	}
 	for i := range r.below {
 		if i == len(rest) {
@@ -336,8 +385,105 @@ func (r writableRoot) covers(p string) bool {
 		if err != nil {
 			return true
 		}
-		level, err := os.Stat(filepath.Join(r.anchor, filepath.Join(r.below[:i+1]...)))
-		if err != nil || !os.SameFile(cur, level) {
+		if !r.sameLevel(cur, i) {
+			return false
+		}
+	}
+	return true
+}
+
+// belowAnchor returns the closest ancestor of p, or p itself, that is the
+// anchor of the implicit root, with the names that lead from it to p. It
+// reports false for a root without anchor and a path outside the anchor.
+func (r writableRoot) belowAnchor(p string) (string, []string, bool) {
+	if r.anchor == "" {
+		return "", nil, false
+	}
+	anchor, err := os.Stat(r.anchor)
+	if err != nil {
+		return "", nil, false
+	}
+	var rest []string
+	c := p
+	for {
+		if info, err := os.Stat(c); err == nil && os.SameFile(info, anchor) {
+			return c, rest, true
+		}
+		parent := filepath.Dir(c)
+		if parent == c {
+			return "", nil, false
+		}
+		rest = append([]string{filepath.Base(c)}, rest...)
+		c = parent
+	}
+}
+
+// sameLevel reports whether cur is the directory of the root at level i of
+// the names below its anchor, as the file system has it now.
+func (r writableRoot) sameLevel(cur fs.FileInfo, i int) bool {
+	level, err := os.Stat(filepath.Join(r.anchor, filepath.Join(r.below[:i+1]...)))
+	return err == nil && os.SameFile(cur, level)
+}
+
+// isFile reports whether the path p, free of symbolic links, is the exact
+// file of the root: its path, or another name of its inode, which covers hard
+// links and the other spellings of a case-insensitive file system. Only the
+// file counts; its parent directory and its siblings do not. While the file
+// is missing, an implicit file below the state directory is also taken for
+// the path p when p could be its spelling (mayBeFile), because go-microvm or
+// the runner creates it later.
+func (r writableRoot) isFile(p string) bool {
+	if p == r.real {
+		return true
+	}
+	if info := r.identity(); info != nil {
+		pi, err := os.Stat(p)
+		return err == nil && os.SameFile(pi, info)
+	}
+	return r.mayBeFile(p)
+}
+
+// mayBeFile reports whether the path p, which has the depth of the missing
+// implicit exact file below the anchor, could become that file. The
+// directories of p that exist must be those of the file at their level. A
+// missing directory counts whatever its spelling, as in covers. The name of
+// the file itself is compared, because a sibling that differs in more than
+// case or normalization is no alias: names of ASCII letters fold exactly; a
+// non-ASCII name may be an alias, so it counts.
+func (r writableRoot) mayBeFile(p string) bool {
+	c, rest, ok := r.belowAnchor(p)
+	if !ok || len(rest) != len(r.below) {
+		return false
+	}
+	last := len(r.below) - 1
+	for i := range last {
+		cur, err := os.Stat(filepath.Join(c, filepath.Join(rest[:i+1]...)))
+		if err != nil {
+			break
+		}
+		if !r.sameLevel(cur, i) {
+			return false
+		}
+	}
+	// The file is missing, so a name that exists in the directory is another file.
+	if _, err := os.Lstat(p); err == nil {
+		return false
+	}
+	return mayAlias(rest[last], r.below[last])
+}
+
+// mayAlias reports whether the names a and b may be the same entry of a
+// case-insensitive file system.
+func mayAlias(a, b string) bool {
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	return !isASCII(a) || !isASCII(b)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
 			return false
 		}
 	}
@@ -364,12 +510,28 @@ func checkBuildInputs(owner string, inputs []buildInput, exports []workspaceShar
 		return err
 	}
 	// A hard link names a file on one device only.
+	// A directory export holds other names of any file with other hard links
+	// on its device, so a hard link names a file on one device only. An exact
+	// file exposes nothing but its own inode: its other hard links are the
+	// aliases, and other linked files on the device stay out of reach.
+	var dirs []writableRoot
+	var exact []fs.FileInfo
+	for _, r := range roots {
+		if !r.export.exactFile {
+			dirs = append(dirs, r)
+		} else if info := r.identity(); info != nil {
+			exact = append(exact, info)
+		}
+	}
 	exposedLink := func(info fs.FileInfo) bool {
+		if slices.ContainsFunc(exact, func(e fs.FileInfo) bool { return os.SameFile(e, info) }) {
+			return true
+		}
 		if !hardLinked(info) {
 			return false
 		}
 		dev, ok := fileDevice(info)
-		return !ok || slices.ContainsFunc(roots, func(r writableRoot) bool { return !r.hasDev || r.dev == dev })
+		return !ok || slices.ContainsFunc(dirs, func(r writableRoot) bool { return !r.hasDev || r.dev == dev })
 	}
 	var errs []error
 	for _, in := range inputs {
@@ -552,7 +714,8 @@ func contextHardLink(dir string, limit int, linked func(fs.FileInfo) bool) (stri
 const buildInputsRemedy = "keep build inputs out of read-write shares: share directories without them, mount them read-only, or use a prebuilt image"
 
 // admitVM checks under the admission lock that the VM of ws may start with
-// shares (checkVMAdmission) and records its shares and build inputs, so the
+// shares (checkVMAdmission) and records its shares, runner files and build
+// inputs, so the
 // checks of other workspaces see them while it builds, boots and runs. It
 // returns the start lock of ws, which marks the record as current, held until
 // the caller closes it; a second start of ws fails. The detached supervisor
@@ -564,13 +727,16 @@ func admitVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved, sh
 		if err != nil {
 			return err
 		}
-		if err := checkVMAdmission(cfg, ws, shares, vmRootDir()); err != nil {
+		// The final spec does not exist yet, so the runner files are the
+		// planned ones; they stay the reservation until the VM runs.
+		files := plannedRunnerFiles(ws, shares)
+		if err := checkVMAdmission(cfg, ws, shares, files, vmRootDir()); err != nil {
 			_ = lock.Close()
 			return err
 		}
 		inputs, err := effectiveBuildInputs(cfg, ws)
 		if err == nil {
-			err = writeAdmission(stateDir, shares, inputs)
+			err = writeAdmission(stateDir, shares, files, inputs)
 		}
 		if err != nil {
 			_ = lock.Close()
@@ -582,13 +748,14 @@ func admitVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved, sh
 	return startLock, err
 }
 
-// checkVMAdmission rejects starting the VM of ws with shares under root while
+// checkVMAdmission rejects starting the VM of ws with shares and runner files
+// writableFiles (vm.RunnerWritableFiles) under root while
 // the supervisor or the runner of an earlier VM of ws is alive
 // (checkEarlierVMGone), and when a read-write export exposes build inputs:
-// those of ws, to its exports or to those of a workspace VM running or
-// starting under root (checkBuildAdmission), or those of another configured
-// or starting workspace to its exports (checkShareExposure).
-func checkVMAdmission(cfg *config.Config, ws *workspace.Resolved, shares []vm.Share, root string) error {
+// those of ws, to its exports or to those of a workspace VM or image builder
+// VM running or starting under root (checkBuildAdmission), or those of another
+// configured or starting workspace to its exports (checkShareExposure).
+func checkVMAdmission(cfg *config.Config, ws *workspace.Resolved, shares []vm.Share, writableFiles []string, root string) error {
 	stateDir := filepath.Join(root, "workspaces", ws.Name)
 	if err := checkEarlierVMGone(stateDir); err != nil {
 		return fmt.Errorf("workspace %q: %w", ws.Name, err)
@@ -597,29 +764,110 @@ func checkVMAdmission(cfg *config.Config, ws *workspace.Resolved, shares []vm.Sh
 	if err != nil {
 		return fmt.Errorf("workspace %q: %w", ws.Name, err)
 	}
-	var liveExports []workspaceShare
-	for _, l := range live {
-		liveExports = append(liveExports, l.exports...)
-	}
-	exports := vmExports(ws.Name, stateDir, shares)
-	err = errors.Join(
-		checkBuildAdmission(cfg, ws, exports, live),
-		checkShareExposure(cfg, exports, ws.Name, live),
-		checkExportPaths(exports, liveExports),
-		checkExportPaths(liveExports, exports),
-	)
+	exports := workspaceExports(ws.Name, stateDir, shares, writableFiles)
+	err = errors.Join(checkBuildAdmission(cfg, ws, exports, live), checkLiveExports(cfg, exports, ws.Name, live))
 	if err != nil {
 		return fmt.Errorf("workspace %q: %w\n%s", ws.Name, err, buildInputsRemedy)
 	}
 	return nil
 }
 
+// checkLiveExports rejects the read-write exports that expose the build inputs
+// of a workspace other than skip (checkShareExposure) and those whose paths
+// run through a read-write export of a workspace or builder in live, or the
+// other way round (checkExportPaths).
+func checkLiveExports(cfg *config.Config, exports []workspaceShare, skip string, live []liveWorkspace) error {
+	var liveExports []workspaceShare
+	for _, l := range live {
+		liveExports = append(liveExports, l.exports...)
+	}
+	return errors.Join(
+		checkShareExposure(cfg, exports, skip, live),
+		checkExportPaths(exports, liveExports),
+		checkExportPaths(liveExports, exports),
+	)
+}
+
+// reserveBuilder takes the start lock of the image builder VM of spec, which
+// ws builds with, and admits it: no earlier VM may still run in its state
+// directory (checkEarlierVMGone), and its exports (builderExports, from the
+// runner files of spec) must not expose the build inputs of any workspace
+// (checkBuilderAdmission). Only then does it record them in the admission
+// record of the builder, so the checks of workspaces and other builders see
+// them while the builder boots and runs. The caller holds the admission
+// lock and the broad builder lock, and hands the returned start lock to
+// startSupervisor; a refused reservation leaves every record as it was.
+func reserveBuilder(cfg *config.Config, ws *workspace.Resolved, spec vm.Spec, label, root string) (*os.File, error) {
+	lock, err := holdStartLock(spec.StateDir, label)
+	if err != nil {
+		return nil, err
+	}
+	files := vm.RunnerWritableFiles(spec)
+	if err = checkBuilderAdmission(cfg, ws, spec, files, label, root); err == nil {
+		err = writeAdmission(spec.StateDir, spec.Shares, files, nil)
+	}
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+// checkBuilderAdmission rejects starting the image builder VM of spec, called
+// label, under root while an earlier VM of that builder is alive (its
+// supervisor or runner: a live builder is refused, never replaced or reused,
+// since only the builder lock of the build that started it would stop it), and
+// when its read-write exports, which are those of builderExports for shares
+// and runner files writableFiles, expose a build input: those of ws as the
+// build reads them and as its start reserved them, and those of every other
+// configured, running or starting workspace (checkShareExposure), or when
+// their paths run through an export of a live VM or the other way round
+// (checkExportPaths). The VMs it checks against are all workspaces, ws
+// included, and all builders but the one in spec.StateDir, which the caller
+// holds the start lock of.
+func checkBuilderAdmission(cfg *config.Config, ws *workspace.Resolved, spec vm.Spec, writableFiles []string, label, root string) error {
+	if err := checkEarlierVMGone(spec.StateDir); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	live, err := liveVMs(root, "", spec.StateDir)
+	if err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	inputs, err := effectiveBuildInputs(cfg, ws)
+	if err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	exports := builderExports(label, spec.StateDir, spec.Shares, writableFiles)
+	if err := checkLiveExports(cfg, exports, "", withInputs(live, ws.Name, inputs)); err != nil {
+		return fmt.Errorf("%s: %w\n%s", label, err, buildInputsRemedy)
+	}
+	return nil
+}
+
+// withInputs returns live with inputs added to the build inputs of workspace
+// name, which is added when it is not in live.
+func withInputs(live []liveWorkspace, name string, inputs []buildInput) []liveWorkspace {
+	live = slices.Clone(live)
+	i := slices.IndexFunc(live, func(l liveWorkspace) bool { return l.name == name })
+	if i < 0 {
+		return append(live, liveWorkspace{name: name, inputs: inputs})
+	}
+	live[i].inputs = slices.Clone(live[i].inputs)
+	for _, in := range inputs {
+		if !slices.Contains(live[i].inputs, in) {
+			live[i].inputs = append(live[i].inputs, in)
+		}
+	}
+	return live
+}
+
 // warnBuildInputExposure warns on w when the read-write exports of the
-// running VM of workspace name under root expose the build inputs of a
+// running VM of workspace name under root, as its running spec has them
+// (shares and runner files), expose the build inputs of a
 // configured or starting workspace, itself included. Shares change only on
 // restart, so a reload can only report it; checkVMAdmission refuses the
 // builds and starts.
-func warnBuildInputExposure(w io.Writer, cfg *config.Config, name string, shares []vm.Share, root string) {
+func warnBuildInputExposure(w io.Writer, cfg *config.Config, name string, running vm.Spec, root string) {
 	if cfg == nil {
 		return
 	}
@@ -629,7 +877,7 @@ func warnBuildInputExposure(w io.Writer, cfg *config.Config, name string, shares
 		_, _ = warn.Fprintf(w, "WARNING: workspace %q: check the build inputs its shares expose: %v\n", name, err)
 		return
 	}
-	exports := vmExports(name, filepath.Join(root, "workspaces", name), shares)
+	exports := workspaceExports(name, filepath.Join(root, "workspaces", name), running.Shares, vm.RunnerWritableFiles(running))
 	if err := checkShareExposure(cfg, exports, "", live); err != nil {
 		_, _ = warn.Fprintf(w, "WARNING: workspace %q: %v\nthe running VM keeps these shares, and the builds that read them are refused, until you change its paths or mounts and run `jailoc restart %s`; check the exposed files before the next build\n", name, err, name)
 	}
@@ -719,64 +967,132 @@ type liveWorkspace struct {
 	inputs  []buildInput
 }
 
-// liveWorkspaces returns the workspaces under root, except workspace except,
-// whose VM runs (its supervisor or its runner is alive) or that a jailoc
-// process is starting (it holds the start lock). A state, spec or record
-// that cannot be read fails the call: that VM could share anything.
+// isStateDirEntry reports whether entry e of the workspaces directory dir is
+// a workspace state directory. Startup and spec writes follow a symbolic
+// link there, so a link to a directory counts and so does the VM behind it;
+// other entries, such as lock files, do not. A link that cannot be resolved
+// fails the call: its target could hold a live VM.
+func isStateDirEntry(dir string, e fs.DirEntry) (bool, error) {
+	if e.IsDir() {
+		return true, nil
+	}
+	if e.Type()&fs.ModeSymlink == 0 {
+		return false, nil
+	}
+	path := filepath.Join(dir, e.Name())
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, fmt.Errorf("resolve workspace state link %q: %w", path, err)
+	}
+	return info.IsDir(), nil
+}
+
+// liveWorkspaces returns the VMs under root, except workspace except, that
+// run (their supervisor or their runner is alive) or that a jailoc process is
+// starting (it holds the start lock): the workspaces and the image builders,
+// the shared one and the isolated one of every workspace, that of except
+// included (liveVMs). A state, spec or record that cannot be read fails the
+// call: that VM could share anything.
 func liveWorkspaces(root, except string) ([]liveWorkspace, error) {
+	return liveVMs(root, except, "")
+}
+
+// liveVMs is liveWorkspaces that also leaves out the image builder in state
+// directory exceptBuilder, as the caller names it, when the caller holds its
+// start lock and checks its own start. It leaves out no other builder, and not
+// the builder of workspace except.
+func liveVMs(root, except, exceptBuilder string) ([]liveWorkspace, error) {
 	dir := filepath.Join(root, "workspaces")
 	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("list workspace VMs: %w", err)
 	}
 	var live []liveWorkspace
+	probe := func(name, what, stateDir string, exportsOf func(string, string, []vm.Share, []string) []workspaceShare) error {
+		l, ok, err := liveVM(name, what, stateDir, exportsOf)
+		if ok {
+			live = append(live, l)
+		}
+		return err
+	}
+	probeBuilder := func(workspace, stateDir string) error {
+		if stateDir == exceptBuilder {
+			return nil
+		}
+		label := builderLabel(workspace)
+		return probe(label, label, stateDir, builderExports)
+	}
 	for _, e := range entries {
-		if !e.IsDir() || e.Name() == except {
+		isState, err := isStateDirEntry(dir, e)
+		excepted := e.Name() == except
+		switch {
+		case excepted && (err != nil || !isState):
+			// Nothing resolves below a link that does not, so no builder
+			// lives there either.
+			continue
+		case err != nil:
+			return nil, err
+		case !isState:
 			continue
 		}
 		name, stateDir := e.Name(), filepath.Join(dir, e.Name())
-		// The lock first: the supervisor keeps it until its state is ready,
-		// so a start that is not holding it any more is visible as running.
-		starting, err := startLockHeld(stateDir)
-		if err != nil {
-			return nil, fmt.Errorf("workspace %q: %w", name, err)
-		}
-		running, err := vmAlive(stateDir)
-		if err != nil {
-			return nil, fmt.Errorf("workspace %q: %w", name, err)
-		}
-		if !running && !starting {
-			continue
-		}
-		l := liveWorkspace{name: name}
-		if running {
-			spec, err := vm.ReadSpec(stateDir)
-			if err != nil {
-				return nil, fmt.Errorf("read VM spec of running workspace %q: %w", name, err)
-			}
-			l.exports = vmExports(name, stateDir, spec.Shares)
-		}
-		// A start that has not reached the admission lock yet has no
-		// record; it checks the workspaces here once it does.
-		rec, err := readAdmission(stateDir)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
-			return nil, fmt.Errorf("workspace %q: %w", name, err)
-		default:
-			if !running {
-				l.exports = vmExports(name, stateDir, rec.Shares)
-			}
-			for _, in := range rec.Inputs {
-				l.inputs = append(l.inputs, buildInput{kind: in.Kind, path: in.Path, dir: in.Dir})
+		if !excepted {
+			if err := probe(name, fmt.Sprintf("workspace %q", name), stateDir, workspaceExports); err != nil {
+				return nil, err
 			}
 		}
-		live = append(live, l)
+		if err := probeBuilder(name, isolatedBuilderDir(stateDir)); err != nil {
+			return nil, err
+		}
+	}
+	if err := probeBuilder("", sharedBuilderDir(root)); err != nil {
+		return nil, err
 	}
 	return live, nil
+}
+
+// liveVM returns the VM in stateDir, called name and described as what in
+// errors, when it runs or a jailoc process is starting it, with exportsOf its
+// shares and runner files: those of its spec while it runs, else those of the
+// admission record of the start.
+func liveVM(name, what, stateDir string, exportsOf func(name, stateDir string, shares []vm.Share, writableFiles []string) []workspaceShare) (liveWorkspace, bool, error) {
+	// The lock first: the supervisor keeps it until its state is ready,
+	// so a start that is not holding it any more is visible as running.
+	starting, err := startLockHeld(stateDir)
+	if err != nil {
+		return liveWorkspace{}, false, fmt.Errorf("%s: %w", what, err)
+	}
+	running, err := vmAlive(stateDir)
+	if err != nil {
+		return liveWorkspace{}, false, fmt.Errorf("%s: %w", what, err)
+	}
+	if !running && !starting {
+		return liveWorkspace{}, false, nil
+	}
+	l := liveWorkspace{name: name}
+	if running {
+		spec, err := vm.ReadSpec(stateDir)
+		if err != nil {
+			return liveWorkspace{}, false, fmt.Errorf("read VM spec of running %s: %w", what, err)
+		}
+		l.exports = exportsOf(name, stateDir, spec.Shares, vm.RunnerWritableFiles(*spec))
+	}
+	// A start that has not reached the admission lock yet has no
+	// record; it checks the VMs here once it does.
+	rec, err := readAdmission(stateDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return liveWorkspace{}, false, fmt.Errorf("%s: %w", what, err)
+	default:
+		if !running {
+			l.exports = exportsOf(name, stateDir, rec.Shares, rec.WritableFiles)
+		}
+		for _, in := range rec.Inputs {
+			l.inputs = append(l.inputs, buildInput{kind: in.Kind, path: in.Path, dir: in.Dir})
+		}
+	}
+	return l, true, nil
 }
 
 // checkEarlierVMGone refuses a start while the supervisor or the runner of
@@ -842,9 +1158,13 @@ func vmAlive(stateDir string) (bool, error) {
 // that admitted its start.
 const admissionFile = "admission.json"
 
+// admissionRecord is what a start reserves: its shares, the exact files its
+// runner will be able to write (WritableFiles, planned before the spec exists;
+// absent in records of earlier jailoc versions) and its build inputs.
 type admissionRecord struct {
-	Shares []vm.Share       `json:"shares"`
-	Inputs []admissionInput `json:"inputs"`
+	Shares        []vm.Share       `json:"shares"`
+	WritableFiles []string         `json:"writable_files,omitempty"`
+	Inputs        []admissionInput `json:"inputs"`
 }
 
 type admissionInput struct {
@@ -854,8 +1174,8 @@ type admissionInput struct {
 }
 
 // writeAdmission replaces the admission record in stateDir.
-func writeAdmission(stateDir string, shares []vm.Share, inputs []buildInput) error {
-	rec := admissionRecord{Shares: shares, Inputs: make([]admissionInput, 0, len(inputs))}
+func writeAdmission(stateDir string, shares []vm.Share, writableFiles []string, inputs []buildInput) error {
+	rec := admissionRecord{Shares: shares, WritableFiles: writableFiles, Inputs: make([]admissionInput, 0, len(inputs))}
 	for _, in := range inputs {
 		rec.Inputs = append(rec.Inputs, admissionInput{Kind: in.kind, Path: in.path, Dir: in.dir})
 	}

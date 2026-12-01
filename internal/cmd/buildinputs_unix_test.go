@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/seznam/jailoc/internal/agent"
 	"github.com/seznam/jailoc/internal/config"
 	"github.com/seznam/jailoc/internal/vm"
 	"github.com/seznam/jailoc/internal/workspace"
@@ -667,8 +668,16 @@ func TestContextHardLink(t *testing.T) {
 // supervisor has pid.
 func fakeWorkspaceVM(t *testing.T, root, name string, pid int, shares ...vm.Share) {
 	t.Helper()
+	fakeWorkspaceSpec(t, root, name, pid, vm.Spec{Shares: shares})
+}
+
+// fakeWorkspaceSpec records the workspace VM of spec under root whose
+// supervisor has pid.
+func fakeWorkspaceSpec(t *testing.T, root, name string, pid int, spec vm.Spec) {
+	t.Helper()
 	stateDir := filepath.Join(root, "workspaces", name)
-	if err := vm.WriteSpec(vm.Spec{StateDir: stateDir, Workspace: name, Shares: shares}); err != nil {
+	spec.Kind, spec.Workspace, spec.StateDir = vm.KindWorkspace, name, stateDir
+	if err := vm.WriteSpec(spec); err != nil {
 		t.Fatal(err)
 	}
 	data, err := json.Marshal(vm.State{PID: pid, Ready: true})
@@ -681,8 +690,9 @@ func fakeWorkspaceVM(t *testing.T, root, name string, pid int, shares ...vm.Shar
 }
 
 // fakeStartingWorkspace records a start of workspace name under root that
-// holds its start lock until the test ends.
-func fakeStartingWorkspace(t *testing.T, root, name string, shares []vm.Share, inputs []buildInput) {
+// holds its start lock until the test ends. Its admission record reserves the
+// runner files writableFiles.
+func fakeStartingWorkspace(t *testing.T, root, name string, shares []vm.Share, writableFiles []string, inputs []buildInput) {
 	t.Helper()
 	stateDir := filepath.Join(root, "workspaces", name)
 	lock, err := holdStartLock(stateDir, name)
@@ -690,7 +700,7 @@ func fakeStartingWorkspace(t *testing.T, root, name string, shares []vm.Share, i
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = lock.Close() })
-	if err := writeAdmission(stateDir, shares, inputs); err != nil {
+	if err := writeAdmission(stateDir, shares, writableFiles, inputs); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -989,7 +999,12 @@ func TestLiveWorkspaces(t *testing.T) {
 			{workspace: name, share: vm.Share{HostPath: vm.BootRootDir(ws(name))}, state: ws(name)},
 		}
 	}
-	fakeWorkspaceVM(t, root, "a", os.Getpid(), vm.Share{HostPath: "/x", GuestPath: "/x"}, vm.Share{HostPath: "/y", GuestPath: "/y", ReadOnly: true})
+	// The runner files of a VM that runs follow its spec; those of a start
+	// follow its record.
+	files := func(name string, docker bool) []workspaceShare {
+		return exactFiles(name, ws(name), vm.RunnerWritableFiles(vm.Spec{Kind: vm.KindWorkspace, StateDir: ws(name), Docker: docker}))
+	}
+	fakeWorkspaceSpec(t, root, "a", os.Getpid(), vm.Spec{Docker: true, Shares: []vm.Share{{HostPath: "/x", GuestPath: "/x"}, {HostPath: "/y", GuestPath: "/y", ReadOnly: true}}})
 	fakeWorkspaceVM(t, root, "stopped", 0, vm.Share{HostPath: "/z", GuestPath: "/z"})
 	fakeWorkspaceVM(t, root, "self", os.Getpid(), vm.Share{HostPath: "/s", GuestPath: "/s"})
 	// The supervisor is gone, but its runner still serves the shares.
@@ -1003,9 +1018,10 @@ func TestLiveWorkspaces(t *testing.T) {
 	}
 	// A start that has not booted its VM yet, from another configuration.
 	input := buildInput{kind: inputDockerfile, path: "/elsewhere/Dockerfile"}
-	fakeStartingWorkspace(t, root, "booting", []vm.Share{{HostPath: "/b", GuestPath: "/b"}}, []buildInput{input})
+	bootingFiles := vm.RunnerWritableFiles(vm.Spec{Kind: vm.KindWorkspace, StateDir: ws("booting"), StateDisk: true})
+	fakeStartingWorkspace(t, root, "booting", []vm.Share{{HostPath: "/b", GuestPath: "/b"}}, bootingFiles, []buildInput{input})
 	// A record of an earlier start, which no longer counts.
-	if err := writeAdmission(ws("stopped"), []vm.Share{{HostPath: "/z"}}, []buildInput{input}); err != nil {
+	if err := writeAdmission(ws("stopped"), []vm.Share{{HostPath: "/z"}}, nil, []buildInput{input}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "workspaces", "a.reload.lock"), nil, 0o600); err != nil {
@@ -1016,12 +1032,12 @@ func TestLiveWorkspaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []liveWorkspace{
-		{name: "a", exports: append([]workspaceShare{
+		{name: "a", exports: slices.Concat([]workspaceShare{
 			{workspace: "a", share: vm.Share{HostPath: "/x", GuestPath: "/x"}},
 			{workspace: "a", share: vm.Share{HostPath: "/y", GuestPath: "/y", ReadOnly: true}},
-		}, guest("a")...)},
-		{name: "booting", exports: append([]workspaceShare{{workspace: "booting", share: vm.Share{HostPath: "/b", GuestPath: "/b"}}}, guest("booting")...), inputs: []buildInput{input}},
-		{name: "orphan", exports: append([]workspaceShare{{workspace: "orphan", share: vm.Share{HostPath: "/o", GuestPath: "/o"}}}, guest("orphan")...)},
+		}, guest("a"), files("a", true))},
+		{name: "booting", exports: slices.Concat([]workspaceShare{{workspace: "booting", share: vm.Share{HostPath: "/b", GuestPath: "/b"}}}, guest("booting"), exactFiles("booting", ws("booting"), bootingFiles)), inputs: []buildInput{input}},
+		{name: "orphan", exports: slices.Concat([]workspaceShare{{workspace: "orphan", share: vm.Share{HostPath: "/o", GuestPath: "/o"}}}, guest("orphan"), files("orphan", false))},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("liveWorkspaces() = %+v, want %+v", got, want)
@@ -1054,6 +1070,100 @@ func TestLiveWorkspaces(t *testing.T) {
 	}
 }
 
+func TestLiveWorkspacesStateEntries(t *testing.T) {
+	t.Parallel()
+	stateDir := func(root string) string { return filepath.Join(root, "workspaces", "app") }
+	// linkEntry makes the state entry of workspace app a symbolic link.
+	linkEntry := func(t *testing.T, root, target string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(stateDir(root)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, stateDir(root)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// linkState points it at a directory elsewhere, the way startup and spec
+	// writes follow it.
+	linkState := func(t *testing.T, root string) {
+		t.Helper()
+		target := filepath.Join(t.TempDir(), "app")
+		if err := os.MkdirAll(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		linkEntry(t, root, target)
+	}
+	tests := []struct {
+		name    string
+		except  string
+		setup   func(t *testing.T, root string)
+		want    []string
+		wantErr bool
+	}{
+		{name: "symlinked state of a running VM", setup: func(t *testing.T, root string) {
+			linkState(t, root)
+			fakeWorkspaceVM(t, root, "app", os.Getpid(), vm.Share{HostPath: "/x", GuestPath: "/x"})
+		}, want: []string{"app"}},
+		{name: "symlinked state of a starting VM keeps its sibling start lock", setup: func(t *testing.T, root string) {
+			linkState(t, root)
+			fakeStartingWorkspace(t, root, "app", []vm.Share{{HostPath: "/b", GuestPath: "/b"}}, nil, nil)
+		}, want: []string{"app"}},
+		{name: "symlinked state of a stopped VM", setup: func(t *testing.T, root string) {
+			linkState(t, root)
+			fakeWorkspaceVM(t, root, "app", 0, vm.Share{HostPath: "/x", GuestPath: "/x"})
+		}},
+		{name: "symlink to a file", setup: func(t *testing.T, root string) {
+			target := filepath.Join(t.TempDir(), "file")
+			if err := os.WriteFile(target, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			linkEntry(t, root, target)
+		}},
+		{name: "regular file", setup: func(t *testing.T, root string) {
+			if err := os.MkdirAll(filepath.Dir(stateDir(root)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(stateDir(root), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "broken symlink", setup: func(t *testing.T, root string) {
+			linkEntry(t, root, filepath.Join(t.TempDir(), "missing"))
+		}, wantErr: true},
+		{name: "symlink loop", setup: func(t *testing.T, root string) {
+			linkEntry(t, root, stateDir(root))
+		}, wantErr: true},
+		{name: "broken symlink of the excepted workspace", except: "app", setup: func(t *testing.T, root string) {
+			linkEntry(t, root, filepath.Join(t.TempDir(), "missing"))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			tt.setup(t, root)
+			got, err := liveWorkspaces(root, tt.except)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("liveWorkspaces() = %+v, nil error; want an error", got)
+				}
+				assertContains(t, err.Error(), stateDir(root))
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, l := range got {
+				names = append(names, l.name)
+			}
+			if !slices.Equal(names, tt.want) {
+				t.Errorf("liveWorkspaces() = %v, want %v", names, tt.want)
+			}
+		})
+	}
+}
+
 func TestCheckBuildAdmission(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1071,7 +1181,7 @@ func TestCheckBuildAdmission(t *testing.T) {
 	busy := t.TempDir()
 	fakeWorkspaceVM(t, busy, "other", os.Getpid(), vm.Share{HostPath: trusted, GuestPath: trusted})
 	starting := t.TempDir()
-	fakeStartingWorkspace(t, starting, "other", []vm.Share{{HostPath: trusted, GuestPath: trusted}}, nil)
+	fakeStartingWorkspace(t, starting, "other", []vm.Share{{HostPath: trusted, GuestPath: trusted}}, nil, nil)
 	tests := []struct {
 		name    string
 		ws      workspace.Resolved
@@ -1124,7 +1234,7 @@ func TestCheckBuildAdmission(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			exports := vmExports(tt.ws.Name, filepath.Join(tt.root, "workspaces", tt.ws.Name), tt.shares)
+			exports := workspaceExports(tt.ws.Name, filepath.Join(tt.root, "workspaces", tt.ws.Name), tt.shares, nil)
 			err = checkBuildAdmission(&config.Config{}, &tt.ws, exports, live)
 			if len(tt.wantErr) == 0 {
 				if err != nil {
@@ -1204,21 +1314,21 @@ func TestCheckVMAdmission(t *testing.T) {
 		"other": {Dockerfile: filepath.Join(other, "Dockerfile")},
 	}}
 	ws := &workspace.Resolved{Name: "app", Dockerfile: filepath.Join(own, "Dockerfile")}
-	err := checkVMAdmission(cfg, ws, []vm.Share{{HostPath: dir, GuestPath: dir}}, t.TempDir())
+	err := checkVMAdmission(cfg, ws, []vm.Share{{HostPath: dir, GuestPath: dir}}, nil, t.TempDir())
 	if err == nil {
 		t.Fatal("checkVMAdmission() = nil, want both workspaces' inputs")
 	}
 	assertContains(t, err.Error(), `Dockerfile `+filepath.Join(own, "Dockerfile")+` of workspace "app"`)
 	assertContains(t, err.Error(), `Dockerfile `+filepath.Join(other, "Dockerfile")+` of workspace "other"`)
 	assertContains(t, err.Error(), "mount them read-only")
-	if err := checkVMAdmission(cfg, ws, []vm.Share{{HostPath: dir, GuestPath: dir, ReadOnly: true}}, t.TempDir()); err != nil {
+	if err := checkVMAdmission(cfg, ws, []vm.Share{{HostPath: dir, GuestPath: dir, ReadOnly: true}}, nil, t.TempDir()); err != nil {
 		t.Errorf("checkVMAdmission() with a read-only share = %v, want nil", err)
 	}
 
 	// The guest data directory of the VM is a read-write export too.
 	root := t.TempDir()
 	inGuest := filepath.Join(vm.GuestDataDir(filepath.Join(root, "workspaces", "app")), "Dockerfile")
-	err = checkVMAdmission(&config.Config{}, &workspace.Resolved{Name: "app", Dockerfile: inGuest}, nil, root)
+	err = checkVMAdmission(&config.Config{}, &workspace.Resolved{Name: "app", Dockerfile: inGuest}, nil, nil, root)
 	if err == nil {
 		t.Fatal("checkVMAdmission() with a Dockerfile in the guest data directory = nil, want it refused")
 	}
@@ -1226,7 +1336,7 @@ func TestCheckVMAdmission(t *testing.T) {
 
 	// So is the writable root file system it boots from.
 	inBoot := filepath.Join(vm.BootRootDir(filepath.Join(root, "workspaces", "app")), "Dockerfile")
-	err = checkVMAdmission(&config.Config{}, &workspace.Resolved{Name: "app", Dockerfile: inBoot}, nil, root)
+	err = checkVMAdmission(&config.Config{}, &workspace.Resolved{Name: "app", Dockerfile: inBoot}, nil, nil, root)
 	if err == nil {
 		t.Fatal("checkVMAdmission() with a Dockerfile in the boot root = nil, want it refused")
 	}
@@ -1305,7 +1415,7 @@ func TestCheckVMAdmissionEarlierVM(t *testing.T) {
 			root := t.TempDir()
 			tt.setup(t, root)
 			before := stateFiles(t, root)
-			err := checkVMAdmission(&config.Config{}, ws, proposed, root)
+			err := checkVMAdmission(&config.Config{}, ws, proposed, nil, root)
 			if !maps.Equal(before, stateFiles(t, root)) {
 				t.Error("checkVMAdmission() changed the records of the earlier VM")
 			}
@@ -1407,12 +1517,12 @@ func TestCheckExportPaths(t *testing.T) {
 	root := t.TempDir()
 	fakeWorkspaceVM(t, root, "a", os.Getpid(), vm.Share{HostPath: work, GuestPath: "/w"})
 	ws := &workspace.Resolved{Name: "b"}
-	if err := checkVMAdmission(&config.Config{}, ws, []vm.Share{{HostPath: filepath.Join(work, "link"), GuestPath: "/l"}}, root); err == nil {
+	if err := checkVMAdmission(&config.Config{}, ws, []vm.Share{{HostPath: filepath.Join(work, "link"), GuestPath: "/l"}}, nil, root); err == nil {
 		t.Error("checkVMAdmission() with a share through a link of a running workspace = nil, want it refused")
 	}
 	root = t.TempDir()
 	fakeWorkspaceVM(t, root, "a", os.Getpid(), vm.Share{HostPath: filepath.Join(work, "link"), GuestPath: "/l"})
-	if err := checkVMAdmission(&config.Config{}, ws, []vm.Share{{HostPath: work, GuestPath: "/w"}}, root); err == nil {
+	if err := checkVMAdmission(&config.Config{}, ws, []vm.Share{{HostPath: work, GuestPath: "/w"}}, nil, root); err == nil {
 		t.Error("checkVMAdmission() with a share holding a link a running workspace exports through = nil, want it refused")
 	}
 
@@ -1433,7 +1543,7 @@ func TestCheckExportPaths(t *testing.T) {
 	for _, tt := range admission {
 		root := t.TempDir()
 		fakeWorkspaceVM(t, root, "a", os.Getpid(), vm.Share{HostPath: tt.live, GuestPath: "/w"})
-		err := checkVMAdmission(&config.Config{}, ws, []vm.Share{{HostPath: tt.share, GuestPath: "/s"}}, root)
+		err := checkVMAdmission(&config.Config{}, ws, []vm.Share{{HostPath: tt.share, GuestPath: "/s"}}, nil, root)
 		if tt.wantErr == "" {
 			if err != nil {
 				t.Errorf("checkVMAdmission() %s = %v, want nil", tt.name, err)
@@ -1452,7 +1562,7 @@ func TestPurgeLock(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "workspaces", "app")
-	fakeStartingWorkspace(t, root, "app", nil, nil)
+	fakeStartingWorkspace(t, root, "app", nil, nil, nil)
 	if _, err := lockPurge(stateDir, "app"); err == nil {
 		t.Fatal("lockPurge() during a start = nil error, want the purge refused")
 	} else {
@@ -1489,21 +1599,252 @@ func TestWarnBuildInputExposure(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	root := t.TempDir()
+	running := func(shares ...vm.Share) vm.Spec {
+		return vm.Spec{Kind: vm.KindWorkspace, Workspace: "app", StateDir: filepath.Join(root, "workspaces", "app"), Shares: shares}
+	}
 	cfg := &config.Config{Workspaces: map[string]config.Workspace{
 		"app": {Dockerfile: filepath.Join(dir, "Dockerfile")},
 	}}
 	var out bytes.Buffer
-	warnBuildInputExposure(&out, cfg, "app", []vm.Share{{HostPath: dir, GuestPath: dir}}, root)
+	warnBuildInputExposure(&out, cfg, "app", running(vm.Share{HostPath: dir, GuestPath: dir}), root)
 	assertContains(t, out.String(), "WARNING")
 	assertContains(t, out.String(), `of workspace "app" lies in the read-write share `+dir)
 	assertContains(t, out.String(), "jailoc restart app")
 	assertContains(t, out.String(), "check the exposed files")
 
 	out.Reset()
-	warnBuildInputExposure(&out, cfg, "app", []vm.Share{{HostPath: dir, GuestPath: dir, ReadOnly: true}}, root)
-	warnBuildInputExposure(&out, nil, "app", []vm.Share{{HostPath: dir, GuestPath: dir}}, root)
+	warnBuildInputExposure(&out, cfg, "app", running(vm.Share{HostPath: dir, GuestPath: dir, ReadOnly: true}), root)
+	warnBuildInputExposure(&out, nil, "app", running(vm.Share{HostPath: dir, GuestPath: dir}), root)
 	if out.Len() != 0 {
 		t.Errorf("warnBuildInputExposure() = %q, want no warning", out.String())
+	}
+}
+
+// TestWarnBuildInputExposureRunnerFiles pins that the warning covers the exact
+// files the running spec's runner can write, such as its Docker disk, and only
+// those the spec has.
+func TestWarnBuildInputExposureRunnerFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	state := filepath.Join(root, "workspaces", "app")
+	spec := vm.Spec{Kind: vm.KindWorkspace, Workspace: "app", StateDir: state, Docker: true}
+	dockerDisk := vm.RunnerWritableFiles(spec)[0]
+	writeBuildInputTree(t, []string{state}, map[string]string{dockerDisk: "disk"})
+	// The context is elsewhere, so only the Dockerfile can conflict.
+	cfg := &config.Config{Workspaces: map[string]config.Workspace{"other": {Dockerfile: dockerDisk, BuildContext: t.TempDir()}}}
+
+	var out bytes.Buffer
+	warnBuildInputExposure(&out, cfg, "app", spec, root)
+	assertContains(t, out.String(), `of workspace "other" lies in the read-write share `+dockerDisk)
+	assertContains(t, out.String(), "jailoc restart app")
+
+	out.Reset()
+	spec.Docker = false
+	warnBuildInputExposure(&out, cfg, "app", spec, root)
+	if out.Len() != 0 {
+		t.Errorf("warnBuildInputExposure() without a Docker disk = %q, want no warning", out.String())
+	}
+}
+
+// TestWorkspaceExports pins the exports of a VM: its shares, the guest data
+// directory, the boot root and the exact files its runner can write, in this
+// order.
+func TestWorkspaceExports(t *testing.T) {
+	t.Parallel()
+	state := "/state/app"
+	share := vm.Share{HostPath: "/work", GuestPath: "/work"}
+	files := []string{state + "/docker.img", state + "/microvm/vm.log"}
+	got := workspaceExports("app", state, []vm.Share{share}, files)
+	want := []workspaceShare{
+		{workspace: "app", share: share},
+		{workspace: "app", share: vm.Share{HostPath: vm.GuestDataDir(state)}, state: state},
+		{workspace: "app", share: vm.Share{HostPath: vm.BootRootDir(state)}, state: state},
+		{workspace: "app", share: vm.Share{HostPath: files[0]}, state: state, exactFile: true},
+		{workspace: "app", share: vm.Share{HostPath: files[1]}, state: state, exactFile: true},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("workspaceExports() = %+v, want %+v", got, want)
+	}
+	if got := workspaceExports("app", state, nil, nil); len(got) != 2 {
+		t.Errorf("workspaceExports() without shares and files = %+v, want the guest data directory and the boot root", got)
+	}
+}
+
+// exactFiles are files as the exact-file exports of workspace name, whose
+// state directory is state.
+func exactFiles(name, state string, files []string) []workspaceShare {
+	out := make([]workspaceShare, 0, len(files))
+	for _, f := range files {
+		out = append(out, workspaceShare{workspace: name, share: vm.Share{HostPath: f}, state: state, exactFile: true})
+	}
+	return out
+}
+
+// TestPlannedRunnerFiles pins that the files reserved before the image is
+// built are those of the spec the start boots: workspaceSpec, with the Docker
+// disk configureVMDocker adds exactly when enable_docker is on.
+func TestPlannedRunnerFiles(t *testing.T) {
+	t.Parallel()
+	oc, _ := agent.Lookup("opencode1")
+	covered := []vm.Share{{GuestPath: guestUserCache}}
+	for _, d := range oc.State {
+		covered = append(covered, vm.Share{GuestPath: d.Path})
+	}
+	tests := []struct {
+		name   string
+		ws     workspace.Resolved
+		shares []vm.Share
+		want   int // runner files: vm.log plus the disks
+	}{
+		{"state and cache disks", workspace.Resolved{}, nil, 3},
+		{"Docker disk", workspace.Resolved{EnableDocker: true}, nil, 4},
+		{"tmp disk", workspace.Resolved{TmpStorage: config.TmpStorageDisk, TmpSizeBytes: 1 << 30}, nil, 4},
+		{"every disk", workspace.Resolved{EnableDocker: true, TmpStorage: config.TmpStorageDisk, TmpSizeBytes: 1 << 30}, nil, 5},
+		{"state and cache shared", workspace.Resolved{}, covered, 1},
+		{"Docker disk only", workspace.Resolved{EnableDocker: true}, covered, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ws := tt.ws
+			ws.Name, ws.Agent, ws.CPU, ws.Memory, ws.DockerDisk, ws.StateDisk, ws.CacheDisk = "test", oc, 2, "2G", "20g", "12g", "30g"
+			spec, err := workspaceSpec(t.Context(), &ws, vmRuntimeFiles{}, "image", tt.shares, nil, nil)
+			if err != nil {
+				t.Fatalf("workspaceSpec: %v", err)
+			}
+			spec.Docker = ws.EnableDocker // configureVMDocker, whose image check passes
+			want := vm.RunnerWritableFiles(spec)
+			got := plannedRunnerFiles(&ws, tt.shares)
+			if !slices.Equal(got, want) || len(got) != tt.want {
+				t.Errorf("plannedRunnerFiles() = %v, want %v (%d files)", got, want, tt.want)
+			}
+		})
+	}
+}
+
+// TestAdmitVMReservesRunnerFiles pins that the admission record, which other
+// workspaces read while the VM builds and boots, reserves its runner files
+// before the final spec exists, and that a record without them (written by an
+// earlier jailoc) is still read.
+func TestAdmitVMReservesRunnerFiles(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	oc, _ := agent.Lookup("opencode1")
+	ws := &workspace.Resolved{Name: "app", Agent: oc, EnableDocker: true}
+	shares := []vm.Share{{HostPath: t.TempDir(), GuestPath: "/p"}}
+	lock, err := admitVM(t.Context(), &config.Config{}, ws, shares)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	rec, err := readAdmission(vmStateDir("app"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := plannedRunnerFiles(ws, shares)
+	if !slices.Equal(rec.WritableFiles, want) || !slices.Contains(want, filepath.Join(vmStateDir("app"), "docker.img")) {
+		t.Errorf("admission record files = %v, want %v with the Docker disk", rec.WritableFiles, want)
+	}
+
+	legacy := filepath.Join(t.TempDir(), "legacy")
+	if err := os.MkdirAll(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, admissionFile), []byte(`{"shares":[{"host_path":"/b","guest_path":"/b"}],"inputs":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec, err = readAdmission(legacy)
+	if err != nil || len(rec.Shares) != 1 || len(rec.WritableFiles) != 0 {
+		t.Errorf("readAdmission(legacy record) = %+v, %v; want its shares and no files", rec, err)
+	}
+}
+
+// TestCheckVMAdmissionRunnerFiles pins that the runner files of the VM being
+// admitted, of a running VM (from its spec) and of a starting VM (from its
+// record) are exports like shares: a build input that is one of them is
+// refused, and a file that no spec or record lists is not.
+func TestCheckVMAdmissionRunnerFiles(t *testing.T) {
+	t.Parallel()
+	state := func(root, name string) string { return filepath.Join(root, "workspaces", name) }
+	files := func(root, name string, docker bool) []string {
+		return vm.RunnerWritableFiles(vm.Spec{Kind: vm.KindWorkspace, StateDir: state(root, name), Docker: docker, StateDisk: true})
+	}
+	tests := []struct {
+		name     string
+		setup    func(t *testing.T, root string) // records the other workspace
+		proposed func(root string) []string      // runner files of the candidate
+		input    func(root string) string        // the Dockerfile of the candidate
+		wantErr  bool
+	}{
+		{
+			name: "Docker disk of a running VM",
+			setup: func(t *testing.T, root string) {
+				fakeWorkspaceSpec(t, root, "other", os.Getpid(), vm.Spec{Docker: true})
+			},
+			input: func(root string) string { return filepath.Join(state(root, "other"), "docker.img") }, wantErr: true,
+		},
+		{
+			name:  "Docker disk the spec of a running VM does not have",
+			setup: func(t *testing.T, root string) { fakeWorkspaceSpec(t, root, "other", os.Getpid(), vm.Spec{}) },
+			input: func(root string) string { return filepath.Join(state(root, "other"), "docker.img") },
+		},
+		{
+			name: "state disk of a starting VM",
+			setup: func(t *testing.T, root string) {
+				fakeStartingWorkspace(t, root, "other", nil, files(root, "other", false), nil)
+			},
+			input: func(root string) string { return filepath.Join(state(root, "other"), "state.img") }, wantErr: true,
+		},
+		{
+			name: "runner log of a starting VM with a record of an earlier jailoc",
+			setup: func(t *testing.T, root string) {
+				fakeStartingWorkspace(t, root, "other", nil, nil, nil)
+			},
+			input: func(root string) string { return filepath.Join(state(root, "other"), "microvm", "vm.log") },
+		},
+		{
+			name:     "Docker disk of the candidate",
+			setup:    func(*testing.T, string) {},
+			proposed: func(root string) []string { return files(root, "app", true) },
+			input:    func(root string) string { return filepath.Join(state(root, "app"), "docker.img") }, wantErr: true,
+		},
+		{
+			name:     "file the candidate does not reserve",
+			setup:    func(*testing.T, string) {},
+			proposed: func(root string) []string { return files(root, "app", false) },
+			input:    func(root string) string { return filepath.Join(state(root, "app"), "docker.img") },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			tt.setup(t, root)
+			var proposed []string
+			if tt.proposed != nil {
+				proposed = tt.proposed(root)
+			}
+			// The runner files exist, as at the second admission of a start;
+			// the context is elsewhere, so only the Dockerfile can conflict.
+			for _, name := range []string{"app", "other"} {
+				all := vm.RunnerWritableFiles(vm.Spec{Kind: vm.KindWorkspace, StateDir: state(root, name), Docker: true, StateDisk: true, CacheDisk: true})
+				writeBuildInputTree(t, []string{filepath.Join(state(root, name), "microvm")}, map[string]string{})
+				for _, f := range all {
+					writeBuildInputTree(t, nil, map[string]string{f: "x"})
+				}
+			}
+			ws := &workspace.Resolved{Name: "app", Dockerfile: tt.input(root), BuildContext: t.TempDir()}
+			err := checkVMAdmission(&config.Config{}, ws, nil, proposed, root)
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("checkVMAdmission() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("checkVMAdmission() = nil, want the runner file refused as a build input")
+			}
+			assertContains(t, err.Error(), "lies in the read-write share")
+		})
 	}
 }
 
@@ -1559,7 +1900,7 @@ func TestCheckBuildInputsMissingVMRoots(t *testing.T) {
 			t.Parallel()
 			root := filepath.Join(dir, strconv.Itoa(i))
 			state := vmStateTree(t, root, "app", tt.microvm)
-			err := checkBuildInputs("app", tt.inputs(state), vmExports("app", state, nil))
+			err := checkBuildInputs("app", tt.inputs(state), workspaceExports("app", state, nil, nil))
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -1592,7 +1933,7 @@ func TestCheckExportPathsMissingVMRoots(t *testing.T) {
 		t.Parallel()
 		state := vmStateTree(t, filepath.Join(dir, "nested"), "app", true)
 		for _, p := range []string{state + "/guest/proj", state + "/Guest/Proj", state + "/microvm/ROOTFS-WORK/proj"} {
-			err := checkExportPaths(share("lib", p), vmExports("app", state, nil))
+			err := checkExportPaths(share("lib", p), workspaceExports("app", state, nil, nil))
 			if err == nil {
 				t.Fatalf("checkExportPaths(%q) = nil, want the share in the missing root refused", p)
 			}
@@ -1603,7 +1944,7 @@ func TestCheckExportPathsMissingVMRoots(t *testing.T) {
 		t.Parallel()
 		state := vmStateTree(t, filepath.Join(dir, "exact"), "app", false)
 		for _, p := range []string{state + "/guest", state + "/home/proj", dir + "/exact/proj"} {
-			if err := checkExportPaths(share("lib", p), vmExports("app", state, nil)); err != nil {
+			if err := checkExportPaths(share("lib", p), workspaceExports("app", state, nil, nil)); err != nil {
 				t.Errorf("checkExportPaths(%q) = %v, want nil", p, err)
 			}
 		}
@@ -1622,7 +1963,7 @@ func TestCheckExportPathsMissingVMRoots(t *testing.T) {
 			if tt.bStateOK {
 				b = vmStateTree(t, root, "b", false)
 			}
-			ea, eb := vmExports("a", a, nil), vmExports("b", b, nil)
+			ea, eb := workspaceExports("a", a, nil, nil), workspaceExports("b", b, nil, nil)
 			if err := checkExportPaths(eb, ea); err != nil {
 				t.Errorf("checkExportPaths(b, a) = %v, want nil", err)
 			}
@@ -1668,7 +2009,7 @@ func TestWritableRootBootRootReplaced(t *testing.T) {
 			for _, d := range tt.sampled {
 				writeBuildInputTree(t, []string{filepath.Join(state, d)}, nil)
 			}
-			roots, err := writableRoots(vmExports("app", state, nil))
+			roots, err := writableRoots(workspaceExports("app", state, nil, nil))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1701,6 +2042,19 @@ func TestWritableRootBootRootReplaced(t *testing.T) {
 				} {
 					if r.holds(p) {
 						t.Errorf("holds(%q) = true, want false: not in the boot root", p)
+					}
+				}
+				// The file system may recycle the inode of the removed root for the
+				// sibling created since; a sample that matches the sibling must not
+				// make it count, whether or not this run recycled one.
+				sibling, err := os.Stat(filepath.Join(state, "microvm", "cache"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.info = sibling
+				for _, p := range []string{state + "/microvm/cache/Dockerfile", state + "/microvm/cache"} {
+					if r.holds(p) {
+						t.Errorf("holds(%q) = true with the sample of a sibling, want false: not in the boot root", p)
 					}
 				}
 				return
@@ -1736,9 +2090,748 @@ func TestCheckBuildInputsMissingBootRootCaseInsensitive(t *testing.T) {
 		t.Skip("the temporary directory is on a filesystem that does not fold case")
 	}
 	inputs := []buildInput{{kind: inputDockerfile, path: filepath.Join(state, "MICROVM", "Rootfs-Work", "Dockerfile")}}
-	err = checkBuildInputs("app", inputs, vmExports("app", state, nil))
+	err = checkBuildInputs("app", inputs, workspaceExports("app", state, nil, nil))
 	if err == nil {
 		t.Fatal("checkBuildInputs() = nil, want the boot root spelled in other case to count")
 	}
 	assertContains(t, err.Error(), "lies in the read-write share")
+}
+
+// TestCheckBuildInputsExactFile pins that an exact writable file exposes its
+// own inode and nothing else: the file, its other hard links and the build
+// contexts that hold either are conflicts, while its siblings, its directory
+// and unrelated hard-linked files on the device are not. A directory share of
+// the same directory keeps rejecting them.
+func TestCheckBuildInputsExactFile(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := filepath.Join(dir, "logs")
+	exactPath := filepath.Join(logs, "runner.log")
+	writeBuildInputTree(t, []string{logs, filepath.Join(dir, "alias"), filepath.Join(dir, "aliasctx"), filepath.Join(dir, "plain"), filepath.Join(dir, "trusted"), filepath.Join(dir, "other")}, map[string]string{
+		exactPath:                                   "log\n",
+		filepath.Join(logs, "Dockerfile"):           "FROM scratch\n",
+		filepath.Join(dir, "plain", "Dockerfile"):   "FROM scratch\n",
+		filepath.Join(dir, "trusted", "Dockerfile"): "FROM scratch\n",
+		filepath.Join(dir, "other", "Dockerfile"):   "FROM scratch\n",
+	})
+	// Another name of the exact file's inode, in and outside a context, and
+	// an unrelated linked file beside them.
+	for from, to := range map[string]string{
+		exactPath: filepath.Join(dir, "alias", "Dockerfile"),
+		filepath.Join(dir, "other", "Dockerfile"):   filepath.Join(dir, "other", "Dockerfile.link"),
+		filepath.Join(dir, "trusted", "Dockerfile"): filepath.Join(dir, "plain", "linked"),
+	} {
+		if err := os.Link(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(exactPath, filepath.Join(dir, "aliasctx", "runner.copy")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "trusted"), filepath.Join(logs, "link")); err != nil {
+		t.Fatal(err)
+	}
+	exact := workspaceShare{workspace: "app", share: vm.Share{HostPath: exactPath}, exactFile: true}
+	missing := workspaceShare{workspace: "app", share: vm.Share{HostPath: filepath.Join(dir, "plain", "later.log")}, exactFile: true}
+	dirShare := workspaceShare{workspace: "app", share: vm.Share{HostPath: logs}}
+	file := func(p string) buildInput { return buildInput{kind: inputDockerfile, path: p} }
+	ctx := func(p string) buildInput { return buildInput{kind: inputContext, path: p, dir: true} }
+
+	tests := []struct {
+		name    string
+		input   buildInput
+		export  workspaceShare
+		wantErr string
+	}{
+		{"Dockerfile is the exact file", file(exactPath), exact, "lies in the read-write share"},
+		{"Dockerfile is another hard link of the exact file", file(filepath.Join(dir, "alias", "Dockerfile")), exact, "lies in the read-write share"},
+		{"Dockerfile beside the exact file", file(filepath.Join(logs, "Dockerfile")), exact, ""},
+		{"Dockerfile with unrelated hard links", file(filepath.Join(dir, "other", "Dockerfile")), exact, ""},
+		{"Dockerfile of the exact file's directory share", file(filepath.Join(logs, "Dockerfile")), dirShare, "lies in the read-write share"},
+		{"Dockerfile with unrelated hard links and a directory share", file(filepath.Join(dir, "other", "Dockerfile")), dirShare, "has other hard links"},
+		{"context holds the exact file", ctx(logs), exact, "contains the read-write share"},
+		{"context above the exact file", ctx(dir), exact, "contains the read-write share"},
+		{"context holds another hard link of the exact file", ctx(filepath.Join(dir, "aliasctx")), exact, "has other hard links"},
+		{"context with unrelated hard links", ctx(filepath.Join(dir, "plain")), exact, ""},
+		{"context beside the exact file's directory", ctx(filepath.Join(dir, "trusted")), exact, ""},
+		{"input runs through a link beside the exact file", file(filepath.Join(logs, "link", "Dockerfile")), exact, ""},
+		{"input runs through a link inside the directory share", file(filepath.Join(logs, "link", "Dockerfile")), dirShare, "symbolic link"},
+		{"missing exact file as the Dockerfile", file(missing.share.HostPath), missing, "lies in the read-write share"},
+		{"sibling of the missing exact file", file(filepath.Join(dir, "plain", "Dockerfile")), missing, ""},
+		{"context holding the missing exact file", ctx(filepath.Join(dir, "plain")), missing, "contains the read-write share"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := checkBuildInputs("app", []buildInput{tt.input}, []workspaceShare{tt.export})
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("checkBuildInputs() = nil, want %q", tt.wantErr)
+			}
+			assertContains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+// TestCheckBuildInputsExactFileInState pins the exact files below the state
+// directory of a VM, which the runner or go-microvm creates later: the file
+// and its spellings count while it is missing, even below a missing
+// directory, and siblings and the directories around it do not. The cases do
+// not depend on the case sensitivity of the file system.
+func TestCheckBuildInputsExactFileInState(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		microvm bool // "microvm" exists in the state directory
+		input   func(state string) buildInput
+		wantErr bool
+	}{
+		{"the missing file", true, func(s string) buildInput { return inputFile(s + "/microvm/runner.log") }, true},
+		{"the missing file in other case", true, func(s string) buildInput { return inputFile(s + "/microvm/Runner.LOG") }, true},
+		{"the missing file with a non-ASCII spelling", true, func(s string) buildInput { return inputFile(s + "/microvm/runner.lo\u0261") }, true},
+		{"the missing file below a missing directory", false, func(s string) buildInput { return inputFile(s + "/microvm/runner.log") }, true},
+		{"the missing file below a missing directory in other case", false, func(s string) buildInput { return inputFile(s + "/MicroVM/runner.log") }, true},
+		{"a missing sibling", true, func(s string) buildInput { return inputFile(s + "/microvm/other.txt") }, false},
+		{"a missing sibling below a missing directory", false, func(s string) buildInput { return inputFile(s + "/microvm/other.txt") }, false},
+		{"a file of the directory beside microvm", true, func(s string) buildInput { return inputFile(s + "/home/runner.log") }, false},
+		{"the directory of the file", true, func(s string) buildInput { return buildInput{kind: inputContext, path: s + "/microvm", dir: true} }, true},
+		{"the state directory as a context", true, func(s string) buildInput { return buildInput{kind: inputContext, path: s, dir: true} }, true},
+		{"a Dockerfile in the directory of the file", true, func(s string) buildInput { return inputFile(s + "/microvm/Dockerfile") }, false},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			state := vmStateTree(t, filepath.Join(dir, strconv.Itoa(i)), "app", tt.microvm)
+			if tt.microvm {
+				writeBuildInputTree(t, nil, map[string]string{filepath.Join(state, "microvm", "Dockerfile"): "FROM scratch\n"})
+			}
+			exports := []workspaceShare{{workspace: "app", share: vm.Share{HostPath: filepath.Join(state, "microvm", "runner.log")}, state: state, exactFile: true}}
+			err := checkBuildInputs("app", []buildInput{tt.input(state)}, exports)
+			switch {
+			case tt.wantErr && err == nil:
+				t.Fatal("checkBuildInputs() = nil, want a conflict")
+			case !tt.wantErr && err != nil:
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func inputFile(p string) buildInput { return buildInput{kind: inputDockerfile, path: p} }
+
+// TestWritableRootExactFileReplaced pins that an exact file below the state
+// directory is located by what exists now: after the boot replaces "microvm"
+// and the runner creates the file again, the file counts, and a sample that
+// matches a sibling, as a recycled inode would, does not make that sibling
+// count.
+func TestWritableRootExactFileReplaced(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := vmStateTree(t, dir, "app", true)
+	logPath := filepath.Join(state, "microvm", "runner.log")
+	writeBuildInputTree(t, nil, map[string]string{logPath: "old\n"})
+	roots, err := writableRoots([]workspaceShare{{workspace: "app", share: vm.Share{HostPath: logPath}, state: state, exactFile: true}})
+	if err != nil || len(roots) != 1 {
+		t.Fatalf("writableRoots() = %d roots, %v; want 1", len(roots), err)
+	}
+	r := roots[0]
+	if err := os.RemoveAll(filepath.Join(state, "microvm")); err != nil {
+		t.Fatal(err)
+	}
+	writeBuildInputTree(t, []string{filepath.Join(state, "microvm")}, map[string]string{
+		logPath: "new\n",
+		filepath.Join(state, "microvm", "serial.log"): "other\n",
+	})
+	if !r.holds(logPath) {
+		t.Errorf("holds(%q) = false after the file was replaced, want true", logPath)
+	}
+	sibling, err := os.Stat(filepath.Join(state, "microvm", "serial.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.info = sibling
+	for _, p := range []string{filepath.Join(state, "microvm", "serial.log"), filepath.Join(state, "microvm"), state} {
+		if r.holds(p) {
+			t.Errorf("holds(%q) = true with the sample of a sibling, want false: not the file", p)
+		}
+	}
+}
+
+// TestCheckExportPathsExactFile pins that an exact file does not make its
+// directory writable for other workspaces' checks: a share nested beside the
+// file is fine, while a file inside another workspace's directory share can be
+// moved by that workspace.
+func TestCheckExportPathsExactFile(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := filepath.Join(dir, "logs")
+	nested := filepath.Join(logs, "nested")
+	writeBuildInputTree(t, []string{nested}, map[string]string{filepath.Join(logs, "runner.log"): "log\n"})
+	exact := workspaceShare{workspace: "a", share: vm.Share{HostPath: filepath.Join(logs, "runner.log")}, exactFile: true}
+	if err := checkExportPaths([]workspaceShare{{workspace: "b", share: vm.Share{HostPath: nested}}}, []workspaceShare{exact}); err != nil {
+		t.Errorf("checkExportPaths(nested beside an exact file) = %v, want nil", err)
+	}
+	err = checkExportPaths([]workspaceShare{exact}, []workspaceShare{{workspace: "b", share: vm.Share{HostPath: logs}}})
+	if err == nil {
+		t.Fatal("checkExportPaths(exact file in another workspace's share) = nil, want a conflict")
+	}
+	assertContains(t, err.Error(), "can be moved by that workspace")
+}
+
+// fakeBuilderVM records an image builder VM in stateDir whose supervisor has
+// pid.
+func fakeBuilderVM(t *testing.T, stateDir string, pid int) {
+	t.Helper()
+	if err := vm.WriteSpec(vm.Spec{Kind: vm.KindBuilder, Workspace: "builder", StateDir: stateDir}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(vm.State{PID: pid, Ready: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vm.StateFile(stateDir), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fakeStartingBuilder records a start of the builder in stateDir, which holds
+// its start lock until the test ends and has reserved shares and writableFiles.
+func fakeStartingBuilder(t *testing.T, stateDir, label string, shares []vm.Share, writableFiles []string) {
+	t.Helper()
+	lock, err := holdStartLock(stateDir, label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	if err := writeAdmission(stateDir, shares, writableFiles, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// realTempDir is a temporary directory without symbolic links in its path.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func liveNames(live []liveWorkspace) []string {
+	names := make([]string, 0, len(live))
+	for _, l := range live {
+		names = append(names, l.name)
+	}
+	return names
+}
+
+// The builder shares its control directory, not its whole guest data
+// directory; the rest is the boot root and the exact files of its runner.
+func TestBuilderExports(t *testing.T) {
+	t.Parallel()
+	state := "/state/builder"
+	files := vm.RunnerWritableFiles(vm.Spec{Kind: vm.KindBuilder, StateDir: state})
+	label := builderLabel("app")
+	got := builderExports(label, state, nil, files)
+	want := slices.Concat([]workspaceShare{
+		{workspace: label, share: vm.Share{HostPath: vm.BuilderControlDir(state)}, state: state},
+		{workspace: label, share: vm.Share{HostPath: vm.BootRootDir(state)}, state: state},
+	}, exactFiles(label, state, files))
+	if !slices.Equal(got, want) {
+		t.Errorf("builderExports() = %+v, want %+v", got, want)
+	}
+	if len(files) != 2 {
+		t.Errorf("RunnerWritableFiles(builder) = %v, want the Docker disk and the runner log", files)
+	}
+	for _, e := range got {
+		if e.share.HostPath == vm.GuestDataDir(state) {
+			t.Errorf("builderExports() exports the whole guest data directory: %+v", e)
+		}
+	}
+}
+
+func TestBuilderLabels(t *testing.T) {
+	t.Parallel()
+	labels := []string{builderLabel(""), builderLabel("app"), builderLabel("other")}
+	for i, l := range labels {
+		if !strings.Contains(l, " ") {
+			t.Errorf("builderLabel() = %q, want a name with spaces, which no workspace name has", l)
+		}
+		if slices.Index(labels, l) != i {
+			t.Errorf("builderLabel() = %q twice, want unique labels", l)
+		}
+	}
+}
+
+// Running, starting and orphaned builders are live in every state directory
+// the VM root holds, the isolated builder of the excepted workspace among
+// them; only the builder the caller names is left out.
+func TestLiveVMsBuilders(t *testing.T) {
+	t.Parallel()
+	root := realTempDir(t)
+	ws := func(name string) string { return filepath.Join(root, "workspaces", name) }
+	shared, appBuilder, otherBuilder := sharedBuilderDir(root), isolatedBuilderDir(ws("app")), isolatedBuilderDir(ws("other"))
+	sharedLabel, appLabel, otherLabel := builderLabel(""), builderLabel("app"), builderLabel("other")
+
+	fakeBuilderVM(t, shared, os.Getpid())
+	// The isolated builder of the excepted workspace, being started.
+	appFiles := vm.RunnerWritableFiles(vm.Spec{Kind: vm.KindBuilder, StateDir: appBuilder})
+	fakeStartingBuilder(t, appBuilder, appLabel, []vm.Share{{HostPath: "/b", GuestPath: "/b"}}, appFiles)
+	// The supervisor of this one is gone, but its runner still serves it.
+	fakeBuilderVM(t, otherBuilder, 0)
+	fakeOrphanRunner(t, otherBuilder, os.Getpid())
+	// A builder that ran once is not live.
+	fakeBuilderVM(t, isolatedBuilderDir(ws("idle")), 0)
+	fakeWorkspaceVM(t, root, "other", os.Getpid())
+
+	got, err := liveVMs(root, "app", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{appLabel, "other", otherLabel, sharedLabel}; !slices.Equal(liveNames(got), want) {
+		t.Fatalf("liveVMs() = %v, want %v", liveNames(got), want)
+	}
+	byName := map[string]liveWorkspace{}
+	for _, l := range got {
+		byName[l.name] = l
+	}
+	// A running builder exports what its spec says, a starting one what it
+	// recorded.
+	sharedFiles := vm.RunnerWritableFiles(vm.Spec{Kind: vm.KindBuilder, StateDir: shared})
+	if want := builderExports(sharedLabel, shared, nil, sharedFiles); !slices.Equal(byName[sharedLabel].exports, want) {
+		t.Errorf("shared builder exports = %+v, want %+v", byName[sharedLabel].exports, want)
+	}
+	want := builderExports(appLabel, appBuilder, []vm.Share{{HostPath: "/b", GuestPath: "/b"}}, appFiles)
+	if !slices.Equal(byName[appLabel].exports, want) {
+		t.Errorf("starting builder exports = %+v, want %+v", byName[appLabel].exports, want)
+	}
+	if got := byName[otherLabel].exports; len(got) == 0 {
+		t.Error("orphaned builder exports nothing, want its control directory, boot root and files")
+	}
+
+	// Leaving out one builder leaves out no other, and no workspace.
+	got, err = liveVMs(root, "", appBuilder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"other", otherLabel, sharedLabel}; !slices.Equal(liveNames(got), want) {
+		t.Errorf("liveVMs(except builder) = %v, want %v", liveNames(got), want)
+	}
+	// liveWorkspaces has no builder to leave out.
+	got, err = liveWorkspaces(root, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{appLabel, "other", otherLabel, sharedLabel}; !slices.Equal(liveNames(got), want) {
+		t.Errorf("liveWorkspaces() = %v, want %v", liveNames(got), want)
+	}
+}
+
+// The shared builder lives beside the workspaces, so it counts without any
+// workspace state.
+func TestLiveVMsSharedBuilderOnly(t *testing.T) {
+	t.Parallel()
+	root := realTempDir(t)
+	fakeBuilderVM(t, sharedBuilderDir(root), os.Getpid())
+	got, err := liveWorkspaces(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{builderLabel("")}; !slices.Equal(liveNames(got), want) {
+		t.Errorf("liveWorkspaces() = %v, want %v", liveNames(got), want)
+	}
+	// A live builder without a spec could share anything.
+	if err := os.Remove(vm.SpecFile(sharedBuilderDir(root))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := liveWorkspaces(root, ""); err == nil {
+		t.Error("liveWorkspaces() with a live builder without a spec = nil error")
+	}
+}
+
+func TestCheckBuilderAdmission(t *testing.T) {
+	t.Parallel()
+	const label = "shared image builder VM"
+	tests := []struct {
+		name    string
+		ws      func(root string) workspace.Resolved
+		cfg     func(root string) *config.Config
+		setup   func(t *testing.T, root string)
+		wantErr []string
+	}{
+		{
+			name: "inputs outside the exports",
+			ws: func(root string) workspace.Resolved {
+				return workspace.Resolved{Name: "app", Dockerfile: filepath.Join(root, "project", "Dockerfile")}
+			},
+		},
+		{
+			name: "own Dockerfile in the control directory",
+			ws: func(root string) workspace.Resolved {
+				return workspace.Resolved{Name: "app", Dockerfile: filepath.Join(vm.BuilderControlDir(sharedBuilderDir(root)), "Dockerfile")}
+			},
+			wantErr: []string{`of workspace "app" lies in the read-write share `, `of workspace "` + label + `"`, "mount them read-only"},
+		},
+		{
+			name: "own build context holding the boot root",
+			ws: func(root string) workspace.Resolved {
+				return workspace.Resolved{Name: "app", Dockerfile: "https://example.com/Dockerfile", BuildContext: filepath.Join(sharedBuilderDir(root), "microvm")}
+			},
+			wantErr: []string{`build context `, `of workspace "app"`, `read-write share `, `of workspace "` + label + `"`},
+		},
+		{
+			name: "own Dockerfile that is the Docker disk",
+			ws: func(root string) workspace.Resolved {
+				return workspace.Resolved{Name: "app", Dockerfile: filepath.Join(sharedBuilderDir(root), "docker.img")}
+			},
+			wantErr: []string{`of workspace "app" lies in the read-write share `},
+		},
+		{
+			name: "own Dockerfile that is the runner log",
+			ws: func(root string) workspace.Resolved {
+				return workspace.Resolved{Name: "app", Dockerfile: vm.RunnerWritableFiles(vm.Spec{Kind: vm.KindBuilder, StateDir: sharedBuilderDir(root)})[1]}
+			},
+			wantErr: []string{`of workspace "app" lies in the read-write share `},
+		},
+		{
+			name: "configured workspace Dockerfile in the boot root",
+			ws:   func(string) workspace.Resolved { return workspace.Resolved{Name: "app"} },
+			cfg: func(root string) *config.Config {
+				return &config.Config{Workspaces: map[string]config.Workspace{"other": {Dockerfile: filepath.Join(vm.BootRootDir(sharedBuilderDir(root)), "Dockerfile")}}}
+			},
+			wantErr: []string{`Dockerfile `, `of workspace "other" lies in the read-write share `},
+		},
+		{
+			name: "recorded inputs of a starting workspace of another configuration",
+			ws:   func(string) workspace.Resolved { return workspace.Resolved{Name: "app"} },
+			setup: func(t *testing.T, root string) {
+				in := buildInput{kind: inputDockerfile, path: filepath.Join(vm.BuilderControlDir(sharedBuilderDir(root)), "Dockerfile")}
+				fakeStartingWorkspace(t, root, "foreign", nil, nil, []buildInput{in})
+			},
+			wantErr: []string{`of workspace "foreign" lies in the read-write share `},
+		},
+		{
+			name: "inputs the caller reserved",
+			ws:   func(string) workspace.Resolved { return workspace.Resolved{Name: "app"} },
+			setup: func(t *testing.T, root string) {
+				in := buildInput{kind: inputDockerfile, path: filepath.Join(vm.BootRootDir(sharedBuilderDir(root)), "Dockerfile")}
+				fakeStartingWorkspace(t, root, "app", nil, nil, []buildInput{in})
+			},
+			wantErr: []string{`of workspace "app" lies in the read-write share `},
+		},
+		{
+			name: "read-write share of a running workspace holding the builder",
+			ws:   func(string) workspace.Resolved { return workspace.Resolved{Name: "app"} },
+			setup: func(t *testing.T, root string) {
+				fakeWorkspaceVM(t, root, "other", os.Getpid(), vm.Share{HostPath: root, GuestPath: "/r"})
+			},
+			wantErr: []string{`of workspace "` + label + `" lies in the read-write share `, `can be moved by that workspace`},
+		},
+		{
+			name: "read-write share of the starting caller holding the builder",
+			ws:   func(string) workspace.Resolved { return workspace.Resolved{Name: "app"} },
+			setup: func(t *testing.T, root string) {
+				fakeStartingWorkspace(t, root, "app", []vm.Share{{HostPath: root, GuestPath: "/r"}}, nil, nil)
+			},
+			wantErr: []string{`can be moved by that workspace`},
+		},
+		{
+			name: "read-only share holding the builder",
+			ws:   func(string) workspace.Resolved { return workspace.Resolved{Name: "app"} },
+			setup: func(t *testing.T, root string) {
+				fakeWorkspaceVM(t, root, "other", os.Getpid(), vm.Share{HostPath: root, GuestPath: "/r", ReadOnly: true})
+			},
+		},
+		{
+			name: "other builder running",
+			ws:   func(string) workspace.Resolved { return workspace.Resolved{Name: "app"} },
+			setup: func(t *testing.T, root string) {
+				fakeBuilderVM(t, isolatedBuilderDir(filepath.Join(root, "workspaces", "other")), os.Getpid())
+			},
+		},
+		{
+			name: "earlier builder alive",
+			ws:   func(string) workspace.Resolved { return workspace.Resolved{Name: "app"} },
+			setup: func(t *testing.T, root string) {
+				fakeBuilderVM(t, sharedBuilderDir(root), os.Getpid())
+			},
+			wantErr: []string{label, "the earlier VM still runs"},
+		},
+		{
+			name: "runner of an earlier builder alive without its supervisor",
+			ws:   func(string) workspace.Resolved { return workspace.Resolved{Name: "app"} },
+			setup: func(t *testing.T, root string) {
+				fakeBuilderVM(t, sharedBuilderDir(root), 0)
+				fakeOrphanRunner(t, sharedBuilderDir(root), os.Getpid())
+			},
+			wantErr: []string{"the earlier VM still runs", "host process tools"},
+		},
+		{
+			name: "earlier builder gone",
+			ws:   func(string) workspace.Resolved { return workspace.Resolved{Name: "app"} },
+			setup: func(t *testing.T, root string) {
+				fakeBuilderVM(t, sharedBuilderDir(root), 0)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := realTempDir(t)
+			// Missing directories below the builder could still become its
+			// exports, so the inputs' own directories must exist.
+			if err := os.MkdirAll(filepath.Join(root, "project"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if tt.setup != nil {
+				tt.setup(t, root)
+			}
+			cfg := &config.Config{}
+			if tt.cfg != nil {
+				cfg = tt.cfg(root)
+			}
+			ws := tt.ws(root)
+			dir := sharedBuilderDir(root)
+			spec := vm.Spec{Kind: vm.KindBuilder, Workspace: "builder", StateDir: dir}
+			before := stateFiles(t, root)
+			err := checkBuilderAdmission(cfg, &ws, spec, vm.RunnerWritableFiles(spec), label, root)
+			if !maps.Equal(before, stateFiles(t, root)) {
+				t.Error("checkBuilderAdmission() changed the records")
+			}
+			if len(tt.wantErr) == 0 {
+				if err != nil {
+					t.Fatalf("checkBuilderAdmission() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("checkBuilderAdmission() = nil, want %q", tt.wantErr)
+			}
+			for _, want := range tt.wantErr {
+				assertContains(t, err.Error(), want)
+			}
+		})
+	}
+}
+
+// The reservation holds the start lock, records the planned exports where
+// concurrent admissions read them, and touches nothing when it refuses.
+func TestReserveBuilder(t *testing.T) {
+	t.Parallel()
+	const label = "shared image builder VM"
+	spec := func(root string) vm.Spec {
+		return vm.Spec{Kind: vm.KindBuilder, Workspace: "builder", StateDir: sharedBuilderDir(root)}
+	}
+	ws := &workspace.Resolved{Name: "app"}
+
+	t.Run("recorded and visible while it starts", func(t *testing.T) {
+		t.Parallel()
+		root := realTempDir(t)
+		s := spec(root)
+		lock, err := reserveBuilder(&config.Config{}, ws, s, label, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := vm.RunnerWritableFiles(s)
+		rec, err := readAdmission(s.StateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(rec.WritableFiles, files) || len(rec.Shares) != 0 || len(rec.Inputs) != 0 {
+			t.Errorf("admission record = %+v, want the runner files %v only", rec, files)
+		}
+		if held, err := startLockHeld(s.StateDir); err != nil || !held {
+			t.Errorf("startLockHeld() after the reservation = %v, %v; want true", held, err)
+		}
+		// Another start sees the builder through its lock and record.
+		live, err := liveWorkspaces(root, "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{label}; !slices.Equal(liveNames(live), want) {
+			t.Fatalf("liveWorkspaces() = %v, want %v", liveNames(live), want)
+		}
+		if want := builderExports(label, s.StateDir, nil, files); !slices.Equal(live[0].exports, want) {
+			t.Errorf("exports of the starting builder = %+v, want %+v", live[0].exports, want)
+		}
+		if _, err := reserveBuilder(&config.Config{}, ws, s, label, root); err == nil {
+			t.Error("second reserveBuilder() = nil error, want the builder refused while it starts")
+		} else {
+			assertContains(t, err.Error(), "being started by another jailoc process")
+		}
+		if err := lock.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if live, err := liveWorkspaces(root, "other"); err != nil || len(live) != 0 {
+			t.Errorf("liveWorkspaces() after the start = %v, %v; want none", liveNames(live), err)
+		}
+	})
+
+	refused := []struct {
+		name  string
+		setup func(t *testing.T, root string)
+		cfg   *config.Config
+		want  string
+	}{
+		{"earlier builder alive", func(t *testing.T, root string) { fakeBuilderVM(t, sharedBuilderDir(root), os.Getpid()) }, &config.Config{}, "the earlier VM still runs"},
+		{"orphaned runner of an earlier builder", func(t *testing.T, root string) {
+			fakeBuilderVM(t, sharedBuilderDir(root), 0)
+			fakeOrphanRunner(t, sharedBuilderDir(root), os.Getpid())
+		}, &config.Config{}, "the earlier VM still runs"},
+		{"exposed input", func(t *testing.T, root string) {
+			if err := os.MkdirAll(sharedBuilderDir(root), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, "lies in the read-write share"},
+	}
+	for _, tt := range refused {
+		t.Run("refused: "+tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := realTempDir(t)
+			tt.setup(t, root)
+			s := spec(root)
+			cfg := tt.cfg
+			if cfg == nil {
+				cfg = &config.Config{Workspaces: map[string]config.Workspace{"other": {Dockerfile: filepath.Join(vm.BuilderControlDir(s.StateDir), "Dockerfile")}}}
+			}
+			before := stateFiles(t, s.StateDir)
+			lock, err := reserveBuilder(cfg, ws, s, label, root)
+			if err == nil {
+				_ = lock.Close()
+				t.Fatal("reserveBuilder() = nil error, want the start refused")
+			}
+			assertContains(t, err.Error(), tt.want)
+			if !maps.Equal(before, stateFiles(t, s.StateDir)) {
+				t.Error("reserveBuilder() changed the records of the builder")
+			}
+			if held, err := startLockHeld(s.StateDir); err != nil || held {
+				t.Errorf("startLockHeld() after a refused start = %v, %v; want the lock released", held, err)
+			}
+		})
+	}
+
+	// The start lock of the builder is the caller's own, so its scan leaves the
+	// builder out: a record of an earlier generation, even an unreadable one,
+	// is replaced and fails nothing. Another builder's is not.
+	t.Run("own record excluded", func(t *testing.T) {
+		t.Parallel()
+		root := realTempDir(t)
+		s := spec(root)
+		if err := os.MkdirAll(s.StateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(s.StateDir, admissionFile), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lock, err := reserveBuilder(&config.Config{}, ws, s, label, root)
+		if err != nil {
+			t.Fatalf("reserveBuilder() = %v, want nil: the record of its own earlier generation is replaced", err)
+		}
+		defer func() { _ = lock.Close() }()
+		if rec, err := readAdmission(s.StateDir); err != nil || len(rec.WritableFiles) == 0 {
+			t.Errorf("admission record = %+v, %v; want the reservation", rec, err)
+		}
+	})
+
+	t.Run("other builder record unreadable", func(t *testing.T) {
+		t.Parallel()
+		root := realTempDir(t)
+		other := isolatedBuilderDir(filepath.Join(root, "workspaces", "other"))
+		fakeStartingBuilder(t, other, builderLabel("other"), nil, nil)
+		if err := os.WriteFile(filepath.Join(other, admissionFile), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lock, err := reserveBuilder(&config.Config{}, ws, spec(root), label, root)
+		if err == nil {
+			_ = lock.Close()
+			t.Fatal("reserveBuilder() = nil error, want the unreadable record of another builder to fail it")
+		}
+		assertContains(t, err.Error(), builderLabel("other"))
+	})
+}
+
+// Whichever of the builder and the workspace starts first, the other start
+// sees it: the builder's exports against the inputs and shares of the
+// workspace, the isolated builder of the workspace itself included.
+func TestCheckVMAdmissionBuilders(t *testing.T) {
+	t.Parallel()
+	root := realTempDir(t)
+	app := filepath.Join(root, "workspaces", "app")
+	project := filepath.Join(root, "project")
+	inControl := func(dir string) *workspace.Resolved {
+		return &workspace.Resolved{Name: "app", Dockerfile: filepath.Join(vm.BuilderControlDir(dir), "Dockerfile")}
+	}
+	elsewhere := &workspace.Resolved{Name: "app", Dockerfile: filepath.Join(project, "Dockerfile")}
+	scratch := filepath.Join(root, "scratch")
+
+	tests := []struct {
+		name    string
+		setup   func(t *testing.T, root string)
+		ws      *workspace.Resolved
+		shares  []vm.Share
+		wantErr string
+	}{
+		{"nothing live", func(*testing.T, string) {}, elsewhere, []vm.Share{{HostPath: scratch, GuestPath: "/p"}}, ""},
+		{"running shared builder exposes the Dockerfile", func(t *testing.T, r string) { fakeBuilderVM(t, sharedBuilderDir(r), os.Getpid()) }, inControl(sharedBuilderDir(root)), nil, `of workspace "` + builderLabel("") + `"`},
+		{"starting isolated builder of the workspace exposes the Dockerfile", func(t *testing.T, r string) {
+			fakeStartingBuilder(t, isolatedBuilderDir(filepath.Join(r, "workspaces", "app")), builderLabel("app"), nil, vm.RunnerWritableFiles(vm.Spec{Kind: vm.KindBuilder, StateDir: isolatedBuilderDir(filepath.Join(r, "workspaces", "app"))}))
+		}, inControl(isolatedBuilderDir(app)), nil, `of workspace "` + builderLabel("app") + `"`},
+		{"orphaned isolated builder of the workspace", func(t *testing.T, r string) {
+			d := isolatedBuilderDir(filepath.Join(r, "workspaces", "app"))
+			fakeBuilderVM(t, d, 0)
+			fakeOrphanRunner(t, d, os.Getpid())
+		}, &workspace.Resolved{Name: "app", Dockerfile: filepath.Join(vm.BootRootDir(isolatedBuilderDir(app)), "Dockerfile")}, nil, `of workspace "` + builderLabel("app") + `"`},
+		{"share holding a running builder", func(t *testing.T, r string) { fakeBuilderVM(t, sharedBuilderDir(r), os.Getpid()) }, elsewhere, []vm.Share{{HostPath: root, GuestPath: "/r"}}, "can be moved by that workspace"},
+		{"read-only share holding a running builder", func(t *testing.T, r string) { fakeBuilderVM(t, sharedBuilderDir(r), os.Getpid()) }, elsewhere, []vm.Share{{HostPath: root, GuestPath: "/r", ReadOnly: true}}, ""},
+		{"running builder beside the inputs", func(t *testing.T, r string) { fakeBuilderVM(t, sharedBuilderDir(r), os.Getpid()) }, elsewhere, []vm.Share{{HostPath: scratch, GuestPath: "/p"}}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := realTempDir(t)
+			tt.setup(t, r)
+			ws := *tt.ws
+			// The same paths, re-rooted at this test's own root.
+			ws.Dockerfile = strings.Replace(ws.Dockerfile, root, r, 1)
+			shares := slices.Clone(tt.shares)
+			for i := range shares {
+				shares[i].HostPath = strings.Replace(shares[i].HostPath, root, r, 1)
+			}
+			for _, d := range []string{"project", "scratch"} {
+				if err := os.MkdirAll(filepath.Join(r, d), 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := checkVMAdmission(&config.Config{}, &ws, shares, nil, r)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("checkVMAdmission() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("checkVMAdmission() = nil, want %q", tt.wantErr)
+			}
+			assertContains(t, err.Error(), tt.wantErr)
+		})
+	}
 }
