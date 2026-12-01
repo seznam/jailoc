@@ -1399,6 +1399,43 @@ func TestProxyPrivilegedHelpersCheckInstallDirectories(t *testing.T) {
 	}
 }
 
+func TestProxyPrivilegedHelpersFollowRootOwnedSymlink(t *testing.T) {
+	// A root-owned system symlink (/etc on macOS, /bin on merged-/usr Linux) is
+	// followed and its target checked; without root the target then fails the
+	// ownership check, which proves the symlink itself was accepted.
+	link, target := rootOwnedSystemSymlink(t)
+	out, err := runHelperScript(t, `check_root_dir_chain "$JAILOC_TEST_DIR"`, map[string]string{"JAILOC_TEST_DIR": link})
+	if os.Geteuid() == 0 {
+		if err != nil {
+			t.Errorf("root-owned symlink %s: err = %v, output %q", link, err, out)
+		}
+	} else if want := "jailoc: " + target + " is not a root-owned directory"; err == nil || !strings.Contains(out, want) {
+		t.Errorf("root-owned symlink %s: err = %v, output %q, want %q", link, err, out, want)
+	}
+}
+
+// rootOwnedSystemSymlink returns a root-owned symlink directly below / and the
+// directory it resolves to.
+func rootOwnedSystemSymlink(t *testing.T) (link, target string) {
+	t.Helper()
+	for _, p := range []string{"/etc", "/var", "/bin", "/sbin", "/lib"} {
+		fi, err := os.Lstat(p)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != 0 {
+			continue
+		}
+		target, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, target
+	}
+	t.Skip("no root-owned symlink below /")
+	return "", ""
+}
+
 func TestServiceOwnedByUID(t *testing.T) {
 	t.Parallel()
 	const (

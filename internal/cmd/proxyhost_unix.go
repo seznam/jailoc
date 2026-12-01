@@ -292,11 +292,26 @@ check_root_dir() {
 	fi
 }
 # check_root_dir_chain DIR: refuse to install below a directory, or any of its
-# existing ancestors, that fails check_root_dir.
+# existing ancestors, that fails check_root_dir. A root-owned symlink among
+# them, such as /etc -> private/etc on macOS, is followed instead: the chain
+# checks its parents, so only root can retarget it, and every directory of the
+# path it resolves to must pass check_root_dir.
 check_root_dir_chain() {
 	dir="$1"
 	while :; do
-		check_root_dir "$dir"
+		if [ -L "$dir" ] && [ "$(ls -ldn "$dir" | awk '{print $3}')" = 0 ]; then
+			real="$(cd -P "$dir" 2>/dev/null && pwd -P)" || {
+				echo "jailoc: $dir is a symlink to no directory; refusing to install" >&2
+				exit 1
+			}
+			while :; do
+				check_root_dir "$real"
+				[ "$real" = "/" ] && break
+				real="$(dirname "$real")"
+			done
+		else
+			check_root_dir "$dir"
+		fi
 		[ "$dir" = "/" ] && break
 		dir="$(dirname "$dir")"
 	done
