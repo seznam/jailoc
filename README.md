@@ -54,6 +54,7 @@ Other ways to install:
 go generate ./internal/guestbin ./internal/brokerbin   # embed the jailoc-guest VM init and the listener broker
 go build ./cmd/jailoc
 go test ./...
+task                                                   # dist/jailoc with the VM runtime embedded (needs go-task, Podman or Docker)
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers VM integration tests, linting and commit style; [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) sets the community guidelines.

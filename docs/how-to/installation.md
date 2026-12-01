@@ -142,7 +142,13 @@ go install ./cmd/jailoc
 
 The binary lands in `$GOPATH/bin` (or `$HOME/go/bin` by default). Make sure that directory is on your `PATH`.
 
-A source build doesn't include the VM runtime (the `jailoc-vm-runner` process, libkrun and the libkrunfw guest kernel) and fails to start workspaces with `this jailoc build does not include the VM runtime`. Either set `runner` and `lib_dir` in the [`[vm]` section](../reference/configuration.md) as shown in [Check your platform](#check-your-platform), or build the runtime into `internal/vm/runtimebin/<os>-<arch>/` before `go install` with `scripts/vm-runtime/build-init.sh` followed by `scripts/vm-runtime/build-runtime-linux.sh` or `scripts/vm-runtime/build-runtime-darwin.sh` (see the comments in each script for its requirements).
+A source build doesn't include the VM runtime (the `jailoc-vm-runner` process, libkrun and the libkrunfw guest kernel) and fails to start workspaces with `this jailoc build does not include the VM runtime`. Either set `runner` and `lib_dir` in the [`[vm]` section](../reference/configuration.md) as shown in [Check your platform](#check-your-platform), or build a binary with the runtime embedded:
+
+```bash
+task
+```
+
+[Task](https://taskfile.dev) builds the runtime for your host (macOS arm64, Linux amd64 or arm64) into `internal/vm/runtimebin/<os>-<arch>/` with the scripts in `scripts/vm-runtime/` and writes the binary to `dist/jailoc`. It needs Git and Podman or Docker; on macOS also the Xcode command line tools, Rust and curl. The first run takes a while, later runs reuse the runtime until the pinned go-microvm revision or the scripts change.
 
 ## Know where the VM runtime lives
 
