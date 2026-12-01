@@ -880,6 +880,7 @@ func workspaceSpec(ctx context.Context, ws *workspace.Resolved, rt vmRuntimeFile
 		BuildCA:       buildCAState(ca),
 		UpstreamProxy: upstream,
 		CABundle:      caBase,
+		DesktopFrames: ws.EnableDesktop,
 	}
 	if ws.TmpStorage == config.TmpStorageDisk {
 		spec.TmpDiskSize = ws.TmpSizeBytes

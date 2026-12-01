@@ -141,6 +141,10 @@ type Spec struct {
 	// DefaultCacheDiskSize.
 	CacheDisk     bool  `json:"cache_disk,omitempty"`
 	CacheDiskSize int64 `json:"cache_disk_size,omitempty"`
+	// DesktopFrames attaches the DAX-mapped desktop frames share
+	// (DesktopFramesDir) to a desktop workspace VM; false in specs written
+	// before jailoc attached it, so their share limit stays as booted.
+	DesktopFrames bool `json:"desktop_frames,omitempty"`
 	// TmpDiskSize is the size in bytes of the sparse disk behind a
 	// disk-backed /tmp (Guest.Tmp.Storage "disk"); jailoc creates it fresh
 	// for every boot. Zero falls back to Guest.Tmp.SizeBytes.

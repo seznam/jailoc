@@ -184,7 +184,7 @@ func SpecMaxShares(spec Spec) int {
 
 // desktopFrames reports whether the VM described by spec gets the desktop
 // frames share.
-func desktopFrames(spec Spec) bool { return spec.Guest != nil && spec.Guest.Desktop != nil }
+func desktopFrames(spec Spec) bool { return spec.DesktopFrames }
 
 func maxShares(arch string, docker, diskTmp bool, extraDevices ...bool) int {
 	n := virtioIRQs[arch] - fixedDevices

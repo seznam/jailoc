@@ -405,20 +405,21 @@ func TestPrepareGuestDesktopFramesShare(t *testing.T) {
 		return out
 	}
 	for _, tt := range []struct {
-		name    string
-		desktop *guest.Desktop
-		want    []guest.Share
+		name   string
+		frames bool
+		want   []guest.Share
 	}{
-		{name: "without desktop"},
-		{name: "with desktop", desktop: &guest.Desktop{}, want: []guest.Share{{Tag: framesTag, GuestPath: guest.DesktopFramesDir, DAX: true}}},
+		{name: "without frames share"},
+		{name: "with frames share", frames: true, want: []guest.Share{{Tag: framesTag, GuestPath: guest.DesktopFramesDir, DAX: true}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			spec := Spec{
-				StateDir:    t.TempDir(),
-				GuestBinary: bin,
-				Guest:       &guest.Config{Desktop: tt.desktop},
-				Shares:      []Share{{HostPath: "/host/project"}},
+				StateDir:      t.TempDir(),
+				GuestBinary:   bin,
+				Guest:         &guest.Config{Desktop: &guest.Desktop{}},
+				Shares:        []Share{{HostPath: "/host/project"}},
+				DesktopFrames: tt.frames,
 			}
 			files, err := prepareGuest(spec, nil)
 			if err != nil {
@@ -432,7 +433,7 @@ func TestPrepareGuestDesktopFramesShare(t *testing.T) {
 				t.Fatalf("DAX shares = %+v, want %+v", got, tt.want)
 			}
 			info, err := os.Stat(DesktopFramesDir(spec.StateDir))
-			if tt.desktop == nil {
+			if !tt.frames {
 				if !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("frames dir without desktop: %v, want it absent", err)
 				}
