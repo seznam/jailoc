@@ -150,11 +150,15 @@ The check includes shared and isolated builder VMs, including their boot root an
 
 When checking these jailoc-managed paths, jailoc rejects ambiguous overlaps in VM state. A missing path can conflict even if its spelling differs. Existing sibling paths with distinct identities do not count as aliases.
 
+A read-write share cannot overlap the host directories that hold VM state and admission records. If an existing VM already exposes that state, jailoc refuses new workspace and builder VM starts until it stops.
+
 A workspace whose read-write shares expose the build inputs of any other configured workspace, running or not, is refused too: its guest could change them before that workspace's next build. The build inputs of a workspace that runs or is starting count as well, also when another configuration file defines it. A read-write share whose own path runs through a symbolic link, or a directory left by `..`, inside a read-write share of another running or starting workspace is refused in both start orders: that guest could repoint the path after the check. So is a read-write share nested strictly inside a read-write share of another running or starting workspace, in either start order: that guest could replace the parent directory with a link. Sharing the same directory in both workspaces is not nesting. A second start of the same workspace while one is in progress fails, and so does `jailoc down --purge` of it, or of a workspace whose VM processes still run.
 
 Read-only shares (`mounts` with `:ro`) of build inputs are allowed. jailoc never converts a share to read-only, and there is no opt-out.
 
 A replacement VM cannot start until both the supervisor and the runner of the earlier VM have exited. Until then jailoc keeps the earlier VM's share records. Purging a workspace also requires its isolated builder to have stopped.
+
+A running workspace without an admission record prevents other VM starts. Stop that workspace and start it again to record its build inputs. This can be necessary after an upgrade.
 
 The error lists every conflict and ends with the fix:
 

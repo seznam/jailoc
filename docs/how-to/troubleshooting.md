@@ -306,6 +306,8 @@ keep build inputs out of read-write shares: share directories without them, moun
 
 If the error names two nested read-write shares instead of a build input, change the share paths so one does not sit inside the other, make one read-only, or stop the other workspace before starting this one.
 
+If the error names the VM state directory, change the read-write share so it neither contains nor sits inside that directory. If the share belongs to a running workspace, stop it with `jailoc down <workspace>` before retrying.
+
 `jailoc reload` and `jailoc up` on a running workspace print a `WARNING` instead when the running VM's read-write shares expose build inputs; the affected builds are refused until the shares change and the workspace is restarted. Check the exposed files before the next build: removing the share does not undo what the guest changed.
 
 `workspace "p" is being started by another jailoc process` means a second `jailoc up` or `jailoc restart` of the same workspace runs; wait for the first one.
@@ -313,6 +315,8 @@ If the error names two nested read-write shares instead of a build input, change
 If the error says `the earlier VM still runs`, wait for its supervisor and runner to exit. If the VM is not ready or has lost its supervisor, `jailoc down` cannot stop it. Use the state directory named in the error to identify the remaining VM processes with your host's process tools and stop them before retrying. A purge also refuses while the workspace VM or its isolated builder is still starting or running.
 
 If the error names `runner-spawn.json`, jailoc could not confirm whether the earlier start left a runner. Check for a runner for that workspace with your host's process tools and stop it if found. Remove only the `runner-spawn.json` file named in the error after confirming the runner has exited. Until then, starts and purges that depend on this state can be refused.
+
+If a running workspace has no `admission.json`, stop the named workspace with `jailoc down <workspace>`, then start it again before retrying. A workspace left running across an upgrade may not have recorded its build inputs.
 
 A build context with more than 500,000 entries is refused; set a smaller `build_context`. See [Keep build inputs out of read-write shares](custom-images.md#keep-build-inputs-out-of-read-write-shares) and [Build inputs and read-write shares](../reference/image-resolution.md#build-inputs-and-read-write-shares).
 
