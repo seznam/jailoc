@@ -112,6 +112,10 @@ const (
 	ChromeBinary = "/opt/google/chrome/google-chrome"
 	// ChromeCDPEnv names the CDP endpoint of the desktop Chrome in sessions.
 	ChromeCDPEnv = "JAILOC_CHROME_CDP"
+	// ChromeProfileDir is the desktop Chrome's profile below the agent's
+	// home. The host keeps it on the state disk; the google-chrome wrapper of
+	// the Chrome layer names the same directory.
+	ChromeProfileDir = ".local/share/jailoc/chrome"
 )
 
 // HostAliases resolve to the broker gateway in /etc/hosts, where host_ports

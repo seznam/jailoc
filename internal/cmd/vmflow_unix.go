@@ -876,6 +876,7 @@ func workspaceSpec(ctx context.Context, ws *workspace.Resolved, rt vmRuntimeFile
 		GPGAgent:      gpgAgent,
 		HostServices:  hostServices,
 		BuildCA:       buildCAState(ca),
+		ChromeVersion: ws.Desktop.ChromeVersion,
 		UpstreamProxy: upstream,
 		CABundle:      caBase,
 	}
@@ -1328,7 +1329,7 @@ func statusRestartChanges(ws *workspace.Resolved, running vm.Spec) []string {
 		out = append(out, "network.ipv6")
 	}
 	if running.Guest != nil {
-		out = append(out, desktopRestartChanges(running.Guest.Desktop, guestDesktop(ws))...)
+		out = append(out, desktopRestartChanges(running.Guest.Desktop, guestDesktop(ws), running.ChromeVersion, ws.Desktop.ChromeVersion)...)
 	}
 	// A reload replaces the relay allowlist of a VM whose guest supports it.
 	if running.Guest != nil && !proxyReloadable(running) {

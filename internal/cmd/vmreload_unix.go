@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -128,20 +129,18 @@ func reloadVMLocked(ctx context.Context, cfg *config.Config, ws *workspace.Resol
 }
 
 // runningProxyPorts are the guest ports the running VM reserves for the proxy
-// relay and the desktop: the relay port itself, the desktop's web port and,
-// when only a restart changes the relay allowlist, that allowlist. They stay
-// reserved whatever the configuration now says, until a restart. A reload
-// replaces the allowlist of a VM that supports it, so the configuration alone
-// decides its route ports.
+// relay and the desktop: the relay port itself, the ports of its desktop
+// (desktopPorts) and, when only a restart changes the relay allowlist, that
+// allowlist. They stay reserved whatever the configuration now says, until a
+// restart. A reload replaces the allowlist of a VM that supports it, so the
+// configuration alone decides its route ports.
 func runningProxyPorts(running vm.Spec) map[int]string {
 	reserved := map[int]string{}
 	g := running.Guest
 	if g == nil {
 		return reserved
 	}
-	if g.Desktop != nil {
-		reserved[guest.DesktopPort] = "the desktop"
-	}
+	maps.Copy(reserved, desktopPorts(g.Desktop))
 	if g.ProxyRelay == nil {
 		return reserved
 	}
@@ -187,18 +186,52 @@ func checkReloadProxyCollision(name string, running, want vm.Spec) error {
 	return checkReloadDesktopRoutes(name, running, want)
 }
 
+// desktopPorts are the guest ports the desktop d serves, by what serves
+// them: the Selkies web port and, with Chrome, its CDP port. None without a
+// desktop.
+func desktopPorts(d *guest.Desktop) map[int]string {
+	ports := map[int]string{}
+	if d == nil {
+		return ports
+	}
+	ports[guest.DesktopPort] = "the desktop"
+	if d.Chrome {
+		ports[guest.ChromeCDPPort] = "the desktop Chrome"
+	}
+	return ports
+}
+
+// droppedDesktopRoute returns the first route port of routes that the
+// desktop running still serves but the desktop want no longer has, and what
+// serves it: only a restart stops it, so the route would serve the running
+// desktop. ok is false when there is none. A desktop the configuration keeps
+// reserves its ports itself.
+func droppedDesktopRoute(running, want *guest.Desktop, routes []int) (port int, what string, ok bool) {
+	kept := desktopPorts(want)
+	served := desktopPorts(running)
+	for _, p := range routes {
+		if what, ok := served[p]; ok {
+			if _, ok := kept[p]; !ok {
+				return p, what, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
 // checkReloadDesktopRoutes fails a reload whose proxy routes use a guest port
 // of the desktop the running VM still runs because the configuration dropped
-// desktop.enable since the VM started: the route would serve the desktop. A
-// configuration that keeps the desktop reserves its ports itself.
+// desktop.enable or desktop.chrome since the VM started.
 func checkReloadDesktopRoutes(name string, running, want vm.Spec) error {
-	if running.Guest == nil || running.Guest.Desktop == nil || want.Guest == nil || want.Guest.Desktop != nil || want.Guest.ProxyRelay == nil {
+	if running.Guest == nil || want.Guest == nil || want.Guest.ProxyRelay == nil {
 		return nil
 	}
+	var routes []int
 	for _, p := range want.Guest.ProxyRelay.Ports {
-		if p == guest.DesktopPort {
-			return fmt.Errorf("workspace %q: a proxy route uses guest port %d, which the running VM serves as the desktop; run `jailoc restart %s` to apply it (this ends running sessions)", name, p, name)
-		}
+		routes = append(routes, int(p))
+	}
+	if p, what, ok := droppedDesktopRoute(running.Guest.Desktop, want.Guest.Desktop, routes); ok {
+		return fmt.Errorf("workspace %q: a proxy route uses guest port %d, which the running VM serves as %s; run `jailoc restart %s` to apply it (this ends running sessions)", name, p, what, name)
 	}
 	return nil
 }
@@ -373,15 +406,17 @@ func snapshotsReloadable(running vm.Spec) bool {
 }
 
 // desktopRestartChanges names the desktop settings that differ between the
-// running guest desktop and the wanted one; nil means no desktop. A new
-// desktop.chrome_version changes only the image, which the next restart
-// uses, like a new harness version.
-func desktopRestartChanges(running, want *guest.Desktop) []string {
+// running guest desktop and the wanted one (nil means no desktop) and
+// between the Chrome versions they run (vm.Spec.ChromeVersion). A running
+// spec without a version records none to compare.
+func desktopRestartChanges(running, want *guest.Desktop, runningVersion, wantVersion string) []string {
 	switch {
 	case (running != nil) != (want != nil):
 		return []string{"desktop.enable"}
 	case running != nil && running.Chrome != want.Chrome:
 		return []string{"desktop.chrome"}
+	case running != nil && running.Chrome && runningVersion != "" && runningVersion != wantVersion:
+		return []string{"desktop.chrome_version"}
 	}
 	return nil
 }
@@ -428,7 +463,7 @@ func restartOnlyChanges(running, want vm.Spec) []string {
 	if guestIPv6(running) != want.Guest.IPv6 {
 		out = append(out, "network.ipv6")
 	}
-	out = append(out, desktopRestartChanges(running.Guest.Desktop, want.Guest.Desktop)...)
+	out = append(out, desktopRestartChanges(running.Guest.Desktop, want.Guest.Desktop, running.ChromeVersion, want.ChromeVersion)...)
 	if !proxyReloadable(running) && !slices.Equal(guestProxyPorts(running.Guest), guestProxyPorts(want.Guest)) {
 		out = append(out, "proxy")
 	}

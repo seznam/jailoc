@@ -366,6 +366,19 @@ func TestStatusRestartChanges(t *testing.T) {
 	if got := statusRestartChanges(omoWS, newOmoSpec); len(got) != 0 {
 		t.Errorf("omo spec with matching tmpfs: got %v, want no changes", got)
 	}
+	chromeWS := *ws
+	chromeWS.Desktop = workspace.Desktop{Enable: true, Chrome: true, ChromeVersion: "158.0.8127.107"}
+	chromeSpec := matching
+	chromeSpec.GuestProtocol = guest.Protocol
+	chromeSpec.Guest = &guest.Config{NoPrivilegeEscalation: true, Desktop: &guest.Desktop{Chrome: true}}
+	chromeSpec.ChromeVersion = "158.0.8127.107"
+	if got := statusRestartChanges(&chromeWS, chromeSpec); len(got) != 0 {
+		t.Errorf("matching Chrome version: got %v, want no changes", got)
+	}
+	chromeWS.Desktop.ChromeVersion = "159.0.1.2"
+	if got := statusRestartChanges(&chromeWS, chromeSpec); !slices.Equal(got, []string{"desktop.chrome_version"}) {
+		t.Errorf("new Chrome version: got %v, want [desktop.chrome_version]", got)
+	}
 }
 
 func TestConfigLabel(t *testing.T) {

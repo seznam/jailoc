@@ -74,7 +74,7 @@ enable = true
 chrome = true
 ```
 
-- Chrome starts automatically after Selkies and runs with its sandbox on. Its profile is `/home/agent/.local/share/jailoc/chrome`, which persists in the workspace home.
+- Chrome starts automatically after Selkies and runs with its sandbox on. Its profile is `/home/agent/.local/share/jailoc/chrome`. It is kept on the workspace's state disk like the agent's state, so logins survive restarts; with `profile = false` it starts empty with every VM, like the agent's state.
 - Remote debugging listens on `127.0.0.1:9222` inside the VM only. It isn't reachable from the host or the network, and guest port 9222 is reserved while Chrome is on.
 - Sessions get `JAILOC_CHROME_CDP=http://127.0.0.1:9222`. Point the agent's browser tooling at it, for example Playwright MCP with `--cdp-endpoint http://127.0.0.1:9222`, or chrome-devtools-mcp with `--browser-url=http://127.0.0.1:9222`:
 
@@ -86,7 +86,7 @@ chrome = true
 - You see the same browser on the desktop route and can take it over.
 - jailoc restarts Chrome when it exits, for example when you close its window, with a backoff of up to 30 s.
 - `/usr/local/bin/google-chrome` opens a page in the running Chrome with the same profile.
-- A forwarded [`ca_bundle`](../reference/configuration.md#ca_bundle) is imported into Chrome's NSS database.
+- Chrome's NSS database trusts the forwarded [`ca_bundle`](../reference/configuration.md#ca_bundle). jailoc adds and removes its roots before every Chrome start and on `jailoc reload`; an open Chrome may trust a new root only after it restarts, for example after you close its window.
 - Use `memory = "6g"` or more.
 
 !!! warning

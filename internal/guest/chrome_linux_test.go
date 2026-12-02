@@ -1,7 +1,10 @@
 package guest
 
 import (
+	"crypto/sha256"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,86 +138,134 @@ func TestChromeLoopStopsWhileRunning(t *testing.T) {
 	}
 }
 
-func TestImportChromeCAs(t *testing.T) {
+func TestSyncChromeCAs(t *testing.T) {
 	t.Parallel()
 	type call struct {
 		args  string
 		stdin bool
 	}
-	record := func(calls *[]call) agentCommand {
-		return func(_ account, _ []string, stdin []byte, name string, args ...string) error {
+	// record answers certutil -L with listing and records every call.
+	record := func(calls *[]call, listing string) agentCommand {
+		return func(_ account, _ []string, stdin []byte, name string, args ...string) ([]byte, error) {
 			*calls = append(*calls, call{name + " " + strings.Join(args, " "), len(stdin) > 0})
-			return nil
+			if name == "certutil" && args[0] == "-L" {
+				return []byte(listing), nil
+			}
+			return nil, nil
 		}
 	}
-	t.Run("no bundle", func(t *testing.T) {
-		t.Parallel()
-		var calls []call
-		if err := importChromeCAs("", account{home: t.TempDir()}, nil, record(&calls)); err != nil || len(calls) != 0 {
-			t.Errorf("err = %v, calls = %v; want nothing done", err, calls)
-		}
-	})
-	t.Run("new database", func(t *testing.T) {
-		t.Parallel()
-		home := t.TempDir()
+	writeBundle := func(t *testing.T, content []byte) string {
+		t.Helper()
 		bundle := filepath.Join(t.TempDir(), "ca.crt")
-		content := append(testCertPEM(t, "one"), testCertPEM(t, "two")...)
 		if err := os.WriteFile(bundle, content, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		var calls []call
-		if err := importChromeCAs(bundle, account{home: home}, nil, record(&calls)); err != nil {
-			t.Fatal(err)
-		}
-		db := filepath.Join(home, ".pki/nssdb")
-		if len(calls) != 4 {
-			t.Fatalf("calls = %v, want mkdir, create and two adds", calls)
-		}
-		if want := "mkdir -p -m 0700 " + db; calls[0].args != want {
-			t.Errorf("call 0 = %q, want %q", calls[0].args, want)
-		}
-		if want := "certutil -N --empty-password -d sql:" + db; calls[1].args != want {
-			t.Errorf("call 1 = %q, want %q", calls[1].args, want)
-		}
-		for _, c := range calls[2:] {
-			if !strings.HasPrefix(c.args, "certutil -A -d sql:"+db+" -n jailoc CA ") || !strings.HasSuffix(c.args, " -t C,, -a") || !c.stdin {
-				t.Errorf("add call = %+v, want a certutil -A of one certificate on stdin", c)
-			}
-		}
-		if calls[2].args == calls[3].args {
-			t.Errorf("both certificates got the nickname of %q", calls[2].args)
-		}
-	})
-	t.Run("existing database", func(t *testing.T) {
-		t.Parallel()
-		home := t.TempDir()
-		db := filepath.Join(home, ".pki/nssdb")
+		return bundle
+	}
+	// existingDB is a home whose NSS database exists.
+	existingDB := func(t *testing.T) (home, db string) {
+		t.Helper()
+		home = t.TempDir()
+		db = filepath.Join(home, ".pki/nssdb")
 		if err := os.MkdirAll(db, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(db, "cert9.db"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		bundle := filepath.Join(t.TempDir(), "ca.crt")
-		if err := os.WriteFile(bundle, testCertPEM(t, "one"), 0o600); err != nil {
-			t.Fatal(err)
+		return home, db
+	}
+	listingOf := func(names ...string) string {
+		out := "\nCertificate Nickname                                         Trust Attributes\n                                                             SSL,S/MIME,JAR/XPI\n\n"
+		for _, n := range names {
+			out += fmt.Sprintf("%-60s C,,\n", n)
 		}
+		return out
+	}
+	one, two := testCertPEM(t, "one"), testCertPEM(t, "two")
+	nameOf := func(pemBytes []byte) string {
+		block, _ := pem.Decode(pemBytes)
+		sum := sha256.Sum256(block.Bytes)
+		return fmt.Sprintf("jailoc CA %x", sum[:8])
+	}
+
+	t.Run("no bundle and no database", func(t *testing.T) {
+		t.Parallel()
 		var calls []call
-		if err := importChromeCAs(bundle, account{home: home}, nil, record(&calls)); err != nil {
+		if err := syncChromeCAs("", account{home: t.TempDir()}, nil, record(&calls, "")); err != nil || len(calls) != 0 {
+			t.Errorf("err = %v, calls = %v; want nothing done", err, calls)
+		}
+	})
+	t.Run("new database", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		var calls []call
+		if err := syncChromeCAs(writeBundle(t, append(slices.Clone(one), two...)), account{home: home}, nil, record(&calls, listingOf())); err != nil {
 			t.Fatal(err)
 		}
-		if len(calls) != 2 || strings.Contains(calls[1].args, " -N ") {
-			t.Errorf("calls = %v, want mkdir and one add, no database creation", calls)
+		db := filepath.Join(home, ".pki/nssdb")
+		want := []string{
+			"mkdir -p -m 0700 " + db,
+			"certutil -N --empty-password -d sql:" + db,
+			"certutil -L -d sql:" + db,
+			"certutil -A -d sql:" + db + " -n " + nameOf(one) + " -t C,, -a",
+			"certutil -A -d sql:" + db + " -n " + nameOf(two) + " -t C,, -a",
+		}
+		var got []string
+		for _, c := range calls {
+			got = append(got, c.args)
+			if strings.Contains(c.args, " -A ") != c.stdin {
+				t.Errorf("call %q: stdin = %v, want a certificate only for an add", c.args, c.stdin)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("calls = %q\nwant    %q", got, want)
+		}
+	})
+	t.Run("replaced and removed roots", func(t *testing.T) {
+		t.Parallel()
+		home, db := existingDB(t)
+		stale := "jailoc CA 0123456789abcdef"
+		var calls []call
+		// The database has one and a stale jailoc CA plus a certificate
+		// of the user; the bundle now has one and two.
+		listing := listingOf(nameOf(one), stale, "Corp Root")
+		if err := syncChromeCAs(writeBundle(t, append(slices.Clone(one), two...)), account{home: home}, nil, record(&calls, listing)); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"certutil -L -d sql:" + db,
+			"certutil -D -d sql:" + db + " -n " + stale,
+			"certutil -A -d sql:" + db + " -n " + nameOf(two) + " -t C,, -a",
+		}
+		var got []string
+		for _, c := range calls {
+			got = append(got, c.args)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("calls = %q\nwant    %q", got, want)
+		}
+	})
+	t.Run("bundle turned off", func(t *testing.T) {
+		t.Parallel()
+		home, db := existingDB(t)
+		var calls []call
+		if err := syncChromeCAs("", account{home: home}, nil, record(&calls, listingOf(nameOf(one), "Corp Root"))); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"certutil -L -d sql:" + db, "certutil -D -d sql:" + db + " -n " + nameOf(one)}
+		var got []string
+		for _, c := range calls {
+			got = append(got, c.args)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("calls = %q\nwant    %q", got, want)
 		}
 	})
 	t.Run("command failure", func(t *testing.T) {
 		t.Parallel()
-		bundle := filepath.Join(t.TempDir(), "ca.crt")
-		if err := os.WriteFile(bundle, testCertPEM(t, "one"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		fail := func(account, []string, []byte, string, ...string) error { return errors.New("boom") }
-		if err := importChromeCAs(bundle, account{home: t.TempDir()}, nil, fail); err == nil || !strings.Contains(err.Error(), "boom") {
+		fail := func(account, []string, []byte, string, ...string) ([]byte, error) { return nil, errors.New("boom") }
+		if err := syncChromeCAs(writeBundle(t, one), account{home: t.TempDir()}, nil, fail); err == nil || !strings.Contains(err.Error(), "boom") {
 			t.Errorf("err = %v, want the command failure", err)
 		}
 	})

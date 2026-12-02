@@ -120,6 +120,8 @@ func TestDesktopProxy(t *testing.T) {
 		if out, err := d.guest(ctx, t, "curl -fsS --max-time 5 http://192.168.127.2:9222/json/version"); err == nil {
 			t.Fatalf("CDP answers on the guest NIC: %s", out)
 		}
+		// The profile is a bind from the state disk, so it survives restarts.
+		d.mustGuest(ctx, t, `grep -q ' /home/agent/.local/share/jailoc/chrome ' /proc/self/mountinfo`)
 		// Stop the main Chrome process, the oldest one, and wait until its CDP
 		// server is gone before waiting for the restarted one.
 		d.mustGuest(ctx, t, `pkill -o -f '^/opt/google/chrome/google-chrome ' && for i in $(seq 100); do curl -fsS --max-time 1 http://127.0.0.1:9222/json/version >/dev/null 2>&1 || exit 0; sleep 0.1; done; exit 1`)

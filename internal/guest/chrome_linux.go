@@ -6,20 +6,22 @@ import (
 	"encoding/pem"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/stacklok/go-microvm/guest/reaper"
 )
 
 const (
-	// chromeProfileDir is the Chrome profile below the agent's home. The
-	// google-chrome wrapper of the Chrome layer names the same directory.
-	chromeProfileDir = ".local/share/jailoc/chrome"
 	// chromeNSSDir is the NSS database Chrome on Linux reads user-added
 	// roots from, below the agent's home.
 	chromeNSSDir = ".pki/nssdb"
@@ -44,7 +46,7 @@ func chromeSpec(home string) desktopSpec {
 		name: "chrome",
 		argv: []string{
 			ChromeBinary,
-			"--user-data-dir=" + filepath.Join(home, chromeProfileDir),
+			"--user-data-dir=" + filepath.Join(home, ChromeProfileDir),
 			"--remote-debugging-port=" + strconv.Itoa(ChromeCDPPort),
 			"--remote-debugging-address=" + desktopHost,
 			"--no-first-run", "--no-default-browser-check",
@@ -122,17 +124,34 @@ type chromeSupervisor struct {
 	mu     sync.Mutex
 	// proc is the Chrome started last; pid 0 before the first start.
 	proc desktopProc
+
+	logger *slog.Logger
+	// syncCA brings Chrome's NSS database in line with a CA bundle.
+	syncCA func(bundle string) error
+	// caMu serializes syncCA and guards caBundle, the forwarded CA bundle
+	// of the last boot or reload (Config.CABundle; empty without one).
+	caMu     sync.Mutex
+	caBundle string
 }
 
-// startChrome starts the supervisor of spec, which imports the forwarded CA
-// bundle at caBundle before every start of Chrome.
+// startChrome starts the supervisor of spec, which brings Chrome's NSS
+// database in line with the forwarded CA bundle, caBundle until a reload
+// replaces it, before every start of Chrome.
 func startChrome(logger *slog.Logger, spec desktopSpec, run desktopRun, acct account, caBundle string) *chromeSupervisor {
-	s := &chromeSupervisor{stopCh: make(chan struct{}), done: make(chan struct{})}
+	s := &chromeSupervisor{
+		stopCh:   make(chan struct{}),
+		done:     make(chan struct{}),
+		logger:   logger,
+		caBundle: caBundle,
+		syncCA: func(bundle string) error {
+			return syncChromeCAs(bundle, acct, run.env, runAsAgent)
+		},
+	}
 	loop := chromeLoop{
 		start: func() (int, error) {
-			if err := importChromeCAs(caBundle, acct, run.env, runAsAgent); err != nil {
-				logger.Warn("forwarded CA bundle not imported into Chrome", "error", err)
-			}
+			s.caMu.Lock()
+			s.syncCAsLocked()
+			s.caMu.Unlock()
 			pid, err := run.start(spec)
 			if err != nil {
 				return 0, err
@@ -163,6 +182,24 @@ func startChrome(logger *slog.Logger, spec desktopSpec, run desktopRun, acct acc
 	return s
 }
 
+// setCABundle records the forwarded CA bundle of a reload and brings
+// Chrome's NSS database in line with it. Chrome reads the database when it
+// starts, so an open Chrome may trust a new root only once it restarts.
+func (s *chromeSupervisor) setCABundle(bundle string) {
+	s.caMu.Lock()
+	defer s.caMu.Unlock()
+	s.caBundle = bundle
+	s.syncCAsLocked()
+}
+
+// syncCAsLocked syncs the NSS database with caBundle; caMu is held. A
+// failure only costs Chrome the forwarded roots, so it is logged.
+func (s *chromeSupervisor) syncCAsLocked() {
+	if err := s.syncCA(s.caBundle); err != nil {
+		s.logger.Warn("forwarded CA bundle not synced into Chrome", "error", err)
+	}
+}
+
 // halt stops the supervisor and returns the Chrome it started last, still to
 // be stopped, or nothing when none runs.
 func (s *chromeSupervisor) halt() []desktopProc {
@@ -177,62 +214,102 @@ func (s *chromeSupervisor) halt() []desktopProc {
 }
 
 // agentCommand runs a program as the agent user with env and the given
-// standard input.
-type agentCommand func(acct account, env []string, stdin []byte, name string, args ...string) error
+// standard input, and returns its standard output.
+type agentCommand func(acct account, env []string, stdin []byte, name string, args ...string) ([]byte, error)
 
 // runAsAgent is the agentCommand of the guest.
-func runAsAgent(acct account, env []string, stdin []byte, name string, args ...string) error {
+func runAsAgent(acct account, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
+	var stdout, stderr bytes.Buffer
 	cmd := exec.Command(name, args...) //nolint:gosec // G204: fixed programs, arguments built by the guest
 	cmd.Env = env
 	cmd.Dir = acct.home
 	cmd.Stdin = bytes.NewReader(stdin)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: acct.uid, Gid: acct.gid}}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%s %v: %w: %s", name, args, err, bytes.TrimSpace(out))
+	// The reaper must not collect the program's exit status before Wait.
+	release, err := reaper.Track(cmd, cmd.Start)
+	if err != nil {
+		return nil, fmt.Errorf("start %s: %w", name, err)
 	}
-	return nil
+	err = cmd.Wait()
+	release()
+	if err != nil {
+		return nil, fmt.Errorf("%s %v: %w: %s", name, args, err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return stdout.Bytes(), nil
 }
 
-// importChromeCAs adds the certificates of the forwarded CA bundle at bundle
-// (Config.CABundle; empty without one) to the NSS database Chrome reads in
-// the agent's home, creating the database when it is missing. Every step runs
-// as the agent user: the home is the agent's, so root must not follow paths
-// in it. Adding a certificate again replaces it.
-func importChromeCAs(bundle string, acct account, env []string, run agentCommand) error {
-	if bundle == "" {
-		return nil
+// chromeCAName matches the nickname jailoc gives a forwarded CA in Chrome's
+// NSS database at the start of a certutil -L line.
+var chromeCAName = regexp.MustCompile(`(?m)^(jailoc CA [0-9a-f]{16})\s`)
+
+// syncChromeCAs makes the jailoc CAs in the NSS database Chrome reads in
+// the agent's home the certificates of the forwarded CA bundle at bundle
+// (Config.CABundle; empty without one): it adds the missing ones and deletes
+// the ones the bundle no longer has. Other certificates stay. It creates the
+// database only when there is something to add. Every step runs as the
+// agent user: the home is the agent's, so root must not follow paths in it.
+func syncChromeCAs(bundle string, acct account, env []string, run agentCommand) error {
+	type ca struct {
+		name string
+		pem  []byte
 	}
-	pemBytes, err := os.ReadFile(bundle) //nolint:gosec // G304: the host-forwarded CA bundle path
-	if err != nil {
-		return fmt.Errorf("read the CA bundle: %w", err)
-	}
-	var certs []*pem.Block
-	for rest := pemBytes; ; {
-		var block *pem.Block
-		if block, rest = pem.Decode(rest); block == nil {
-			break
+	var want []ca
+	if bundle != "" {
+		pemBytes, err := os.ReadFile(bundle) //nolint:gosec // G304: the host-forwarded CA bundle path
+		if err != nil {
+			return fmt.Errorf("read the CA bundle: %w", err)
 		}
-		if block.Type == "CERTIFICATE" {
-			certs = append(certs, block)
+		for rest := pemBytes; ; {
+			var block *pem.Block
+			if block, rest = pem.Decode(rest); block == nil {
+				break
+			}
+			if block.Type == "CERTIFICATE" {
+				sum := sha256.Sum256(block.Bytes)
+				want = append(want, ca{fmt.Sprintf("jailoc CA %x", sum[:8]), pem.EncodeToMemory(block)})
+			}
 		}
-	}
-	if len(certs) == 0 {
-		return nil
 	}
 	db := filepath.Join(acct.home, chromeNSSDir)
-	if err := run(acct, env, nil, "mkdir", "-p", "-m", "0700", db); err != nil {
-		return fmt.Errorf("create the NSS database directory: %w", err)
-	}
 	if _, err := os.Stat(filepath.Join(db, "cert9.db")); err != nil {
-		if err := run(acct, env, nil, "certutil", "-N", "--empty-password", "-d", "sql:"+db); err != nil {
+		if len(want) == 0 {
+			return nil
+		}
+		if _, err := run(acct, env, nil, "mkdir", "-p", "-m", "0700", db); err != nil {
+			return fmt.Errorf("create the NSS database directory: %w", err)
+		}
+		if _, err := run(acct, env, nil, "certutil", "-N", "--empty-password", "-d", "sql:"+db); err != nil {
 			return fmt.Errorf("create the NSS database: %w", err)
 		}
 	}
-	for _, c := range certs {
-		sum := sha256.Sum256(c.Bytes)
-		name := fmt.Sprintf("jailoc CA %x", sum[:8])
-		if err := run(acct, env, pem.EncodeToMemory(c), "certutil", "-A", "-d", "sql:"+db, "-n", name, "-t", "C,,", "-a"); err != nil {
-			return fmt.Errorf("add %s: %w", name, err)
+	listing, err := run(acct, env, nil, "certutil", "-L", "-d", "sql:"+db)
+	if err != nil {
+		return fmt.Errorf("list the NSS database: %w", err)
+	}
+	have := map[string]bool{}
+	for _, m := range chromeCAName.FindAllSubmatch(listing, -1) {
+		have[string(m[1])] = true
+	}
+	keep := map[string]bool{}
+	for _, c := range want {
+		keep[c.name] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(have)) {
+		if keep[name] {
+			continue
+		}
+		if _, err := run(acct, env, nil, "certutil", "-D", "-d", "sql:"+db, "-n", name); err != nil {
+			return fmt.Errorf("delete %s: %w", name, err)
+		}
+	}
+	for _, c := range want {
+		if have[c.name] {
+			continue
+		}
+		have[c.name] = true // a bundle may list a certificate twice
+		if _, err := run(acct, env, c.pem, "certutil", "-A", "-d", "sql:"+db, "-n", c.name, "-t", "C,,", "-a"); err != nil {
+			return fmt.Errorf("add %s: %w", c.name, err)
 		}
 	}
 	return nil

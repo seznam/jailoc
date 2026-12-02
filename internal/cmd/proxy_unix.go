@@ -545,11 +545,9 @@ func reconcileProxyVM(cfg *config.Config, ws *workspace.Resolved, stateDir strin
 	if !reload && desktopChanged(ws, running.Guest) {
 		return fmt.Errorf("workspace %q: the running VM does not match the configured desktop.enable; run `jailoc restart %s` first (this ends running sessions)", ws.Name, ws.Name)
 	}
-	if running.Guest.Desktop != nil && !ws.Desktop.Enable {
-		for _, r := range ws.Proxy {
-			if r.Port == config.DesktopWebPort {
-				return fmt.Errorf("workspace %q: proxy route %q targets the running desktop; run `jailoc restart %s` first", ws.Name, r.Name, ws.Name)
-			}
+	for _, r := range ws.Proxy {
+		if _, what, ok := droppedDesktopRoute(running.Guest.Desktop, guestDesktop(ws), []int{r.Port}); ok {
+			return fmt.Errorf("workspace %q: proxy route %q targets %s of the running VM; run `jailoc restart %s` first", ws.Name, r.Name, what, ws.Name)
 		}
 	}
 	if changed := proxyChanges(ws, running.Guest); len(changed) > 0 {
