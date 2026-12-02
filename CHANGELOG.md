@@ -1,5 +1,94 @@
 # Changelog
 
+## [2.12.0](https://github.com/seznam/jailoc/compare/v2.11.1...v2.12.0) (2026-12-02)
+
+
+### Features
+
+* **agent:** add pi coding agent ([c82d4b9](https://github.com/seznam/jailoc/commit/c82d4b9f34cc73bdfc4733d7018dcdb3c4ffff82))
+* **build:** add Taskfile for a local build with the VM runtime embedded ([2ffe504](https://github.com/seznam/jailoc/commit/2ffe504754f83b61a17bf29f0687821d4a477f86))
+* **build:** add Taskfile for a local build with the VM runtime embedded ([afcf26e](https://github.com/seznam/jailoc/commit/afcf26e27c1f6166bfe9205071f0ba26cc1b9fc5))
+* **cmd:** refuse starts whose read-write shares expose build inputs ([8645d2e](https://github.com/seznam/jailoc/commit/8645d2eb6805910075af3e447889db765f4d6b31))
+* **cmd:** refuse VM starts whose read-write shares expose build inputs ([193a1ff](https://github.com/seznam/jailoc/commit/193a1ff45ecd3d2c077a446e852f7421881d7661))
+* **config:** inherit the default build context for workspace overlays ([9dc2566](https://github.com/seznam/jailoc/commit/9dc2566478e48499e850ec9a9a2631fe4369cecc))
+* **config:** inherit the default build context for workspace overlays ([2d376eb](https://github.com/seznam/jailoc/commit/2d376eb271ee225f4bf9e62e48ddf6fac32d4a62))
+* **desktop:** add a desktop table with Google Chrome over CDP ([165abd1](https://github.com/seznam/jailoc/commit/165abd1815cd15b4965fc6c96b06a80ec8a751d2))
+* **desktop:** add a desktop table with Google Chrome over CDP ([92bc73e](https://github.com/seznam/jailoc/commit/92bc73e1cf7146ac55c25d211eec9b3e1a4aebe5))
+* **desktop:** add native workspace desktop ([3061e44](https://github.com/seznam/jailoc/commit/3061e440dd16258d6b6fbf8646c68e1360ac3759))
+* **desktop:** resize the desktop to the browser window ([f4f48be](https://github.com/seznam/jailoc/commit/f4f48beab38e6910da718e17b051f7eedededa41))
+* **desktop:** resize the desktop to the browser window ([3f729d8](https://github.com/seznam/jailoc/commit/3f729d8d11686ffab272bab10acc54994b887fb1))
+* **docker:** build the Docker, desktop and agent layers in one build ([6714765](https://github.com/seznam/jailoc/commit/6714765cbad8cec2f4341b796806153a12eac013))
+* **docker:** build the Docker, desktop and agent layers in one build ([03aa254](https://github.com/seznam/jailoc/commit/03aa254aaa0eb62b6ad66c3a9f0f54c6e22b0c22))
+* **proxy:** name the desktop web app after its workspace ([b988101](https://github.com/seznam/jailoc/commit/b988101be02504b8b47d7ee86ec35348666abe31))
+* **proxy:** name the desktop web app after its workspace ([51ac9e8](https://github.com/seznam/jailoc/commit/51ac9e8e357490875efc609dc07889baea14f2e1))
+* **proxy:** resolve jailoc.local names without per-route hosts entries ([eb04553](https://github.com/seznam/jailoc/commit/eb045536e463a7019018ebf3bc5b8ecdf77f860c))
+* **vm:** expose the runner PID and boot root of a workspace VM ([01af4e1](https://github.com/seznam/jailoc/commit/01af4e1086118215ba5d6de69c2c468b225a5751))
+
+
+### Bug Fixes
+
+* **build:** build the darwin runtime with macOS tools ahead of GNU ones on PATH ([e7399bd](https://github.com/seznam/jailoc/commit/e7399bd3924c68eaeee88032e9d76b486573196f))
+* **build:** rebuild the guest init when its build inputs change ([46ff8ba](https://github.com/seznam/jailoc/commit/46ff8ba49c4e9e474b3bf3af3d4c571022f7dcf0))
+* **build:** reject non-native targets in the runtime build ([6424de7](https://github.com/seznam/jailoc/commit/6424de7db3952cd5e1466b2a2b258cb63f85b877))
+* **cmd:** account for builder exports and runner files in admission ([4f181bd](https://github.com/seznam/jailoc/commit/4f181bd13c5e19b9e996011a2e6e648444003a8e))
+* **cmd:** follow root-owned symlinks like macOS /etc in proxy install ([0f5e242](https://github.com/seznam/jailoc/commit/0f5e2421f5ff6dc075248273761a52a5c4071097))
+* **cmd:** follow root-owned symlinks like macOS /etc in proxy install ([d8197da](https://github.com/seznam/jailoc/commit/d8197da7cc21eb8c1eb5774391033332f67ddf07))
+* **cmd:** give nested share refusals their own remedy ([2c29161](https://github.com/seznam/jailoc/commit/2c291612607fd7ed70b0d9e0721b881fd4c093db))
+* **cmd:** give nested share refusals their own remedy ([85a828a](https://github.com/seznam/jailoc/commit/85a828a29f48aa931b9af93e295ab1d83669708c))
+* **cmd:** keep VM admission records reliable across startup ([293c426](https://github.com/seznam/jailoc/commit/293c426c1c176ff34ec096cb110ac456164da301))
+* **cmd:** preserve VM admission across boot generations ([1568466](https://github.com/seznam/jailoc/commit/1568466feb1b8cf1f25e7feffcf788906236c0ad))
+* **cmd:** protect VM admission state and require live records ([41f0570](https://github.com/seznam/jailoc/commit/41f057086fc89645953e091d3398b7c644d307a3))
+* **cmd:** reject writable VM state path components ([36a373e](https://github.com/seznam/jailoc/commit/36a373eb6a7c3e0f2121b1a960573ff3053e6828))
+* **desktop:** bound the Chrome CA helpers and cancel them when the desktop stops ([f4d5d82](https://github.com/seznam/jailoc/commit/f4d5d82ebc7aa418c7a91696bee957b7821dedcb))
+* **desktop:** end the process group of every Chrome that exits ([e3ced08](https://github.com/seznam/jailoc/commit/e3ced08be4712f9a91a7c4165ca95d1fb6e419f9))
+* **desktop:** install the pinned Chrome from Google's package pool by checksum ([c6afcd2](https://github.com/seznam/jailoc/commit/c6afcd24724545e590ba0e6da3ceb99c5f2f50e1))
+* **desktop:** keep OAuth callbacks off the desktop and Chrome ports ([af84108](https://github.com/seznam/jailoc/commit/af8410806815bd662d352f0cb23ff1d2222dba71))
+* **desktop:** keep the Chrome profile, CAs, CDP port and version in step with the VM ([0ef2153](https://github.com/seznam/jailoc/commit/0ef2153fe5ee0c4c109565baa0c787640a67a10b))
+* **desktop:** let the pinned Chrome replace a newer one in a custom base ([6f8dc10](https://github.com/seznam/jailoc/commit/6f8dc103392c4b67cf3cee2919de774eaab191d3))
+* **desktop:** run the Selkies clipboard codec without workers ([65ad85b](https://github.com/seznam/jailoc/commit/65ad85bb37a134b193d7907db59b2f6c6b90b10c))
+* **desktop:** sync Chrome's CAs after a reload in the background ([a70f48d](https://github.com/seznam/jailoc/commit/a70f48ddafcdcd5e0285deff631a3e47cd2a15ce))
+* **docker:** keep the generated overlay Dockerfile out of the build context directory ([303dbf7](https://github.com/seznam/jailoc/commit/303dbf77dc38f368029ed2d784492070a904228f))
+* **proxy:** allow blob: workers so browser desktop streamers start ([eef6974](https://github.com/seznam/jailoc/commit/eef6974b7f2e7ce74ec46770d9984f57e4bf3dbb))
+* **proxy:** allow blob: workers so browser desktop streamers start ([21b6f7b](https://github.com/seznam/jailoc/commit/21b6f7b2547942aa4f7279af7d61fdc8866f719f))
+* **proxy:** reload routes while a desktop restart is pending ([24dc17e](https://github.com/seznam/jailoc/commit/24dc17eef6eec7d71b6615496e395b2bd26c4ba3))
+* **proxy:** serve the jailoc icon at the desktop page's icon paths ([4b343b4](https://github.com/seznam/jailoc/commit/4b343b45dc90b70ec74d9b975d7545b4ab933808))
+* **session:** point recovery hints at the directory the session started in ([aecca8b](https://github.com/seznam/jailoc/commit/aecca8b51c5c9d5ee4a2bb131f0800e2e6c91045))
+* **session:** show the commands that get back to a lost or ended session ([5feb67d](https://github.com/seznam/jailoc/commit/5feb67db926921bf4876fac7260956fae551c899))
+* **session:** show the commands that get back to a lost or ended session ([e86ea06](https://github.com/seznam/jailoc/commit/e86ea0691c5c18992eef2eb20f675b38e0c5169d))
+* **vm:** keep live Linux thread groups in admission ([ad8dc0a](https://github.com/seznam/jailoc/commit/ad8dc0a54a6ba47a0047c5517ea587e2f8a9fdff))
+* **vm:** restrict Linux runner writes to individual logs ([cf84a34](https://github.com/seznam/jailoc/commit/cf84a34782510a10e4ef2950c9baf93244454771))
+* **vm:** retain runner liveness across interrupted starts ([d3f9ea0](https://github.com/seznam/jailoc/commit/d3f9ea0a0ff172812b59ab4a962dd73dfab472f0))
+* **vm:** skip per-container direct access rules in the builder dockerd ([e912751](https://github.com/seznam/jailoc/commit/e9127512038b7d84b8d0730e054f5b1295963e31))
+* **vm:** skip per-container direct access rules in the builder dockerd ([3fea49f](https://github.com/seznam/jailoc/commit/3fea49f0885709f365ee4c8c31423d27d3adc3fb))
+* **vm:** track runner exit and writable paths for admission ([8b0a9bc](https://github.com/seznam/jailoc/commit/8b0a9bc958227688e4fc38040483bfea8e63cff6))
+
+
+### Documentation
+
+* **cmd:** explain VM admission and recovery ([f175f22](https://github.com/seznam/jailoc/commit/f175f227820311c1b1176126f287ce2956b9e009))
+* **config:** document default build context precedence ([1c17968](https://github.com/seznam/jailoc/commit/1c1796812693fbff22859040b67b312edac7ea43))
+* document refusing build inputs in read-write shares ([1d1a3e4](https://github.com/seznam/jailoc/commit/1d1a3e46f50d8589c01b69f627ee11e6d584ecde))
+* **images:** explain builder and runner file admission ([cc4a44a](https://github.com/seznam/jailoc/commit/cc4a44a43c1bd0377a707ae89c9b7d051940f06f))
+* **images:** explain nested read-write share conflicts ([088925d](https://github.com/seznam/jailoc/commit/088925dd0ab95cb5938319de28e62c0247b0fef7))
+* **images:** explain VM state exclusions and recovery ([a1ad844](https://github.com/seznam/jailoc/commit/a1ad844f97f153bf4f84bb7495a340cd1858a092))
+* **images:** explain VM state path restrictions ([3364434](https://github.com/seznam/jailoc/commit/3364434945c7a0c692eaac1f07264ec35eea386b))
+* **images:** note that a default build context applies to URL Dockerfiles ([76082f6](https://github.com/seznam/jailoc/commit/76082f6e426a542b1198caaa1690415cda6ee4e7))
+* **images:** note that a default build context applies to URL Dockerfiles ([890be96](https://github.com/seznam/jailoc/commit/890be969860875a0d11e1ce69e4efd39ac8a90b2))
+* **images:** show how to share a build context ([6ab4a8f](https://github.com/seznam/jailoc/commit/6ab4a8fecef3b98dfca609d29b4af9e495ade46d))
+* **vm:** document the Landlock ABI 3 requirement ([06c4c1b](https://github.com/seznam/jailoc/commit/06c4c1b02fce2daeedd600f853dc0d433ef3440b))
+
+
+### Tests
+
+* **cmd:** keep the symlink fixture non-root-owned when tests run as root ([5ee3b8a](https://github.com/seznam/jailoc/commit/5ee3b8a0ecb8d369ffb3c15bfa863ad91aed4b52))
+* **desktop:** check Chrome after its CDP is up and that its group ends ([15f5f13](https://github.com/seznam/jailoc/commit/15f5f1387f681ce50ba7d5ec871d49861cf5c993))
+* **desktop:** match the Chrome browser by its launcher path ([fc7e63a](https://github.com/seznam/jailoc/commit/fc7e63a27bc86b63e1582afe84fcdb6e0c3ac1e2))
+* **netbroker:** hand out test ports below the ephemeral range ([8a4be35](https://github.com/seznam/jailoc/commit/8a4be35b44512b63b3887a315cddb4073ad8725e))
+* **netbroker:** hand out test ports below the ephemeral range ([e899d64](https://github.com/seznam/jailoc/commit/e899d64cc45b2ab6514f9adac36c0e3e8d9adf8e))
+* **netbroker:** keep the fake guest NIC from dropping frames ([164ccb6](https://github.com/seznam/jailoc/commit/164ccb673c5f1f48d8aac444b36c0c6b53ee443b))
+* **netbroker:** keep the fake guest NIC from dropping frames ([9771cc8](https://github.com/seznam/jailoc/commit/9771cc864da139945ca6b8d95c7575fd5ff1cf30))
+* **vmintegration:** cover refusing a start that exposes the Dockerfile ([8e79333](https://github.com/seznam/jailoc/commit/8e79333db72d3827ac64b347e3325c2e01d6dbfc))
+
 ## [2.11.1](https://github.com/seznam/jailoc/compare/v2.11.0...v2.11.1) (2026-11-30)
 
 
