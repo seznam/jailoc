@@ -4,8 +4,10 @@ package cmd
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -416,6 +418,93 @@ func TestStageSnapshotsDirectorySymlinkRoot(t *testing.T) {
 			target, err := os.Readlink(filepath.Join(staged, "nested-link"))
 			if err != nil || target != "data" {
 				t.Fatalf("nested link = %q, %v", target, err)
+			}
+		})
+	}
+}
+
+// TestAgentConfigSnapshotsImportConfig checks for every harness that the
+// built-in allowlist copies only the listed files and that import_config
+// narrows the copy to the files it names.
+func TestAgentConfigSnapshotsImportConfig(t *testing.T) {
+	t.Parallel()
+	for _, h := range agent.All() {
+		t.Run(h.Name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			write := func(rel string) {
+				p := filepath.Join(home, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var unlisted []string
+			for _, cf := range h.ConfigFiles {
+				switch {
+				case cf.Include != nil:
+					write(cf.Path + "/AGENTS.md")
+					write(cf.Path + "/auth.json")
+					unlisted = append(unlisted, cf.Path+"/auth.json")
+				case filepath.Ext(cf.Path) != "":
+					write(cf.Path)
+				default:
+					write(cf.Path + "/a.md")
+				}
+			}
+			// A file next to the listed ones is never copied.
+			write(filepath.Dir(h.ConfigFiles[0].Path) + "/unlisted-secret.json")
+			unlisted = append(unlisted, filepath.Dir(h.ConfigFiles[0].Path)+"/unlisted-secret.json")
+
+			staged := func(h agent.Harness) []string {
+				snapshots := agentConfigSnapshots(h, home, nil)
+				state := t.TempDir()
+				binds, err := stageSnapshots(state, snapshots, "")
+				if err != nil {
+					t.Fatalf("stageSnapshots: %v", err)
+				}
+				root := filepath.Join(vm.GuestReadOnlyDir(state), snapshotsDir, snapshotGeneration(binds))
+				var got []string
+				for i, s := range snapshots {
+					base := filepath.Join(root, strconv.Itoa(i))
+					err := filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
+						if err != nil || d.IsDir() {
+							return err
+						}
+						rel, _ := filepath.Rel(base, p)
+						got = append(got, strings.TrimPrefix(path.Join(s.Container, filepath.ToSlash(rel)), guestHome+"/"))
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				return got
+			}
+
+			all := staged(h)
+			for _, u := range unlisted {
+				if slices.Contains(all, u) {
+					t.Errorf("built-in allowlist copied %s: %v", u, all)
+				}
+			}
+			for _, cf := range h.ConfigFiles {
+				if !slices.ContainsFunc(all, func(g string) bool { return g == cf.Path || strings.HasPrefix(g, cf.Path+"/") }) {
+					t.Errorf("built-in allowlist did not copy %s: %v", cf.Path, all)
+				}
+			}
+
+			first := h.ConfigFiles[0].Path
+			narrow, err := h.WithImportConfig([]string{"~/" + first})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, g := range staged(narrow) {
+				if g != first && !strings.HasPrefix(g, first+"/") {
+					t.Errorf("import_config [~/%s] copied %s", first, g)
+				}
 			}
 		})
 	}

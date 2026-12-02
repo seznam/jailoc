@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -78,6 +79,7 @@ type protected struct {
 type gitConfigCopier struct {
 	home       string
 	xdg        string
+	keys       []string // git_config_keys patterns
 	warn       func(format string, args ...any)
 	out        []snapshot
 	refs       []func()           // references yet to be followed
@@ -100,15 +102,17 @@ type claim struct {
 // configuration into the guest: ~/.gitconfig and the config, ignore and
 // attributes files of $XDG_CONFIG_HOME/git (~/.config/git when xdg is
 // empty), plus the files they reference under the home directory, with
-// includes followed. Configuration files are copied with host-home paths
-// rewritten for the guest; see rewriteGitConfig. Referenced files that are
-// missing, outside the home directory or hold credentials are reported
-// through warn. Every snapshot carries the content jailoc read and checked.
-func gitConfigSnapshots(home, xdg string, warn func(format string, args ...any)) []snapshot {
+// includes followed. Configuration files are copied with only the variables
+// keys allows and host-home paths rewritten for the guest; see
+// rewriteGitConfig. A file referenced by a variable is copied only when keys
+// allows the variable. Referenced files that are missing, outside the home
+// directory or hold credentials are reported through warn. Every snapshot
+// carries the content jailoc read and checked.
+func gitConfigSnapshots(home, xdg string, keys []string, warn func(format string, args ...any)) []snapshot {
 	if xdg == "" {
 		xdg = filepath.Join(home, ".config")
 	}
-	c := &gitConfigCopier{home: home, xdg: xdg, warn: warn, seen: map[[2]string]bool{}, dests: map[string]claim{}}
+	c := &gitConfigCopier{home: home, xdg: xdg, keys: keys, warn: warn, seen: map[[2]string]bool{}, dests: map[string]claim{}}
 	for _, name := range gitCredentialDirs {
 		c.protect(name)
 	}
@@ -206,7 +210,7 @@ func (c *gitConfigCopier) config(key, src, dest string) {
 		return
 	}
 	c.count++
-	c.out = append(c.out, snapshot{Mount: mountOf(src, dest), data: rewriteGitConfig(data, c.home)})
+	c.out = append(c.out, snapshot{Mount: mountOf(src, dest), data: rewriteGitConfig(data, c.home, c.keys), scan: gitSecretScan})
 	for _, e := range parseGitConfig(data) {
 		name := e.section + "." + e.key
 		switch {
@@ -222,7 +226,7 @@ func (c *gitConfigCopier) config(key, src, dest string) {
 				p, d := filepath.Join(filepath.Dir(src), e.value), path.Join(path.Dir(dest), filepath.ToSlash(e.value))
 				c.refs = append(c.refs, func() { c.config(display, p, d) })
 			}
-		case gitFileKeys[name] != "":
+		case gitFileKeys[name] != "" && config.GitConfigKeyAllowed(c.keys, e.section, e.key):
 			if p, ok := c.expand(e.value); ok {
 				c.refs = append(c.refs, func() { c.file(gitFileKeys[name], p, "", gitPublicFiles[name]) })
 			}
@@ -244,7 +248,7 @@ func (c *gitConfigCopier) file(key, src, dest string, public *publicFile) {
 			return
 		}
 	}
-	c.out = append(c.out, snapshot{Mount: mountOf(src, dest), data: data})
+	c.out = append(c.out, snapshot{Mount: mountOf(src, dest), data: data, scan: gitFileSecretScan})
 }
 
 // load claims dest for src and returns dest and the content of src. An empty
@@ -444,33 +448,74 @@ var gitdirTilde = regexp.MustCompile(`(?i)^(\s*\[\s*includeif\s+"gitdir(?:/i)?:)
 
 // rewriteGitConfig adapts a Git configuration file for the guest, where the
 // home directory is /home/agent but workspace paths keep their host
-// location. Path values under the host home directory become ~/ paths, so
-// they name the copies in the guest home, and gitdir conditions starting with
-// ~/ name the host home directory, so they keep matching the shared
-// repositories.
-func rewriteGitConfig(data []byte, home string) []byte {
+// location. Only the variables that keys (git_config_keys patterns) allow
+// and the include.path and includeIf.path variables are kept, each with the
+// section header in front of it; comments and the other variables become
+// empty lines, so every line keeps its number in the host file. Path values
+// under the host home directory become ~/ paths, so they name the copies in
+// the guest home, and gitdir conditions starting with ~/ name the host home
+// directory, so they keep matching the shared repositories.
+func rewriteGitConfig(data []byte, home string, keys []string) []byte {
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	lines := strings.Split(string(data), "\n")
-	out := make([]string, 0, len(lines))
+	out := make([]string, len(lines))
 	entries := parseGitConfig(data)
 	next := 0
+	header, written := -1, true
 	for n := 0; n < len(lines); n++ {
+		line := lines[n]
+		if _, ok := gitSectionHeader(line); ok {
+			header, written = n, false
+		}
 		for next < len(entries) && entries[next].first < n {
 			next++
 		}
-		line := lines[n]
-		if next < len(entries) && entries[next].first == n {
-			e := entries[next]
-			if rest, ok := strings.CutPrefix(e.value, home+"/"); ok && gitPathKeys[e.section+"."+e.key] {
-				line = rewriteGitEntry(line, "~/"+rest)
-				n = e.last
-			}
+		if next >= len(entries) || entries[next].first != n {
+			continue
 		}
-		if m := gitdirTilde.FindStringSubmatchIndex(line); m != nil {
-			line = line[:m[3]] + quoteGitString(home) + "/" + line[m[1]:]
+		e := entries[next]
+		name := e.section + "." + e.key
+		if name != "include.path" && name != "includeif.path" && !config.GitConfigKeyAllowed(keys, e.section, e.key) {
+			n = e.last
+			continue
 		}
-		out = append(out, line)
+		if !written && header != n {
+			h, _ := gitSectionHeader(lines[header])
+			out[header] = rewriteGitdir(h, home)
+		}
+		written = true
+		if rest, ok := strings.CutPrefix(e.value, home+"/"); ok && gitPathKeys[name] {
+			out[n] = rewriteGitdir(rewriteGitEntry(line, "~/"+rest), home)
+		} else {
+			out[n] = rewriteGitdir(line, home)
+			copy(out[n+1:e.last+1], lines[n+1:e.last+1])
+		}
+		n = e.last
 	}
 	return []byte(strings.Join(out, "\n"))
+}
+
+// gitSectionHeader returns the section header that starts line, such as
+// [includeIf "gitdir:~/src/"], with the indentation in front of it.
+func gitSectionHeader(line string) (string, bool) {
+	rest := strings.TrimLeft(line, " \t")
+	if !strings.HasPrefix(rest, "[") {
+		return "", false
+	}
+	end := strings.IndexByte(rest, ']')
+	if end < 0 {
+		return "", false
+	}
+	return line[:len(line)-len(rest)+end+1], true
+}
+
+// rewriteGitdir points a gitdir condition starting with ~/ in a section
+// header at the start of line at the host home directory.
+func rewriteGitdir(line, home string) string {
+	if m := gitdirTilde.FindStringSubmatchIndex(line); m != nil {
+		return line[:m[3]] + quoteGitString(home) + "/" + line[m[1]:]
+	}
+	return line
 }
 
 // rewriteGitEntry returns the configuration line of the variable that starts

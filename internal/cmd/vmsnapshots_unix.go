@@ -34,25 +34,30 @@ const guestKnownHosts = guestHome + "/.ssh/known_hosts"
 
 // snapshot is a copy of a host file or directory bound read-only into the
 // guest. When data is not nil it is the content of the copy, generated from
-// the host file. exclude names entries of a directory left out of the copy,
-// relative to it; extra holds files added to a directory copy that its source
-// does not have, by relative path.
+// the host file. include, when not nil, names the entries of a directory in
+// the copy (see agent.IncludeMatch); exclude names entries left out of it,
+// relative to it; extra holds files added to a directory copy that its
+// source does not have, by relative path. scan is how the copy is checked
+// for secrets before the VM gets it.
 type snapshot struct {
 	config.Mount
 	data    []byte
+	include []string
 	exclude []string
 	extra   map[string][]byte
+	scan    scanKind
 }
 
 // vmSnapshots returns the workspace snapshots: the Git configuration
 // (git_config, see gitConfigSnapshots), known_hosts (ssh_auth_sock) and the
 // agent configuration (import_agent_config, see agentConfigSnapshots) as default
-// snapshots, overridden by configured snapshots.
+// snapshots, overridden by configured snapshots. It fails when the Git or
+// agent configuration that remains holds secrets; see scanSnapshots.
 func vmSnapshots(ws *workspace.Resolved, shares []vm.Share) ([]snapshot, error) {
 	var defaults []snapshot
 	home, homeErr := os.UserHomeDir()
 	if ws.GitConfig && homeErr == nil {
-		defaults = gitConfigSnapshots(home, os.Getenv("XDG_CONFIG_HOME"), func(format string, args ...any) {
+		defaults = gitConfigSnapshots(home, os.Getenv("XDG_CONFIG_HOME"), ws.GitConfigKeys, func(format string, args ...any) {
 			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "warning: workspace %q: git_config: "+format+"\n", append([]any{ws.Name}, args...)...)
 		})
 	}
@@ -114,6 +119,9 @@ func vmSnapshots(ws *workspace.Resolved, shares []vm.Share) ([]snapshot, error) 
 	slices.SortStableFunc(snapshots, func(a, b snapshot) int {
 		return cmp.Compare(strings.Count(a.Container, "/"), strings.Count(b.Container, "/"))
 	})
+	if err := scanSnapshots(ws, home, snapshots); err != nil {
+		return nil, err
+	}
 	return snapshots, nil
 }
 
@@ -139,7 +147,8 @@ func overlaps(a, b string) bool {
 }
 
 // agentConfigSnapshots returns the import_agent_config snapshots of the harness: its
-// host configuration files that exist. A file whose destination overlaps a
+// host configuration files that exist, limited to the entries of a
+// directory that its include list names. A file whose destination overlaps a
 // share, such as a mounted or profile state directory, is left out: the agent
 // reads it from the share. The copy of the agent's configuration directory
 // gets the .gitignore the agent would otherwise write into it.
@@ -148,7 +157,7 @@ func agentConfigSnapshots(h agent.Harness, home string, shares []vm.Share) []sna
 	for _, cf := range h.ConfigFiles {
 		src := filepath.Join(home, filepath.FromSlash(cf.Path))
 		info, err := os.Stat(src) //nolint:gosec // G703: agent configuration in the user's home
-		if err != nil {
+		if err != nil || (cf.Include != nil && !info.IsDir()) {
 			continue
 		}
 		dest := guestHome + "/" + cf.Path
@@ -157,7 +166,7 @@ func agentConfigSnapshots(h agent.Harness, home string, shares []vm.Share) []sna
 		}) {
 			continue
 		}
-		s := snapshot{Mount: mountOf(src, dest), exclude: cf.Exclude}
+		s := snapshot{Mount: mountOf(src, dest), include: cf.Include, exclude: cf.Exclude, scan: agentSecretScan}
 		if info.IsDir() {
 			if len(cf.Extra) > 0 {
 				s.extra = make(map[string][]byte, len(cf.Extra)+1)
@@ -279,7 +288,7 @@ func stageChildSnapshot(root *os.Root, parentDst, rel string, c snapshot) error 
 // dst inside root.
 func stageSnapshot(root *os.Root, c snapshot, dst string) error {
 	if c.data == nil {
-		return copyTree(root, c.Host, dst, c.exclude, c.extra)
+		return copyTree(root, c.Host, dst, c.include, c.exclude, c.extra)
 	}
 	// The agent must read the file in the guest, where its owner may show as
 	// root. The snapshot directories, created 0700, keep it from other host
@@ -310,9 +319,10 @@ func snapshotGeneration(binds []guest.Snapshot) string {
 
 // copyTree copies a host file or directory to dst inside root. Symbolic
 // links inside a directory are copied as links; sockets, devices and pipes
-// are skipped. Entries of a directory named in exclude, relative to it, are
-// left out, and files in extra are added where the directory has none.
-func copyTree(root *os.Root, src, dst string, exclude []string, extra map[string][]byte) error {
+// are skipped. The entries of a directory are limited to include and exclude
+// as in walkSnapshot, and files in extra are added where the directory has
+// none.
+func copyTree(root *os.Root, src, dst string, include, exclude []string, extra map[string][]byte) error {
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -320,25 +330,8 @@ func copyTree(root *os.Root, src, dst string, exclude []string, extra map[string
 	if !info.IsDir() {
 		return copyRegular(root, src, dst, info.Mode().Perm())
 	}
-	src, err = filepath.EvalSymlinks(src)
-	if err != nil {
-		return fmt.Errorf("resolve snapshot directory %q: %w", src, err)
-	}
-	err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, p)
-		if err != nil {
-			return err
-		}
-		if slices.Contains(exclude, filepath.ToSlash(rel)) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		target := path.Join(dst, filepath.ToSlash(rel))
+	err = walkSnapshot(src, include, exclude, func(p, rel string, d fs.DirEntry) error {
+		target := path.Join(dst, rel)
 		info, err := d.Info()
 		if err != nil {
 			return err
@@ -368,6 +361,40 @@ func copyTree(root *os.Root, src, dst string, exclude []string, extra map[string
 		}
 	}
 	return nil
+}
+
+// walkSnapshot calls fn for the host directory src, with symbolic links in
+// it resolved, and the entries of the snapshot copy of it, parents first:
+// the entries that include names (all when nil) and the directories above
+// them, without those named in exclude. rel is the slash-separated path of
+// p relative to src, "." for src itself.
+func walkSnapshot(src string, include, exclude []string, fn func(p, rel string, d fs.DirEntry) error) error {
+	src, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return fmt.Errorf("resolve snapshot directory %q: %w", src, err)
+	}
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		skip := slices.Contains(exclude, rel)
+		if include != nil && rel != "." && !skip {
+			included, inside := agent.IncludeMatch(include, rel)
+			skip = !included && (!inside || !d.IsDir())
+		}
+		if skip {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		return fn(p, rel, d)
+	})
 }
 
 // addFile writes data to the new file dst inside root, leaving an existing

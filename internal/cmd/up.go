@@ -381,7 +381,7 @@ func configHostPath(ws *workspace.Resolved, guestDir, name string) (string, bool
 	if ws.ImportAgentConfig && !mountOverlaps(ws.Mounts, guestDir) && !snapshotCoversParent(ws.Snapshots, guestDir) {
 		if home, err := os.UserHomeDir(); err == nil {
 			for _, cf := range ws.Agent.ConfigFiles {
-				if "/home/agent/"+cf.Path == guestDir {
+				if "/home/agent/"+cf.Path == guestDir && cf.Includes(name) {
 					defaults = append(defaults, filepath.Join(home, filepath.FromSlash(cf.Path))+":"+guestDir+":ro")
 				}
 			}

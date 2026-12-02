@@ -89,7 +89,17 @@ mounts = ["~/.config/opencode-legacy:/home/agent/.config/opencode"]
 
 jailoc copies the agent's configuration from the host into the VM read-only when the VM starts and on `jailoc reload`, so an agent in the VM can't change what runs on the host or in other workspaces. [`import_agent_config`](../reference/configuration.md#import_agent_config) lists the files copied for each agent. Change the configuration on the host, then run `jailoc reload <name>`.
 
-OpenCode doesn't install plugins into the read-only copy, and `node_modules` isn't copied. Plugins listed in `plugin` install into `~/.cache`; install the packages a local plugin imports in the image.
+OpenCode doesn't install plugins into the read-only copy, and `node_modules` isn't copied. Plugins listed in `plugin` install into `~/.cache`; install the packages a local plugin imports in the image. Of `~/.config/opencode`, jailoc copies only the configuration, instructions and the agent, command, mode, plugin, tool, skill and theme directories ([OpenCode entries](../reference/configuration.md#opencode-entries)).
+
+To copy less, list what to copy with the agent's `import_config`. Each entry names a path from the agent's list or a path inside it:
+
+```toml
+[defaults.agents.opencode]
+import_config = ["~/.config/opencode/AGENTS.md", "~/.config/opencode/skills"]
+
+[defaults.agents.claude]
+import_config = ["~/.claude/*.md", "~/.claude/skills"]
+```
 
 Leave out one copy with an empty-host snapshot, or all of them with `import_agent_config`:
 
@@ -100,6 +110,23 @@ snapshots = [":/home/agent/.claude/settings.json"]
 [workspaces.scratch]
 import_agent_config = false
 ```
+
+## Fix a secret found in the agent configuration
+
+jailoc checks the copied configuration for secrets, such as a literal API key in `opencode.json` or a token in `settings.json`. When it finds one, `jailoc up` and `jailoc reload` fail and print each finding as `file:line` with the ways to fix it. The usual fix moves the key into a jailoc secret and references it from the file:
+
+```toml
+[workspaces.my-project.secrets.env.ANTHROPIC_API_KEY]
+from_command = ["pass", "show", "anthropic"]
+```
+
+```json
+{ "provider": { "anthropic": { "options": { "apiKey": "{env:ANTHROPIC_API_KEY}" } } } }
+```
+
+Instead, you can leave the file out with `import_config`, or copy it anyway with a [`snapshots`](../reference/configuration.md#snapshots) entry, which jailoc does not check, when the value is not a secret. [Secret check](../reference/configuration.md#secret-check) lists what counts as a secret.
+
+## Let the agent change the host configuration
 
 To let the agent change the host configuration, mount it read-write; the mount replaces the copy:
 

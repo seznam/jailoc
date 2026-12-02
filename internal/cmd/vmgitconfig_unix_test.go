@@ -14,13 +14,17 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/seznam/jailoc/internal/config"
 )
 
 func TestRewriteGitConfig(t *testing.T) {
 	t.Parallel()
 	const home = "/Users/me"
+	all := []string{"*.*"}
 	tests := []struct {
 		name, in, want string
+		keys           []string
 	}{
 		{
 			name: "gitdir under the home directory",
@@ -36,6 +40,7 @@ func TestRewriteGitConfig(t *testing.T) {
 			name: "host home path value",
 			in:   "[core]\n\texcludesFile = /Users/me/.gitignore # global\n",
 			want: "[core]\n\texcludesFile = \"~/.gitignore\"\n",
+			keys: all,
 		},
 		{
 			name: "variable after the section header",
@@ -43,26 +48,47 @@ func TestRewriteGitConfig(t *testing.T) {
 			want: "[include] path = \"~/x.inc\"\n",
 		},
 		{
-			name: "continued value",
+			name: "continued value keeps the line count",
 			in:   "[user]\n\tsigningKey = /Users/me/.ssh/\\\nid.pub\n\tname = me\n",
-			want: "[user]\n\tsigningKey = \"~/.ssh/id.pub\"\n\tname = me\n",
+			want: "[user]\n\tsigningKey = \"~/.ssh/id.pub\"\n\n\tname = me\n",
+			keys: all,
 		},
 		{
 			name: "variable in a subsection",
 			in:   "[gpg \"ssh\"]\n\tallowedSignersFile = /Users/me/.ssh/allowed_signers\n",
 			want: "[gpg \"ssh\"]\n\tallowedSignersFile = \"~/.ssh/allowed_signers\"\n",
+			keys: all,
 		},
 		{
 			name: "other values untouched",
 			in:   "[core]\n\thooksPath = /Users/me/hooks\n\texcludesFile = /Users/meow/x\n[user]\n\tname = /Users/me/x\n[includeIf \"gitdir:/Users/me/src/\"]\n\tpath = rel.inc\n",
 			want: "[core]\n\thooksPath = /Users/me/hooks\n\texcludesFile = /Users/meow/x\n[user]\n\tname = /Users/me/x\n[includeIf \"gitdir:/Users/me/src/\"]\n\tpath = rel.inc\n",
+			keys: all,
+		},
+		{
+			name: "only allowed variables, on their host lines",
+			in: "# me\n[user]\n\tname = me\n\temail = me@example.com\n[http \"https://example.com\"]\n\textraHeader = Authorization: Bearer x\n" +
+				"[credential]\n\thelper = store\n[alias]\n\tco = checkout\n[core] pager = less\n[core] autocrlf = input\n",
+			want: "\n[user]\n\tname = me\n\n\n\n\n\n[alias]\n\tco = checkout\n\n[core] autocrlf = input\n",
+			keys: []string{"user.name", "ALIAS.*", "core.autoCRLF"},
+		},
+		{
+			name: "header written once before the first kept variable",
+			in:   "[core]\n\tpager = less\n\tautocrlf = input\n\teditor = vim\n\tautocrlf = false\n",
+			want: "[core]\n\n\tautocrlf = input\n\n\tautocrlf = false\n",
+			keys: config.DefaultGitConfigKeys,
+		},
+		{
+			name: "nothing allowed",
+			in:   "[user]\n\tname = me\n",
+			want: "\n\n",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := string(rewriteGitConfig([]byte(tt.in), home)); got != tt.want {
-				t.Errorf("rewriteGitConfig =\n%s\nwant\n%s", got, tt.want)
+			if got := string(rewriteGitConfig([]byte(tt.in), home, tt.keys)); got != tt.want {
+				t.Errorf("rewriteGitConfig =\n%q\nwant\n%q", got, tt.want)
 			}
 		})
 	}
@@ -87,7 +113,7 @@ func gitConfigFiles(t *testing.T, root string, files map[string]string) {
 func collectGitConfigSnapshots(home, xdg string) (map[string]string, []string) {
 	var warnings []string
 	out := map[string]string{}
-	for _, s := range gitConfigSnapshots(home, xdg, func(format string, args ...any) {
+	for _, s := range gitConfigSnapshots(home, xdg, config.DefaultGitConfigKeys, func(format string, args ...any) {
 		warnings = append(warnings, fmt.Sprintf(format, args...))
 	}) {
 		v := s.Host
@@ -155,7 +181,7 @@ func TestGitConfigSnapshots(t *testing.T) {
 	if len(warnings) != 3 {
 		t.Errorf("warnings = %q, want 3", warnings)
 	}
-	for _, s := range gitConfigSnapshots(home, "", func(string, ...any) {}) {
+	for _, s := range gitConfigSnapshots(home, "", config.DefaultGitConfigKeys, func(string, ...any) {}) {
 		if s.Container == guestGitConfig {
 			assertContains(t, string(s.data), "[includeIf \"gitdir:"+home+"/src/\"]")
 			assertContains(t, string(s.data), "signingKey = \"~/.ssh/id_ed25519.pub\"")
@@ -230,7 +256,7 @@ func TestGitConfigSnapshotsXDG(t *testing.T) {
 func gitConfigData(home, xdg string) (map[string]string, string) {
 	var warnings []string
 	out := map[string]string{}
-	for _, s := range gitConfigSnapshots(home, xdg, func(format string, args ...any) {
+	for _, s := range gitConfigSnapshots(home, xdg, config.DefaultGitConfigKeys, func(format string, args ...any) {
 		warnings = append(warnings, fmt.Sprintf(format, args...))
 	}) {
 		out[s.Container] = string(s.data)
@@ -476,4 +502,29 @@ func TestGitConfigSnapshotsIncompleteCredentialScan(t *testing.T) {
 		t.Errorf("snapshots = %v, want none when credential scan is incomplete", got)
 	}
 	assertContains(t, warnings, "is not checked because ~/.ssh has more than 2 entries; it is not copied to the VM")
+}
+
+func TestGitConfigSnapshotsKeys(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	gitConfigFiles(t, home, map[string]string{
+		".gitconfig":            "[include]\n\tpath = ~/work.inc\n[core]\n\texcludesFile = ~/.gitignore_global\n\tattributesFile = ~/.gitattributes_global\n",
+		"work.inc":              "[user]\n\tname = me\n\temail = me@example.com\n",
+		".gitignore_global":     "*.o\n",
+		".gitattributes_global": "*.png binary\n",
+	})
+	out := map[string]string{}
+	for _, s := range gitConfigSnapshots(home, "", []string{"user.email", "core.attributesFile"}, func(format string, args ...any) {
+		t.Errorf("warning: "+format, args...)
+	}) {
+		out[s.Container] = string(s.data)
+	}
+	want := map[string]string{
+		guestGitConfig:                       "[include]\n\tpath = ~/work.inc\n[core]\n\n\tattributesFile = ~/.gitattributes_global\n",
+		guestHome + "/work.inc":              "[user]\n\n\temail = me@example.com\n",
+		guestHome + "/.gitattributes_global": "*.png binary\n",
+	}
+	if !maps.Equal(out, want) {
+		t.Errorf("snapshots = %q\nwant %q", out, want)
+	}
 }

@@ -128,6 +128,11 @@ type StateDir struct {
 type ConfigFile struct {
 	// Path is relative to the home directory.
 	Path string
+	// Include, when not nil, are the entries of the directory that the copy
+	// holds: paths relative to it whose elements are path.Match patterns.
+	// An included directory brings its whole subtree. Nil copies the
+	// whole directory.
+	Include []string
 	// Exclude are entries of the directory, relative to it, left out of
 	// the copy.
 	Exclude []string
@@ -230,11 +235,23 @@ var omoConfig = []ConfigFile{
 	{Path: ".omo/omo.json"},
 }
 
+// openCodeConfigInclude are the entries of the OpenCode configuration
+// directory that import_agent_config copies by default: the configuration and
+// instruction files and the directories of agents, commands, modes, plugins,
+// tools, skills and themes, in their singular and plural names, plus the
+// directory's .gitignore.
+var openCodeConfigInclude = []string{
+	".gitignore", "AGENTS.md", "opencode.json", "opencode.jsonc", "config.json", "tui.json", "tui.jsonc", "cli.json", "package.json",
+	"agent", "agents", "command", "commands", "mode", "modes", "plugin", "plugins",
+	"tool", "tools", "skill", "skills", "themes",
+}
+
 // openCodeConfig is the configuration OpenCode 1 and 2 share. node_modules
 // holds packages OpenCode installed for the host's platform; service.json
 // holds the host background service's password and environment.
 var openCodeConfig = []ConfigFile{{
 	Path:    ".config/opencode",
+	Include: openCodeConfigInclude,
 	Exclude: []string{"node_modules", "service.json"},
 }}
 
@@ -245,6 +262,7 @@ var openCode1Config = append(slices.Clone(openCodeConfig), omoConfig...)
 // use a private server instead of failing with EROFS while writing service.json.
 var openCode2Config = []ConfigFile{{
 	Path:    ".config/opencode",
+	Include: openCodeConfigInclude,
 	Exclude: []string{"node_modules", "service.json"},
 	Extra:   map[string]string{"service.json": openCode2ServiceConfig},
 }}

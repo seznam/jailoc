@@ -212,6 +212,7 @@ Defaults applied to all workspaces. A workspace can override or extend them; see
 | `ssh_auth_sock` | bool | `false` | Relay the host SSH agent (`$SSH_AUTH_SOCK`) into the VM at `/run/ssh-agent.sock` and copy `~/.ssh/known_hosts` into it. |
 | `gpg_agent` | bool | `false` | Relay the host gpg-agent extra socket into the VM. Requires `gpg` in the image. |
 | `git_config` | bool | `true` | Copy the host Git configuration read-only into the VM. See [`git_config`](#git_config). |
+| `git_config_keys` | string[] | (built-in) | Git variables that `git_config` copies. See [Copied Git variables](#copied-git-variables). |
 | `import_agent_config` | bool | `true` | Copy the coding agent's host configuration read-only into the VM. See [`import_agent_config`](#import_agent_config). |
 | `timezone` | string | (host zone) | Time zone of the workspace VM, an IANA name such as `"UTC"` or `"Europe/Prague"`. Omitted: the host's local zone. See [`timezone`](#timezone). |
 | `notifications` | string | `"auto"` | How an attached OpenCode session tells you that the agent finished or needs input while its terminal is not focused: `"auto"`, `"native"`, `"osc"` or `"off"`. See [`notifications`](#notifications). |
@@ -221,9 +222,11 @@ Defaults applied to all workspaces. A workspace can override or extend them; see
 - The relay socket is `/run/user/<uid>/gnupg/S.gpg-agent` in the VM.
 - jailoc imports into the VM keyring the public key of `user.signingKey`, or the public keys of all host secret keys when `user.signingKey` is unset.
 
-`git_config` copies these host files: `~/.gitconfig`, and `config`, `ignore` and `attributes` from `$XDG_CONFIG_HOME/git` (default `~/.config/git`), plus the files they reference under the home directory.
+`git_config` copies these host files: `~/.gitconfig`, and `config`, `ignore` and `attributes` from `$XDG_CONFIG_HOME/git` (default `~/.config/git`), plus the files they reference under the home directory. Only the variables listed in `git_config_keys` are copied.
 
-`import_agent_config` copies, for example, `~/.claude/CLAUDE.md` or `~/.config/opencode`.
+`import_agent_config` copies, for example, `~/.claude/CLAUDE.md` or the instructions, configuration and skills in `~/.config/opencode`. The agent's [`import_config`](#agents) narrows the list.
+
+Both copies are [checked for secrets](#secret-check): a secret in them fails `jailoc up`, `jailoc reload` and `jailoc restart`.
 
 ### VM resource and Docker fields
 
@@ -804,7 +807,7 @@ Each workspace is a TOML table under `[workspaces]`, keyed by name. Names must m
 
 Fields with the same meaning as in [`[defaults]`](#defaults); the workspace value wins and the default is inherited. Each takes the type of its `[defaults]` field:
 
-- `ssh_auth_sock`, `gpg_agent`, `git_config`, `import_agent_config`
+- `ssh_auth_sock`, `gpg_agent`, `git_config`, `git_config_keys`, `import_agent_config`
 - `cpu`, `memory`, `docker_disk`, `state_disk`, `cache_disk`, `tmp_storage`, `tmp_size`, `tmp_ttl`, `timezone`, `notifications`
 - `enable_docker`, `protect_git`, `isolated_build`, `ca_bundle`
 
@@ -937,6 +940,7 @@ Settings per agent live in `[defaults.agents.<name>]` and `[workspaces.<ws>.agen
 | `default_args` | string[] | (built-in) | Optional default arguments of the session command line, such as the flags that enable unattended mode. A set list replaces the built-in ones. See the built-in values under [Coding agents](#coding-agents). |
 | `args` | string[] | `[]` | Arguments appended to every session command line, after `default_args`. |
 | `mounts` | string[] | `[]` | Mounts added while the agent is selected. See [Agent mounts](#agent-mounts). |
+| `import_config` | string[] | (built-in) | Host configuration that [`import_agent_config`](#import_agent_config) copies, written `~/...`. Unset: the built-in list of the agent. |
 | `profile` | `false` or string | (unset) | Where the agent's persistent home directories live. See [Agent profiles](#agent-profiles). |
 
 Field notes:
@@ -947,6 +951,7 @@ Field notes:
 - `args`: a workspace list replaces the `[defaults]` list; `args = []` clears it. `args = []` removes only the extra arguments you added; the built-in `default_args` stay. `default_args = []` removes the built-in defaults; `args` stay.
 - A change to `default_args` or `args` applies to sessions started afterwards (new, resumed or continued). A running attached session keeps its arguments. Neither needs `jailoc restart` or `jailoc reload`.
 - `mounts`: same syntax and validation as [`mounts`](#mounts). An empty host (`":/home/agent/.agents"`) removes a mount added by the agent or an earlier table.
+- `import_config`: each entry names a path of the agent's built-in list, such as `~/.claude/skills`, or a path inside one, such as `~/.config/opencode/skills`. A directory brings everything inside it. `*`, `?` and `[...]` match within one path element: `~/.claude/*.md`. An entry outside the built-in list, such as `~/.ssh/id_ed25519`, is rejected. A set list replaces the built-in one; `[]` copies nothing.
 - `profile` values: unset means per workspace; `false` means per workspace, emptied on every VM start; a name selects the shared profile `~/.local/share/jailoc/profiles/<name>`.
 
 ```toml
@@ -1133,14 +1138,16 @@ When `true`, jailoc adds read-only snapshots of the host Git configuration at `j
 - The Git credential stores `~/.git-credentials`, `$XDG_CONFIG_HOME/git/credentials` and `~/.config/git/credentials` are never copied, whichever path or link names them.
 - At most 256 configuration files are read.
 
-**Referenced files.** Files referenced by the copied configuration files are copied to the same path relative to `/home/agent` when they lie under the host home directory. The referencing settings are:
+**Referenced files.** Files referenced by the copied variables are copied to the same path relative to `/home/agent` when they lie under the host home directory. The referencing settings are:
 
-- `include.path` and `includeIf.<condition>.path`: followed recursively, relative paths resolved against the including file; the included file must stay under the home directory or `$XDG_CONFIG_HOME`
+- `include.path` and `includeIf.<condition>.path`: always followed, recursively, relative paths resolved against the including file; the included file must stay under the home directory or `$XDG_CONFIG_HOME`
 - `core.excludesFile`
 - `core.attributesFile`
 - `commit.template`
 - `gpg.ssh.allowedSignersFile`
 - `user.signingKey` when its value is a path
+
+The files of the variables other than `include.path` and `includeIf.<condition>.path` are copied only when `git_config_keys` allows the variable.
 
 **Path and credential checks.**
 
@@ -1161,12 +1168,36 @@ When `true`, jailoc adds read-only snapshots of the host Git configuration at `j
 - The `gpg.ssh.allowedSignersFile` copy holds its signer lines (principals, the `cert-authority`, `namespaces`, `valid-after` and `valid-before` options, and the public key) without comments.
 - A `user.signingKey` file without an SSH public key, or an allowed signers file with any other line, is not copied and produces a warning.
 
-**Rewrites.** Configuration files are copied with two rewrites:
+**Rewrites.** Configuration files are copied with these rewrites:
 
+- variables that `git_config_keys` does not allow, comments and section headers without a copied variable are removed;
 - values of the path variables above that lie under the host home directory become `~/...`;
 - `includeIf "gitdir:~/..."` and `includeIf "gitdir/i:~/..."` conditions use the host home directory, which workspace paths keep inside the VM.
 
 **Overriding.** Each copy is a default snapshot: a [`snapshots`](#snapshots) entry with the same destination replaces it, an entry with an empty host removes it, and a directory snapshot that contains its destination replaces it.
+
+#### Copied Git variables
+
+`git_config_keys` lists the Git variables that the configuration copies keep. Set it in `[defaults]` or a workspace; a workspace list replaces the `[defaults]` list, and `[]` keeps no variable.
+
+- Each entry is `section.key`, or `section.subsection.key`; the subsection is ignored, so `http.extraHeader` also allows `http."https://example.com".extraHeader`.
+- Names are case-insensitive. `*`, `?` and `[...]` match as in shell patterns: `alias.*` allows every alias, `*.*` every variable.
+- `include.path` and `includeIf.<condition>.path` are always kept.
+
+The built-in list:
+
+| Variables |
+|-----------|
+| `user.name`, `user.email`, `user.signingKey` |
+| `commit.gpgSign`, `commit.template`, `tag.gpgSign`, `gpg.format`, `gpg.ssh.allowedSignersFile` |
+| `core.excludesFile`, `core.attributesFile`, `core.autocrlf` |
+| `init.defaultBranch`, `pull.rebase`, `push.autoSetupRemote`, `merge.conflictStyle`, `diff.algorithm` |
+| `alias.*` |
+
+```toml
+[workspaces.my-project]
+git_config_keys = ["user.*", "alias.*", "commit.gpgSign", "gpg.format"]
+```
 
 ### `import_agent_config`
 
@@ -1174,22 +1205,54 @@ When `true`, jailoc adds read-only snapshots of the selected agent's host config
 
 | Agent | Host paths |
 |-------|------------|
-| `opencode`, `opencode2` | `~/.config/opencode`, without `node_modules` and `service.json` |
-| `opencode1` | `~/.config/opencode`, without `node_modules` and `service.json`; `~/.omo/omo.jsonc`, `~/.omo/omo.json` |
+| `opencode`, `opencode2` | the [OpenCode entries](#opencode-entries) of `~/.config/opencode` |
+| `opencode1` | the [OpenCode entries](#opencode-entries) of `~/.config/opencode`; `~/.omo/omo.jsonc`, `~/.omo/omo.json` |
 | `claude` | `~/.claude/CLAUDE.md`, `~/.claude/RTK.md`, `~/.claude/settings.json`, `~/.claude/agents`, `~/.claude/commands`, `~/.claude/hooks`, `~/.claude/skills`, `~/.claude/output-styles` |
 | `copilot` | `~/.copilot/copilot-instructions.md`, `~/.copilot/agents`, `~/.copilot/hooks`, `~/.copilot/skills`, `~/.copilot/mcp-config.json` |
 | `agy` | `~/.gemini/GEMINI.md` |
 | `omo` | `~/.omo/omo.jsonc`, `~/.omo/omo.json` |
 | `pi` | `~/.pi/agent/AGENTS.md`, `~/.pi/agent/SYSTEM.md`, `~/.pi/agent/APPEND_SYSTEM.md`, `~/.pi/agent/models.json`, `~/.pi/agent/keybindings.json`, `~/.pi/agent/mcp.json`, `~/.pi/agent/extensions`, `~/.pi/agent/skills`, `~/.pi/agent/prompts`, `~/.pi/agent/themes` |
 
-- Missing sources are skipped.
+- Missing sources are skipped. A directory is copied with everything inside it, except as noted for OpenCode.
+- The agent's [`import_config`](#agents) narrows the list to the entries it names.
 - Logins, sessions and the agents' own `config.json` and `settings.json` of `copilot`, and `settings.json` and `auth.json` of `pi`, stay in the persistent state directory.
 - The OpenCode copy gets the `.gitignore` OpenCode would write (unless the host directory has one).
 - The OpenCode 2 copy includes `service.json` with `{"disabled":true}` so CLI commands run without `--standalone` (such as `opencode debug config`) use a private server instead of failing on the read-only directory.
 - OpenCode doesn't install the dependencies of local plugins in the read-only directory: plugins listed in `plugin` still install into `~/.cache`, but a local plugin that imports a package needs it installed in the image.
 - The copies inside a persistent state directory (`~/.claude`, `~/.copilot`, `~/.omo`, `~/.pi`, `~/.gemini`) hide what is there in the VM: a skill the agent installs into `~/.claude/skills` is not visible while that directory is copied. When the snapshot is dropped, the empty mount points it left in the state directory are removed at the next start.
 
+**OpenCode entries.** The OpenCode copy holds these entries of `~/.config/opencode`, with everything inside the listed directories except `node_modules`; other files, such as `service.json` and files OpenCode or plugins write, are not copied:
+
+| Kind | Entries |
+|------|---------|
+| Configuration | `opencode.json`, `opencode.jsonc`, `config.json`, `tui.json`, `tui.jsonc`, `cli.json`, `package.json`, `.gitignore` |
+| Instructions | `AGENTS.md` |
+| Directories | `agent`, `agents`, `command`, `commands`, `mode`, `modes`, `plugin`, `plugins`, `tool`, `tools`, `skill`, `skills`, `themes` |
+
 **Overriding.** Each copy is a default snapshot like the [Git configuration](#git_config): a [`snapshots`](#snapshots) entry with the same destination replaces it, an entry with an empty host removes it (`snapshots = [":/home/agent/.claude/settings.json"]`), and a directory snapshot that contains its destination replaces it. A copy whose destination equals, contains or lies inside a shared path, such as a mount of `~/.claude` or a [named profile](#agent-profiles) state directory, is skipped.
+
+### Secret check
+
+At `jailoc up`, `jailoc reload`, `jailoc restart` and every command that starts the VM, jailoc checks the files that [`git_config`](#git_config) and [`import_agent_config`](#import_agent_config) copy. When it finds a secret, the command fails and nothing is copied. The error lists each finding as `file:line` with what was found, never the value, followed by the ways to fix it.
+
+| Finding | Files |
+|---------|-------|
+| A key whose name marks a secret, such as `apiKey`, `api_key`, `token`, `password`, `authorization` or a name ending in `_KEY`, `_TOKEN`, `_SECRET`, with a literal value | agent JSON and JSONC files |
+| Any value in a `headers`, `env` or `environment` object, except paths and URLs without a password | agent JSON and JSONC files |
+| `http.extraHeader`, `sendemail.smtpPass`, `credential.password`, `credential.oauthRefreshToken`, a `credential.helper` with a `password=` | Git configuration |
+| Anthropic, OpenAI, GitHub, GitLab, Slack and Google API keys, AWS access key IDs, private keys with their body, bearer tokens, URLs with a password | every copied file |
+
+- A value counts as a secret when it has at least 8 characters without spaces and contains letters and digits.
+- References the agent resolves, such as `{env:NAME}`, `{file:path}`, `${NAME}` and `$NAME`, a bare variable name such as `OPENAI_API_KEY`, and placeholders such as `your-api-key-here` are not secrets.
+- An agent configuration file larger than 8 MiB cannot be checked and fails the start the same way.
+- Configured [`snapshots`](#snapshots), including one that replaces a default copy, and `~/.ssh/known_hosts` are not checked.
+
+To fix a finding, use one of the following:
+
+- Keep the secret out of the file: define it as a [secret](#secrets), such as `[workspaces.<ws>.secrets.env.API_KEY]` with `from_env`, `from_file` or `from_command`, and reference it from the file, such as `"apiKey": "{env:API_KEY}"` in OpenCode.
+- Leave the file out with the agent's `import_config`, or the variable with `git_config_keys`.
+- Copy the file anyway with a [`snapshots`](#snapshots) entry for its path, such as `snapshots = ["~/.config/opencode/opencode.json:~/.config/opencode/opencode.json"]`, when the value is not a secret.
+- Turn the copy off with `import_agent_config = false` or `git_config = false`.
 
 ### `ports`
 
@@ -1650,7 +1713,7 @@ See the [secrets how-to](../how-to/secrets.md).
 - A workspace secret replaces a default secret with the same name entirely, also across `env` and `file`.
 - An inherited default secret can't be unset in a workspace.
 
-**Scalar settings**: `agent`, `ssh_auth_sock`, `gpg_agent`, `git_config`, `import_agent_config`, `cpu`, `memory`, `docker_disk`, `state_disk`, `cache_disk`, `tmp_storage`, `tmp_size`, `tmp_ttl`, `timezone`, `notifications`, `enable_docker`, `protect_git`, `isolated_build`, `ca_bundle`, and `network.ipv6`, `network.filtered_dns`, `desktop.enable`, `desktop.chrome`, `desktop.chrome_version` take the workspace value when set, otherwise `[defaults]`, otherwise the built-in default.
+**Scalar settings**: `agent`, `ssh_auth_sock`, `gpg_agent`, `git_config`, `git_config_keys`, `import_agent_config`, `cpu`, `memory`, `docker_disk`, `state_disk`, `cache_disk`, `tmp_storage`, `tmp_size`, `tmp_ttl`, `timezone`, `notifications`, `enable_docker`, `protect_git`, `isolated_build`, `ca_bundle`, and `network.ipv6`, `network.filtered_dns`, `desktop.enable`, `desktop.chrome`, `desktop.chrome_version` take the workspace value when set, otherwise `[defaults]`, otherwise the built-in default.
 
 **`agents.<name>`**:
 
