@@ -879,6 +879,7 @@ func workspaceSpec(ctx context.Context, ws *workspace.Resolved, rt vmRuntimeFile
 		ChromeVersion: ws.Desktop.ChromeVersion,
 		UpstreamProxy: upstream,
 		CABundle:      caBase,
+		DesktopFrames: ws.Desktop.Enable,
 	}
 	if ws.TmpStorage == config.TmpStorageDisk {
 		spec.TmpDiskSize = ws.TmpSizeBytes

@@ -429,7 +429,7 @@ const (
 func vmShares(ws *workspace.Resolved) ([]vm.Share, error) {
 	return vmSharesWithin(ws, func(shares []vm.Share) int {
 		stateDirs, cacheDisk := workspaceStorageDisks(ws, shares)
-		return vm.MaxShares(ws.EnableDocker, ws.TmpStorage == config.TmpStorageDisk, len(stateDirs) > 0, cacheDisk)
+		return vm.MaxShares(ws.EnableDocker, ws.TmpStorage == config.TmpStorageDisk, len(stateDirs) > 0, cacheDisk, ws.Desktop.Enable)
 	})
 }
 

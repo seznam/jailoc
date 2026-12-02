@@ -60,22 +60,29 @@ func TestMaxSharesExtraDisks(t *testing.T) {
 func TestSpecMaxShares(t *testing.T) {
 	t.Parallel()
 	diskTmp := &guest.Config{Tmp: guest.TmpConfig{Storage: tmpStorageDisk}}
+	desktop := &guest.Config{Desktop: &guest.Desktop{}}
 	tests := []struct {
-		name string
-		spec Spec
+		name   string
+		spec   Spec
+		frames bool
 	}{
-		{"no disks (booted before state and cache disks)", Spec{}},
-		{"docker", Spec{Docker: true}},
-		{"disk tmp", Spec{Guest: diskTmp}},
-		{"state and cache", Spec{StateDisk: true, CacheDisk: true}},
-		{"all disks", Spec{Docker: true, Guest: diskTmp, StateDisk: true, CacheDisk: true}},
+		{"no disks (booted before state and cache disks)", Spec{}, false},
+		{"docker", Spec{Docker: true}, false},
+		{"disk tmp", Spec{Guest: diskTmp}, false},
+		{"state and cache", Spec{StateDisk: true, CacheDisk: true}, false},
+		{"all disks", Spec{Docker: true, Guest: diskTmp, StateDisk: true, CacheDisk: true}, false},
+		{"desktop frames share", Spec{Guest: desktop, DesktopFrames: true}, true},
+		{"desktop booted before the frames share", Spec{Guest: desktop}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			want := virtioIRQs[runtime.GOARCH] - fixedDevices - len(workspaceDisks(tt.spec))
+			if tt.frames {
+				want--
+			}
 			if got := SpecMaxShares(tt.spec); got != want {
-				t.Errorf("SpecMaxShares = %d, want %d (one share less per attached disk)", got, want)
+				t.Errorf("SpecMaxShares = %d, want %d (one share less per attached disk and for the desktop frames share)", got, want)
 			}
 		})
 	}

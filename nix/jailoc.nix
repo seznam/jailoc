@@ -21,7 +21,7 @@ buildGoModule {
     ];
   };
 
-  vendorHash = "sha256-6voSdTZO8zLv3ncub7UIO8Kmi4w3wPVS8+5kBilskS0=";
+  vendorHash = "sha256-ps0gpd6s6eE/e+DR+zxi9TprqM0htwuJPlzYxqVRQIU=";
 
   subPackages = ["cmd/jailoc"];
 

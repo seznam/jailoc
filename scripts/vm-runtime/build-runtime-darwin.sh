@@ -6,7 +6,9 @@
 # commit pinned in libkrun-source.sh, with
 # jailoc's patches (build-libkrun-linux.sh explains them; 0001/0002 are
 # x86_64-only, 0003 is the macOS FIFO fix, 0004 the imago raw-disk discard
-# fix) and the same features as on Linux,
+# fix, 0005/0006 start the VMM worker that virtio-fs DAX needs on macOS,
+# 0007 maps read-only DAX windows)
+# and the same features as on Linux,
 # so the runtime needs no GPU libraries. Its guest init is the musl build of
 # the linux-arm64 job (build-init.sh) instead of a cross-compile against a
 # Debian glibc sysroot.
