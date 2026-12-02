@@ -63,8 +63,11 @@ mkdir -p "$XDG_CONFIG_HOME/jailoc"
 	# listener broker nor collides with a proxy you already run.
 	printf '[defaults.network]\nagent_endpoints = []\n\n[[defaults.network.rules]]\nallow = ["*"]\n\n'
 	printf '[proxy]\nhttp_port = 18080\nhttps_port = 18443\n\n'
-	printf '[workspaces.%s]\npaths = ["%s"]\nenable_desktop = true\ncpu = %s\nmemory = "%s"\n' "$WS" "$S/proj" "$CPUS" "$MEMORY"
+	printf '[workspaces.%s]\npaths = ["%s"]\ncpu = %s\nmemory = "%s"\n' "$WS" "$S/proj" "$CPUS" "$MEMORY"
 	[[ -z ${WS_EXTRA:-} ]] || printf '%s\n' "$WS_EXTRA"
+	# The desktop without Chrome, after the workspace's own keys (a subtable
+	# ends them).
+	printf '\n[workspaces.%s.desktop]\nenable = true\n' "$WS"
 } >"$XDG_CONFIG_HOME/jailoc/config.toml"
 
 gx() { "$J" exec -w "$WS" -- "$@" </dev/null; }
