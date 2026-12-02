@@ -134,11 +134,13 @@ tasks:
     cmds:
       - task: runtime
       - task: generate
-      - rm -rf {{.E2E_RUNTIME}} && mkdir -p {{.E2E_RUNTIME}}/runtime {{.E2E_RUNTIME}}/firmware {{.REPORT}}
+      # E2E_RUNTIME and REPORT are absolute paths under the checkout: quote every
+      # expansion so a checkout path with spaces stays one argument.
+      - rm -rf "{{.E2E_RUNTIME}}" && mkdir -p "{{.E2E_RUNTIME}}/runtime" "{{.E2E_RUNTIME}}/firmware" "{{.REPORT}}"
       # Like jailoc's own unpacking, drop each tarball's top-level directory.
-      - tar -xzf {{.RUNTIME_DIR}}/runtime.tar.gz --strip-components 1 -C {{.E2E_RUNTIME}}/runtime
-      - tar -xzf {{.RUNTIME_DIR}}/firmware.tar.gz --strip-components 1 -C {{.E2E_RUNTIME}}/firmware
-      - test -x {{.E2E_RUNTIME}}/runtime/jailoc-vm-runner
+      - tar -xzf {{.RUNTIME_DIR}}/runtime.tar.gz --strip-components 1 -C "{{.E2E_RUNTIME}}/runtime"
+      - tar -xzf {{.RUNTIME_DIR}}/firmware.tar.gz --strip-components 1 -C "{{.E2E_RUNTIME}}/firmware"
+      - test -x "{{.E2E_RUNTIME}}/runtime/jailoc-vm-runner"
       - |
         {
           echo "commit:   $(git rev-parse HEAD) ($(git describe --tags --always --dirty))"
@@ -150,29 +152,29 @@ tasks:
           echo "docker:   $(docker version --format '{{`{{.Server.Version}}`}}' 2>&1 || true)"
           echo "runtime:  $(cat {{.RUNTIME_STAMP}})"
           echo "args:     -timeout {{.TIMEOUT}} {{.CLI_ARGS}}"
-        } > {{.REPORT}}/env.txt
-        cat {{.REPORT}}/env.txt
+        } > "{{.REPORT}}/env.txt"
+        cat "{{.REPORT}}/env.txt"
       - |
         # Task's shell exits on the first failing command, so each step records
         # its exit status and the summary is written either way.
         { s=0; go test -count=1 -v -run 'Confined|Seatbelt' ./internal/vm/ 2>&1 || s=$?
-          echo $s > {{.REPORT}}/seatbelt.exit; } | tee {{.REPORT}}/seatbelt.log
+          echo $s > "{{.REPORT}}/seatbelt.exit"; } | tee "{{.REPORT}}/seatbelt.log"
         # Unix socket paths are limited to 104 bytes on macOS: keep TMPDIR short.
-        { s=0; TMPDIR=/tmp JAILOC_VM_RUNNER={{.E2E_RUNTIME}}/runtime/jailoc-vm-runner \
-            JAILOC_VM_LIBDIR={{.E2E_RUNTIME}}/runtime:{{.E2E_RUNTIME}}/firmware \
+        { s=0; TMPDIR=/tmp JAILOC_VM_RUNNER="{{.E2E_RUNTIME}}/runtime/jailoc-vm-runner" \
+            JAILOC_VM_LIBDIR="{{.E2E_RUNTIME}}/runtime:{{.E2E_RUNTIME}}/firmware" \
             go test -tags vmintegration -count=1 -v -timeout {{.TIMEOUT}} {{.CLI_ARGS}} ./internal/vmintegration/ 2>&1 || s=$?
-          echo $s > {{.REPORT}}/vmintegration.exit; } | tee {{.REPORT}}/vmintegration.log
-        seatbelt=$(cat {{.REPORT}}/seatbelt.exit) vmint=$(cat {{.REPORT}}/vmintegration.exit)
-        passed=$(grep -cE '^ *--- PASS' {{.REPORT}}/vmintegration.log || true)
+          echo $s > "{{.REPORT}}/vmintegration.exit"; } | tee "{{.REPORT}}/vmintegration.log"
+        seatbelt=$(cat "{{.REPORT}}/seatbelt.exit") vmint=$(cat "{{.REPORT}}/vmintegration.exit")
+        passed=$(grep -cE '^ *--- PASS' "{{.REPORT}}/vmintegration.log" || true)
         {
-          cat {{.REPORT}}/env.txt
+          cat "{{.REPORT}}/env.txt"
           echo
           echo "== Seatbelt confinement (internal/vm): exit $seatbelt"
-          grep -E '^ *--- (PASS|FAIL|SKIP)' {{.REPORT}}/seatbelt.log || true
+          grep -E '^ *--- (PASS|FAIL|SKIP)' "{{.REPORT}}/seatbelt.log" || true
           echo
           echo "== VM integration (internal/vmintegration): exit $vmint, $passed passed"
-          grep -E '^ *--- (PASS|FAIL|SKIP)' {{.REPORT}}/vmintegration.log || true
-        } > {{.REPORT}}/summary.txt
+          grep -E '^ *--- (PASS|FAIL|SKIP)' "{{.REPORT}}/vmintegration.log" || true
+        } > "{{.REPORT}}/summary.txt"
         echo "report: {{.REPORT}}/summary.txt"
         test "$seatbelt" = 0 && test "$vmint" = 0 && test "$passed" -gt 0
 
