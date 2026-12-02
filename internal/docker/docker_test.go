@@ -325,7 +325,8 @@ func TestLayersDockerfileChromeEmbedded(t *testing.T) {
 	}
 	download := strings.Index(classic, `curl -fsSL -o "$deb"`)
 	verify := strings.Index(classic, `| sha256sum -c -`)
-	local := strings.Index(classic, `--force-confold "$deb" libnss3-tools`)
+	// A custom base may ship a newer Chrome, so the pinned one may downgrade it.
+	local := strings.Index(classic, `apt-get install -y --allow-downgrades --no-install-recommends -o Dpkg::Options::=--force-confold "$deb" libnss3-tools`)
 	if download < 0 || verify < download || local < verify {
 		t.Errorf("pinned Chrome steps are out of order (download %d, verify %d, install %d):\n%s", download, verify, local, classic)
 	}
@@ -334,7 +335,7 @@ func TestLayersDockerfileChromeEmbedded(t *testing.T) {
 	fingerprint := strings.Index(classic, `!= "EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796"`)
 	dearmor := strings.Index(classic, "--dearmor")
 	madison := strings.Index(classic, "apt-cache madison google-chrome-stable")
-	install := strings.Index(classic, `apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold "google-chrome-stable=`)
+	install := strings.Index(classic, `apt-get install -y --allow-downgrades --no-install-recommends -o Dpkg::Options::=--force-confold "google-chrome-stable=`)
 	if fingerprint < local || dearmor < fingerprint || madison < dearmor || install < madison {
 		t.Errorf("repository Chrome steps are out of order (fingerprint %d, dearmor %d, madison %d, install %d):\n%s", fingerprint, dearmor, madison, install, classic)
 	}

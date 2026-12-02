@@ -50,7 +50,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
       curl -fsSL -o "$deb" "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${ver}-1_${arch}.deb"; \
       echo "${sum}  ${deb}" | sha256sum -c -; \
       apt-get update; \
-      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold "$deb" libnss3-tools; \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades --no-install-recommends -o Dpkg::Options::=--force-confold "$deb" libnss3-tools; \
     else \
       mkdir -m 0700 "$tmp/gnupg"; \
       curl -fsSL -o "$tmp/signing_key.pub" https://dl.google.com/linux/linux_signing_key.pub; \
@@ -70,7 +70,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         echo "jailoc: Chrome ${ver} is not the current stable version in Google's repository (${cur%-*}, ${arch}); set desktop.chrome_version = \"${cur%-*}\", or remove desktop.chrome_version to use the version jailoc pins" >&2; \
         exit 1; \
       fi; \
-      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold "google-chrome-stable=${ver}-1" libnss3-tools; \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades --no-install-recommends -o Dpkg::Options::=--force-confold "google-chrome-stable=${ver}-1" libnss3-tools; \
       rm -f "$keyring"; \
     fi; \
     rm -f /etc/apt/sources.list.d/google-chrome* /etc/apt/trusted.gpg.d/google-chrome*; \
