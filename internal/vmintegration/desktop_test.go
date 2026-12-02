@@ -80,7 +80,9 @@ func TestDesktopProxy(t *testing.T) {
 
 	t.Run("desktop runs as the agent user and listens locally", func(t *testing.T) {
 		out := d.mustGuest(ctx, t, "ps -eo uid=,args=")
-		for _, name := range []string{"Xvfb", "openbox", "selkies", "/opt/google/chrome/chrome"} {
+		// Google's launcher keeps its own path as the browser's argv[0]
+		// (exec -a), so the browser shows up as google-chrome.
+		for _, name := range []string{"Xvfb", "openbox", "selkies", "/opt/google/chrome/google-chrome"} {
 			found := false
 			for line := range strings.SplitSeq(out, "\n") {
 				fields := strings.Fields(line)
@@ -120,7 +122,7 @@ func TestDesktopProxy(t *testing.T) {
 		}
 		// Stop the main Chrome process, the oldest one, and wait until its CDP
 		// server is gone before waiting for the restarted one.
-		d.mustGuest(ctx, t, `pkill -o -f '^/opt/google/chrome/chrome ' && for i in $(seq 100); do curl -fsS --max-time 1 http://127.0.0.1:9222/json/version >/dev/null 2>&1 || exit 0; sleep 0.1; done; exit 1`)
+		d.mustGuest(ctx, t, `pkill -o -f '^/opt/google/chrome/google-chrome ' && for i in $(seq 100); do curl -fsS --max-time 1 http://127.0.0.1:9222/json/version >/dev/null 2>&1 || exit 0; sleep 0.1; done; exit 1`)
 		if out := d.mustGuest(ctx, t, waitCDP); !strings.Contains(out, `"Browser"`) {
 			t.Fatalf("CDP after Chrome exited = %s, want the browser version", out)
 		}
