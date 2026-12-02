@@ -241,7 +241,7 @@ func Init(logger *slog.Logger) error {
 		defer desk.stop(logger)
 		// Set before the SSH server starts, which is where reloads come from.
 		if desk.chrome != nil {
-			live.chromeCA = desk.chrome.setCABundle
+			live.chromeCA = desk.chrome.cas.setBundle
 		}
 	}
 	stopProxyRelay := func() {}

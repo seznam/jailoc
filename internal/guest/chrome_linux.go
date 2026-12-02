@@ -124,42 +124,27 @@ func (l chromeLoop) run(logger *slog.Logger, stop <-chan struct{}) {
 type chromeSupervisor struct {
 	stopCh chan struct{}
 	done   chan struct{}
-	// cancel kills the CA helpers that still run once the supervisor halts.
-	cancel context.CancelFunc
 	mu     sync.Mutex
 	// proc is the Chrome started last; pid 0 before the first start.
 	proc desktopProc
-
-	logger *slog.Logger
-	// syncCA brings Chrome's NSS database in line with a CA bundle.
-	syncCA func(bundle string) error
-	// caMu serializes syncCA and guards caBundle, the forwarded CA bundle
-	// of the last boot or reload (Config.CABundle; empty without one).
-	caMu     sync.Mutex
-	caBundle string
+	// cas keeps Chrome's NSS database in line with the forwarded CA bundle.
+	cas *chromeCAs
 }
 
 // startChrome starts the supervisor of spec, which brings Chrome's NSS
 // database in line with the forwarded CA bundle, caBundle until a reload
 // replaces it, before every start of Chrome.
 func startChrome(logger *slog.Logger, spec desktopSpec, run desktopRun, acct account, caBundle string) *chromeSupervisor {
-	ctx, cancel := context.WithCancel(context.Background())
-	agentRun := agentRunner(ctx, chromeHelperTimeout)
 	s := &chromeSupervisor{
-		stopCh:   make(chan struct{}),
-		done:     make(chan struct{}),
-		cancel:   cancel,
-		logger:   logger,
-		caBundle: caBundle,
-		syncCA: func(bundle string) error {
-			return syncChromeCAs(bundle, acct, run.env, agentRun)
-		},
+		stopCh: make(chan struct{}),
+		done:   make(chan struct{}),
+		cas: newChromeCAs(logger, caBundle, func(ctx context.Context, bundle string) error {
+			return syncChromeCAs(bundle, acct, run.env, agentRunner(ctx, chromeHelperTimeout))
+		}),
 	}
 	loop := chromeLoop{
 		start: func() (int, error) {
-			s.caMu.Lock()
-			s.syncCAsLocked()
-			s.caMu.Unlock()
+			s.cas.syncNow()
 			pid, err := run.start(spec)
 			if err != nil {
 				return 0, err
@@ -190,29 +175,11 @@ func startChrome(logger *slog.Logger, spec desktopSpec, run desktopRun, acct acc
 	return s
 }
 
-// setCABundle records the forwarded CA bundle of a reload and brings
-// Chrome's NSS database in line with it. Chrome reads the database when it
-// starts, so an open Chrome may trust a new root only once it restarts.
-func (s *chromeSupervisor) setCABundle(bundle string) {
-	s.caMu.Lock()
-	defer s.caMu.Unlock()
-	s.caBundle = bundle
-	s.syncCAsLocked()
-}
-
-// syncCAsLocked syncs the NSS database with caBundle; caMu is held. A
-// failure only costs Chrome the forwarded roots, so it is logged.
-func (s *chromeSupervisor) syncCAsLocked() {
-	if err := s.syncCA(s.caBundle); err != nil {
-		s.logger.Warn("forwarded CA bundle not synced into Chrome", "error", err)
-	}
-}
-
 // halt stops the supervisor, killing a CA sync still in progress, and
 // returns the Chrome it started last, still to be stopped, or nothing when
 // none runs.
 func (s *chromeSupervisor) halt() []desktopProc {
-	s.cancel()
+	s.cas.stop()
 	close(s.stopCh)
 	<-s.done
 	s.mu.Lock()
@@ -221,6 +188,76 @@ func (s *chromeSupervisor) halt() []desktopProc {
 		return nil
 	}
 	return []desktopProc{s.proc}
+}
+
+// chromeCAs keeps Chrome's NSS database in line with the forwarded CA
+// bundle: before every start of Chrome (syncNow) and, in the background, after
+// a reload (setBundle), which must not wait for the helpers. Chrome reads the
+// database when it starts, so an open Chrome may trust a new root only once
+// it restarts.
+type chromeCAs struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	logger *slog.Logger
+	// sync brings the database in line with a bundle; ctx ends its helpers.
+	sync func(ctx context.Context, bundle string) error
+	// kick asks the background loop for a sync; done closes when it ends.
+	kick chan struct{}
+	done chan struct{}
+	// syncMu serializes syncs; mu guards bundle, the forwarded CA bundle of
+	// the last boot or reload (Config.CABundle; empty without one).
+	syncMu sync.Mutex
+	mu     sync.Mutex
+	bundle string
+}
+
+func newChromeCAs(logger *slog.Logger, bundle string, sync func(ctx context.Context, bundle string) error) *chromeCAs {
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &chromeCAs{ctx: ctx, cancel: cancel, logger: logger, sync: sync, kick: make(chan struct{}, 1), done: make(chan struct{}), bundle: bundle}
+	go func() {
+		defer close(c.done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.kick:
+				c.syncNow()
+			}
+		}
+	}()
+	return c
+}
+
+// setBundle records the bundle of a reload and has the background loop sync
+// it; it does not wait. Reloads that come while a sync runs share one more
+// sync, of the latest bundle.
+func (c *chromeCAs) setBundle(bundle string) {
+	c.mu.Lock()
+	c.bundle = bundle
+	c.mu.Unlock()
+	select {
+	case c.kick <- struct{}{}:
+	default:
+	}
+}
+
+// syncNow syncs the database with the latest bundle. A failure only costs
+// Chrome the forwarded roots, so it is logged, unless stop ended it.
+func (c *chromeCAs) syncNow() {
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
+	c.mu.Lock()
+	bundle := c.bundle
+	c.mu.Unlock()
+	if err := c.sync(c.ctx, bundle); err != nil && c.ctx.Err() == nil {
+		c.logger.Warn("forwarded CA bundle not synced into Chrome", "error", err)
+	}
+}
+
+// stop kills the helpers of a sync in progress and ends the background loop.
+func (c *chromeCAs) stop() {
+	c.cancel()
+	<-c.done
 }
 
 // agentCommand runs a program as the agent user with env and the given

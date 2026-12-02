@@ -34,8 +34,9 @@ type liveState struct {
 	// proxy is the proxy relay; Reload.ProxyPorts replaces its allowlist. It
 	// is nil until the relay starts and when the guest runs none.
 	proxy *proxyRelay
-	// chromeCA syncs the desktop Chrome's certificates with the CA bundle
-	// of a Reload; nil without Chrome.
+	// chromeCA has the desktop Chrome's certificates synced with the CA
+	// bundle of a Reload in the background, so the reload does not wait for
+	// it; nil without Chrome.
 	chromeCA func(bundle string)
 	// setCA overrides setCABundle in tests when non-nil.
 	setCA func(string) error

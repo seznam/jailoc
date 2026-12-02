@@ -315,3 +315,53 @@ func TestAgentRunnerCancelled(t *testing.T) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
+
+func TestChromeCAs(t *testing.T) {
+	t.Parallel()
+	t.Run("a reload does not wait for a sync and the latest bundle wins", func(t *testing.T) {
+		t.Parallel()
+		started := make(chan string, 8)
+		release := make(chan struct{})
+		c := newChromeCAs(discardLogger(), "boot", func(ctx context.Context, bundle string) error {
+			started <- bundle
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return nil
+		})
+		t.Cleanup(c.stop)
+		c.setBundle("first")
+		if got := <-started; got != "first" {
+			t.Fatalf("first sync of %q, want first", got)
+		}
+		// Both reloads return while the first sync still blocks.
+		c.setBundle("second")
+		c.setBundle("third")
+		close(release)
+		if got := <-started; got != "third" {
+			t.Errorf("next sync of %q, want the latest bundle, third", got)
+		}
+	})
+	t.Run("stop ends a sync in progress", func(t *testing.T) {
+		t.Parallel()
+		started := make(chan struct{})
+		c := newChromeCAs(discardLogger(), "", func(ctx context.Context, _ string) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		c.setBundle("reload")
+		<-started
+		stopped := make(chan struct{})
+		go func() {
+			c.stop()
+			close(stopped)
+		}()
+		select {
+		case <-stopped:
+		case <-time.After(10 * time.Second):
+			t.Fatal("stop still waits for the sync")
+		}
+	})
+}
