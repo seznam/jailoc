@@ -12,6 +12,9 @@ var dockerLayerBytes []byte
 //go:embed assets/desktop.Dockerfile
 var desktopLayerBytes []byte
 
+//go:embed assets/chrome.Dockerfile
+var chromeLayerBytes []byte
+
 //go:embed assets/selkies-clipboard.py
 var selkiesClipboardPatch string
 
@@ -43,6 +46,11 @@ func DockerLayer() []byte { return dockerLayerBytes }
 // DesktopLayer returns the embedded desktop layer: a RUN fragment that installs
 // the Selkies desktop packages as root on a Debian or Ubuntu base image.
 func DesktopLayer() []byte { return desktopLayerBytes }
+
+// ChromeLayer returns the embedded Chrome layer: a RUN fragment that installs
+// the Google Chrome version named by the JAILOC_CHROME_VERSION build argument
+// as root on a Debian or Ubuntu base image.
+func ChromeLayer() []byte { return chromeLayerBytes }
 
 // SelkiesClipboardPatch adapts the bundled clipboard codec to the proxy CSP.
 func SelkiesClipboardPatch() string { return selkiesClipboardPatch }

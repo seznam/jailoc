@@ -116,6 +116,9 @@ func Attach(stateDir, id string, in io.Reader, out io.Writer) error {
 		return fmt.Errorf("invalid session id %q", id)
 	}
 	conn, err := net.Dial("unix", socketPath(stateDir, id))
+	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("session %s is not running", id)
+	}
 	if err != nil {
 		return fmt.Errorf("attach session %s: %w", id, err)
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/seznam/jailoc/internal/agent"
 	"github.com/seznam/jailoc/internal/config"
+	"github.com/seznam/jailoc/internal/guest"
 	"github.com/seznam/jailoc/internal/vm"
 	"github.com/seznam/jailoc/internal/workspace"
 )
@@ -267,6 +268,7 @@ func TestWorkspaceStorageDisks(t *testing.T) {
 	}
 	tests := []struct {
 		name      string
+		chrome    bool
 		shares    []vm.Share
 		wantState []string
 		wantCache bool
@@ -282,15 +284,32 @@ func TestWorkspaceStorageDisks(t *testing.T) {
 			return out
 		}(), wantState: nil, wantCache: false},
 		{name: "unrelated share", shares: []vm.Share{{GuestPath: "/work"}}, wantState: names(oc), wantCache: true},
+		{name: "desktop chrome profile", chrome: true, wantState: append(names(oc), chromeStateName), wantCache: true},
+		{name: "shared chrome profile", chrome: true, shares: []vm.Share{{GuestPath: guestChromeProfile}}, wantState: names(oc), wantCache: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			state, cache := workspaceStorageDisks(&workspace.Resolved{Agent: oc}, tt.shares)
+			ws := &workspace.Resolved{Agent: oc, Desktop: workspace.Desktop{Enable: tt.chrome, Chrome: tt.chrome}}
+			state, cache := workspaceStorageDisks(ws, tt.shares)
 			if !slices.Equal(state, tt.wantState) || cache != tt.wantCache {
 				t.Fatalf("workspaceStorageDisks = %v, %v, want %v, %v", state, cache, tt.wantState, tt.wantCache)
 			}
 		})
+	}
+}
+
+func TestVMGuestDataChromeProfileBind(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	oc, _ := agent.Lookup("opencode1")
+	ws := &workspace.Resolved{Name: "szn", Agent: oc, Desktop: workspace.Desktop{Enable: true, Chrome: true}}
+	binds, err := vmGuestData(ws, t.TempDir(), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := guest.Bind{Source: guest.StateDiskDir + "/" + chromeStateName, Target: "/home/agent/.local/share/jailoc/chrome"}
+	if !slices.Contains(binds, want) {
+		t.Errorf("binds = %+v, want %+v", binds, want)
 	}
 }
 

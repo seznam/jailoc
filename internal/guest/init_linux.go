@@ -239,6 +239,10 @@ func Init(logger *slog.Logger) error {
 			return fmt.Errorf("desktop: %w", err)
 		}
 		defer desk.stop(logger)
+		// Set before the SSH server starts, which is where reloads come from.
+		if desk.chrome != nil {
+			live.chromeCA = desk.chrome.cas.setBundle
+		}
 	}
 	stopProxyRelay := func() {}
 	if cfg.ProxyRelay != nil {
@@ -781,6 +785,9 @@ func sessionEnv(cfg *Config) ([]string, *TimeZone) {
 		// desktop creates no authority file, and an invented path would
 		// break clients that honour it.
 		env = withDesktopDisplay(env)
+		if cfg.Desktop.Chrome {
+			env = append(env, ChromeCDPEnv+"="+chromeCDPURL())
+		}
 	}
 	env = append(env, tmpEnv(env)...)
 	return append(env, browserEnv(env)...), zone

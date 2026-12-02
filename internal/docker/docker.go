@@ -352,6 +352,11 @@ type WorkspaceLayers struct {
 	// 26.04. Its apt steps run in the base image, so they use the mirror
 	// already set there.
 	Desktop bool
+	// Chrome, when set, is the exact version of google-chrome-stable to
+	// install from Google's apt repository, with certutil, after the desktop.
+	// The base image must be Debian or Ubuntu on amd64 or arm64; its apt steps
+	// use the mirror already set there.
+	Chrome string
 	// Agent, when set, is the harness whose pinned npm package or release
 	// binary is installed.
 	Agent *agent.Harness
@@ -365,6 +370,9 @@ func (l WorkspaceLayers) label() string {
 	}
 	if l.Desktop {
 		parts = append(parts, "the desktop")
+	}
+	if l.Chrome != "" {
+		parts = append(parts, "Google Chrome "+l.Chrome)
 	}
 	if l.Agent != nil {
 		parts = append(parts, l.Agent.Title+" "+l.Agent.Version)
@@ -384,8 +392,11 @@ func BuildWorkspaceLayers(ctx context.Context, base string, l WorkspaceLayers, c
 	if err != nil {
 		return "", fmt.Errorf("build workspace layers: %w", err)
 	}
-	if !l.Docker && !l.Desktop && l.Agent == nil {
+	if !l.Docker && !l.Desktop && l.Chrome == "" && l.Agent == nil {
 		return base, nil
+	}
+	if l.Chrome != "" && !config.ValidChromeVersion(l.Chrome) {
+		return "", fmt.Errorf("build workspace layers: invalid Chrome version %q: must be an exact four-part version such as %s", l.Chrome, config.DefaultChromeVersion)
 	}
 	buildArgs := proxyBuildArgs()
 	if l.Docker {
@@ -516,6 +527,9 @@ func layersDockerfile(l WorkspaceLayers, user string) []byte {
 	if l.Desktop {
 		b.WriteString(desktopInstall(embed.DesktopLayer(), embed.SelkiesClipboardPatch()))
 	}
+	if l.Chrome != "" {
+		b.WriteString(chromeInstall(embed.ChromeLayer(), l.Chrome))
+	}
 	if l.Agent != nil {
 		b.WriteString(agentInstall(*l.Agent))
 	}
@@ -547,6 +561,32 @@ func desktopInstall(run []byte, clipboardPatch string) string {
 	}
 	patch, _ := json.Marshal([3]string{"python3", "-c", clipboardPatch}) // strings always marshal
 	fmt.Fprintf(&b, "RUN %s\n", patch)
+	return b.String()
+}
+
+// chromeLayerArg is the build argument that carries the Chrome version into
+// the RUN fragment of the Chrome layer.
+const chromeLayerArg = "JAILOC_CHROME_VERSION"
+
+// chromeInstall returns run, the RUN fragment of the Chrome layer, for
+// version. The version and, for config.DefaultChromeVersion, the package
+// checksums are literal defaults of the build arguments, so the Dockerfile,
+// and with it the layer tag, names them. Other versions get empty checksums
+// and are installed from Google's apt repository. version must be a valid
+// Chrome version: it is not quoted.
+func chromeInstall(run []byte, version string) string {
+	var sums map[string]string
+	if version == config.DefaultChromeVersion {
+		sums = config.DefaultChromeSHA256
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "ARG %s=%s\n", chromeLayerArg, version)
+	fmt.Fprintf(&b, "ARG JAILOC_CHROME_SHA256_AMD64=%s\n", sums["amd64"])
+	fmt.Fprintf(&b, "ARG JAILOC_CHROME_SHA256_ARM64=%s\n", sums["arm64"])
+	b.Write(run)
+	if !bytes.HasSuffix(run, []byte("\n")) {
+		b.WriteString("\n")
+	}
 	return b.String()
 }
 

@@ -46,7 +46,6 @@ const (
 # git_config = true  # copy host Git configuration read-only
 # import_agent_config = true  # read-only copy of the agent's host configuration (CLAUDE.md, ~/.config/opencode, ...)
 # enable_docker = false  # run an isolated Docker daemon inside the VM
-# enable_desktop = false  # run a desktop in the VM, served at https://desktop.<workspace>.jailoc.local (restart to apply)
 # ca_bundle = true  # true: auto-detect SSL_CERT_FILE/NIX_SSL_CERT_FILE; false: disabled; string: custom bundle path
 # cpu = 2.0  # virtual CPU cores per workspace VM
 # memory = "4g"  # RAM limit per workspace VM
@@ -58,6 +57,11 @@ const (
 # tmp_ttl = "8h"  # remove /tmp entries unused for this long; "0" never cleans up
 # timezone = "UTC"  # time zone in the VM; omitted: the host's zone
 # notifications = "auto"  # attached OpenCode sessions: auto, native, osc or off
+
+# [defaults.desktop]  # restart to apply
+# enable = false  # run a desktop in the VM, served at https://desktop.<workspace>.jailoc.local
+# chrome = false  # add Google Chrome to the desktop; agents reach it over CDP at $JAILOC_CHROME_CDP (needs enable)
+# chrome_version = "158.0.8127.107"  # exact Chrome version instead of the pinned one (needs chrome)
 
 [defaults.network]
 # ipv6 = false  # true: give the VM IPv6 connectivity (public destinations only)
@@ -169,7 +173,6 @@ paths = []
 # git_config = true  # copy host Git configuration read-only
 # import_agent_config = true  # read-only copy of the agent's host configuration (CLAUDE.md, ~/.config/opencode, ...)
 # enable_docker = false  # run an isolated Docker daemon inside the VM
-# enable_desktop = false  # omitted: inherit defaults; true/false: override (restart to apply)
 # ca_bundle = true  # omitted: inherit defaults; true/false/string: override
 # cpu = 2.0  # virtual CPU cores per workspace VM
 # memory = "4g"  # RAM limit per workspace VM
@@ -181,6 +184,11 @@ paths = []
 # tmp_ttl = "8h"  # remove /tmp entries unused for this long; "0" never cleans up
 # timezone = "UTC"  # time zone in the VM; omitted: the host's zone
 # notifications = "auto"  # attached OpenCode sessions: auto, native, osc or off
+
+# [workspaces.default.desktop]  # omitted fields inherit [defaults.desktop] (restart to apply)
+# enable = false
+# chrome = false
+# chrome_version = "158.0.8127.107"
 
 # [workspaces.default.proxy]  # guest web services served at https://<name>.<workspace>.jailoc.local ("desktop" is reserved)
 # app = 3000
@@ -235,6 +243,7 @@ var reservedEnvKeys = map[string]bool{
 	"SSH_AUTH_SOCK":      true,
 	"JAILOC":             true,
 	"JAILOC_WORKSPACE":   true,
+	"JAILOC_CHROME_CDP":  true,
 }
 
 // reservedEnvKey reports whether jailoc or an agent harness sets key.
@@ -463,6 +472,7 @@ type Defaults struct {
 	AllowedNetworks   []string                 `toml:"allowed_networks,omitempty"`
 	Secrets           Secrets                  `toml:"secrets,omitempty"`
 	Image             string                   `toml:"image,omitempty"`
+	BuildContext      string                   `toml:"build_context,omitempty"`
 	SSHAuthSock       bool                     `toml:"ssh_auth_sock,omitempty"`
 	GPGAgent          bool                     `toml:"gpg_agent,omitempty"`
 	GitConfig         *bool                    `toml:"git_config,omitempty"`
@@ -481,9 +491,12 @@ type Defaults struct {
 	Notifications string         `toml:"notifications,omitempty"`
 	ExposePort    *bool          `toml:"expose_port,omitempty"`
 	EnableDocker  *bool          `toml:"enable_docker,omitempty"`
-	EnableDesktop *bool          `toml:"enable_desktop,omitempty"`
+	Desktop       *Desktop       `toml:"desktop,omitempty"`
 	Proxy         *ProxyDefaults `toml:"proxy,omitempty"`
 	Network       *Network       `toml:"network,omitempty"`
+	// LegacyEnableDesktop is the deprecated enable_desktop: it stands in for an
+	// unset desktop.enable, and `jailoc migrate` moves it to [defaults.desktop].
+	LegacyEnableDesktop *bool `toml:"enable_desktop,omitempty"`
 	// Legacy network settings, moved to Network; `jailoc migrate` moves them.
 	LegacyFilteredDNS     *bool      `toml:"filtered_dns,omitempty"`
 	LegacyDNSUpstream     string     `toml:"dns_upstream,omitempty"`
@@ -527,8 +540,12 @@ type Workspace struct {
 	Notifications string   `toml:"notifications,omitempty"`
 	ExposePort    *bool    `toml:"expose_port,omitempty"`
 	EnableDocker  *bool    `toml:"enable_docker,omitempty"`
-	EnableDesktop *bool    `toml:"enable_desktop,omitempty"`
+	Desktop       *Desktop `toml:"desktop,omitempty"`
 	Network       *Network `toml:"network,omitempty"`
+	// LegacyEnableDesktop is the deprecated enable_desktop: it stands in for an
+	// unset desktop.enable, and `jailoc migrate` moves it to
+	// [workspaces.<name>.desktop].
+	LegacyEnableDesktop *bool `toml:"enable_desktop,omitempty"`
 	// Legacy network settings, moved to Network; `jailoc migrate` moves them.
 	LegacyFilteredDNS     *bool      `toml:"filtered_dns,omitempty"`
 	LegacyDNSUpstream     string     `toml:"dns_upstream,omitempty"`
@@ -1498,6 +1515,13 @@ func validate(cfg *Config, extraCfgPaths ...string) error {
 	if err := movedToNetwork("[defaults]", cfg.Defaults.LegacyFilteredDNS, cfg.Defaults.LegacyDNSUpstream, cfg.Defaults.LegacyDNSBlockedZones); err != nil {
 		return err
 	}
+	if err := legacyEnableDesktop("defaults.desktop", cfg.Defaults.Desktop, cfg.Defaults.LegacyEnableDesktop); err != nil {
+		return err
+	}
+	dd := cfg.Defaults.DesktopSettings()
+	if err := validateDesktop("defaults", dd, explicitTrue(nil, dd.Enable), explicitTrue(nil, dd.Chrome)); err != nil {
+		return err
+	}
 	for _, cidr := range cfg.Defaults.AllowedNetworks {
 		if _, _, err := net.ParseCIDR(cidr); err != nil {
 			return fmt.Errorf("defaults: invalid CIDR %q: %w", cidr, err)
@@ -1623,6 +1647,13 @@ func validate(cfg *Config, extraCfgPaths ...string) error {
 			return fmt.Errorf("workspace %q: %w", name, err)
 		}
 		if err := movedToNetwork(fmt.Sprintf("[workspaces.%s]", name), ws.LegacyFilteredDNS, ws.LegacyDNSUpstream, ws.LegacyDNSBlockedZones); err != nil {
+			return err
+		}
+		if err := legacyEnableDesktop(fmt.Sprintf("workspaces.%s.desktop", name), ws.Desktop, ws.LegacyEnableDesktop); err != nil {
+			return err
+		}
+		wd := ws.DesktopSettings()
+		if err := validateDesktop(wsContext, wd, explicitTrue(dd.Enable, wd.Enable), explicitTrue(dd.Chrome, wd.Chrome)); err != nil {
 			return err
 		}
 		wn := ws.Network.Get()

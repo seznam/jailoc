@@ -227,6 +227,15 @@ func runSessionVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolve
 	} else if err := ensureSecrets(ctx, ws); err != nil {
 		return err
 	}
+	if opts.attach != "" {
+		// The guest attaches by ID; the hints after the session ends point
+		// to the directory the session started in.
+		dir, err := attachedSessionDir(ctx, ws, opts.attach, opts.dir)
+		if err != nil {
+			return err
+		}
+		opts.dir = dir
+	}
 	client, err := vm.DialSSH(ctx, vmStateDir(ws.Name))
 	if err != nil {
 		return err
@@ -308,20 +317,62 @@ func runSessionVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolve
 	if msg := strings.TrimSpace(stderr.String()); msg != "" {
 		return fmt.Errorf("session in workspace %q: %s", ws.Name, msg)
 	}
-	if id != "" {
-		return fmt.Errorf("connection to workspace %q lost; if the VM still runs, session %s keeps running — run jailoc to re-attach", ws.Name, id)
+	return lostSessionError(ws, id, opts.dir)
+}
+
+// jailocCommand returns the jailoc command line that runs args in the
+// workspace with the configuration file of this invocation.
+func jailocCommand(ws *workspace.Resolved, args ...string) string {
+	argv := []string{"jailoc"}
+	if configFlag != "" {
+		argv = append(argv, "--config", configFlag)
 	}
-	return fmt.Errorf("connection to workspace %q lost; the VM stopped or was stopped by `jailoc down`", ws.Name)
+	return shellQuote(append(append(argv, "-w", ws.Name), args...))
+}
+
+// lostSessionError reports a lost connection to session id, empty when the
+// guest never reported one, and how to get back to the agent working in dir.
+func lostSessionError(ws *workspace.Resolved, id, dir string) error {
+	if id == "" {
+		return fmt.Errorf("connection to workspace %q lost; the VM stopped or was stopped by `jailoc down`", ws.Name)
+	}
+	return fmt.Errorf("connection to workspace %q lost; if the VM still runs, session %s keeps running: re-attach with `%s`; if the VM restarted, continue the agent's last conversation with `%s`", ws.Name, id, jailocCommand(ws, "--attach", id, dir), jailocCommand(ws, "-c", dir))
+}
+
+// attachedSessionDir returns the directory session id started in, or reports
+// that it does not run in the workspace VM, for example because the VM
+// restarted since. dir is the directory jailoc runs for.
+func attachedSessionDir(ctx context.Context, ws *workspace.Resolved, id, dir string) (string, error) {
+	infos, err := vmSessions(ctx, ws)
+	if err != nil {
+		return "", err
+	}
+	if sessionDir, ok := runningSessionDir(infos, id); ok {
+		return sessionDir, nil
+	}
+	return "", missingSessionError(ws, id, dir)
+}
+
+// runningSessionDir returns the directory of session id among the running
+// sessions infos.
+func runningSessionDir(infos []session.Info, id string) (string, bool) {
+	for _, info := range infos {
+		if info.ID == id {
+			return info.Dir, true
+		}
+	}
+	return "", false
+}
+
+// missingSessionError reports that session id does not run and how to get
+// back to the agent working in dir.
+func missingSessionError(ws *workspace.Resolved, id, dir string) error {
+	return fmt.Errorf("session %s does not run in workspace %q; sessions end when the VM stops. List the running ones with `%s`, or continue the agent's last conversation with `%s`", escapeVisible(id), ws.Name, jailocCommand(ws, "sessions"), jailocCommand(ws, "-c", dir))
 }
 
 func formatAgentExitError(ws *workspace.Resolved, code int, diagnose bool) error {
 	if diagnose && len(ws.Agent.Diagnose) > 0 {
-		cmd := strings.Join(append([]string{ws.Agent.Binary}, ws.Agent.Diagnose...), " ")
-		cfgArg := ""
-		if configFlag != "" {
-			cfgArg = " --config " + shellJoin([]string{configFlag})
-		}
-		return fmt.Errorf("%s exited with status %d; run `jailoc%s -w %s exec -- %s` for details", ws.Agent.Binary, code, cfgArg, ws.Name, cmd)
+		return fmt.Errorf("%s exited with status %d; run `%s` for details", ws.Agent.Binary, code, jailocCommand(ws, append([]string{"exec", "--", ws.Agent.Binary}, ws.Agent.Diagnose...)...))
 	}
 	return fmt.Errorf("%s exited with status %d", ws.Agent.Binary, code)
 }

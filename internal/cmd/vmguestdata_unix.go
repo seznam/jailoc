@@ -34,10 +34,22 @@ const (
 	guestDataEphemeral = "ephemeral" // agent state of profile = false, emptied on VM start
 )
 
+// chromeStateName is the state disk directory of the desktop Chrome's
+// profile.
+const chromeStateName = "desktop-chrome"
+
+// guestChromeProfile is the desktop Chrome's profile in the guest.
+const guestChromeProfile = "/home/agent/" + guest.ChromeProfileDir
+
 // persistentHomeDirs survive restarts: the state of the workspace's agent
-// (sessions, logins, history) and caches.
-func persistentHomeDirs(h agent.Harness) []agent.StateDir {
-	return append(slices.Clone(h.State), agent.StateDir{Name: "cache", Path: guestUserCache})
+// (sessions, logins, history), the desktop Chrome's profile, which is agent
+// state like it, and caches.
+func persistentHomeDirs(ws *workspace.Resolved) []agent.StateDir {
+	dirs := slices.Clone(ws.Agent.State)
+	if ws.Desktop.Chrome {
+		dirs = append(dirs, agent.StateDir{Name: chromeStateName, Path: guestChromeProfile})
+	}
+	return append(dirs, agent.StateDir{Name: "cache", Path: guestUserCache})
 }
 
 // vmGuestData prepares the internal shares of the workspace VM and returns
@@ -95,7 +107,7 @@ func vmGuestData(ws *workspace.Resolved, cacheDir string, shares []vm.Share, sta
 			return nil, fmt.Errorf("remove ephemeral agent state of an older layout: %w", err)
 		}
 	}
-	for _, d := range persistentHomeDirs(ws.Agent) {
+	for _, d := range persistentHomeDirs(ws) {
 		if i := slices.IndexFunc(shares, func(s vm.Share) bool { return s.GuestPath == d.Path }); i >= 0 {
 			// The VM claimed a named profile before this start; other
 			// shares belong to the user.
@@ -382,15 +394,15 @@ func addStatusLine(root *os.Root, dir string, h agent.Harness) {
 	}
 }
 
-// workspaceStorageDisks returns the names of the agent state directories the
-// state disk holds for ws and whether the cache disk holds ~/.cache: those
-// that no share covers.
+// workspaceStorageDisks returns the names of the state directories (agent
+// state and the desktop Chrome's profile) the state disk holds for ws and
+// whether the cache disk holds ~/.cache: those that no share covers.
 func workspaceStorageDisks(ws *workspace.Resolved, shares []vm.Share) (stateDirs []string, cache bool) {
 	covered := func(guestPath string) bool {
 		return slices.ContainsFunc(shares, func(s vm.Share) bool { return filepath.Clean(s.GuestPath) == filepath.Clean(guestPath) })
 	}
-	for _, d := range ws.Agent.State {
-		if !covered(d.Path) {
+	for _, d := range persistentHomeDirs(ws) {
+		if d.Path != guestUserCache && !covered(d.Path) {
 			stateDirs = append(stateDirs, d.Name)
 		}
 	}

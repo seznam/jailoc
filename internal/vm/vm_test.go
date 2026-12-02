@@ -155,6 +155,37 @@ func TestBrokerArgsProxyForward(t *testing.T) {
 	}
 }
 
+func TestBrokerArgsOAuthReservedPorts(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		spec Spec
+		want []string
+	}{
+		{"no desktop", Spec{Kind: KindWorkspace, Guest: &guest.Config{}}, nil},
+		{"desktop", Spec{Kind: KindWorkspace, Guest: &guest.Config{Desktop: &guest.Desktop{}}}, []string{"6080"}},
+		{"desktop with Chrome", Spec{Kind: KindWorkspace, Guest: &guest.Config{Desktop: &guest.Desktop{Chrome: true}}}, []string{"6080", "9222"}},
+		{"builder", Spec{Kind: KindBuilder, Guest: &guest.Config{Desktop: &guest.Desktop{Chrome: true}}}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tt.spec.StateDir = "/state"
+			tt.spec.Broker = []string{"jailoc", "netbroker"}
+			args := brokerArgs(tt.spec, "/state/policy.json")
+			var got []string
+			for i, a := range args {
+				if a == "-oauth-reserved-port" && i+1 < len(args) {
+					got = append(got, args[i+1])
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("-oauth-reserved-port = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSocketPathsIncludeProxy(t *testing.T) {
 	t.Parallel()
 	spec := Spec{Kind: KindWorkspace, StateDir: "/state", Guest: &guest.Config{ProxyRelay: &guest.ProxyRelay{Ports: []uint16{6080}}}}

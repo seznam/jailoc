@@ -366,6 +366,19 @@ func TestStatusRestartChanges(t *testing.T) {
 	if got := statusRestartChanges(omoWS, newOmoSpec); len(got) != 0 {
 		t.Errorf("omo spec with matching tmpfs: got %v, want no changes", got)
 	}
+	chromeWS := *ws
+	chromeWS.Desktop = workspace.Desktop{Enable: true, Chrome: true, ChromeVersion: "158.0.8127.107"}
+	chromeSpec := matching
+	chromeSpec.GuestProtocol = guest.Protocol
+	chromeSpec.Guest = &guest.Config{NoPrivilegeEscalation: true, Desktop: &guest.Desktop{Chrome: true}}
+	chromeSpec.ChromeVersion = "158.0.8127.107"
+	if got := statusRestartChanges(&chromeWS, chromeSpec); len(got) != 0 {
+		t.Errorf("matching Chrome version: got %v, want no changes", got)
+	}
+	chromeWS.Desktop.ChromeVersion = "159.0.1.2"
+	if got := statusRestartChanges(&chromeWS, chromeSpec); !slices.Equal(got, []string{"desktop.chrome_version"}) {
+		t.Errorf("new Chrome version: got %v, want [desktop.chrome_version]", got)
+	}
 }
 
 func TestConfigLabel(t *testing.T) {
@@ -1230,7 +1243,7 @@ func TestWorkspaceSpecDesktop(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			ws := &workspace.Resolved{Name: "test", CPU: 2, Memory: "2G", DockerDisk: "20g", StateDisk: "10g", CacheDisk: "20g", EnableDesktop: tt.desktop, Proxy: tt.proxy}
+			ws := &workspace.Resolved{Name: "test", CPU: 2, Memory: "2G", DockerDisk: "20g", StateDisk: "10g", CacheDisk: "20g", Desktop: workspace.Desktop{Enable: tt.desktop}, Proxy: tt.proxy}
 			spec, err := workspaceSpec(t.Context(), ws, vmRuntimeFiles{}, "image", nil, nil, nil)
 			if err != nil {
 				t.Fatalf("workspaceSpec: %v", err)
@@ -1370,19 +1383,19 @@ func TestStatusRestartChangesDesktop(t *testing.T) {
 		wantOld  []string
 	}{
 		{name: "none"},
-		{name: "desktop enabled", desktop: true, proxy: desktopRoute, wantLive: []string{"enable_desktop"}, wantOld: []string{"enable_desktop"}},
-		{name: "desktop disabled", running: runningDesktop, wantLive: []string{"enable_desktop"}, wantOld: []string{"enable_desktop"}},
+		{name: "desktop enabled", desktop: true, proxy: desktopRoute, wantLive: []string{"desktop.enable"}, wantOld: []string{"desktop.enable"}},
+		{name: "desktop disabled", running: runningDesktop, wantLive: []string{"desktop.enable"}, wantOld: []string{"desktop.enable"}},
 		{name: "desktop unchanged", desktop: true, proxy: desktopRoute, running: runningDesktop},
 		{
 			name: "desktop enabled beside a route", desktop: true,
 			proxy:    []workspace.ProxyRoute{{Name: "app", Port: 3000}, desktopRoute[0]},
 			running:  guest.Config{ProxyRelay: &guest.ProxyRelay{Ports: []uint16{3000}}},
-			wantLive: []string{"enable_desktop"}, wantOld: []string{"enable_desktop"},
+			wantLive: []string{"desktop.enable"}, wantOld: []string{"desktop.enable"},
 		},
 	}
 	for _, tt := range tests {
 		w := *ws
-		w.EnableDesktop, w.Proxy = tt.desktop, tt.proxy
+		w.Desktop.Enable, w.Proxy = tt.desktop, tt.proxy
 		running := base
 		g := tt.running
 		running.Guest = &g
@@ -1401,7 +1414,7 @@ func TestStatusRestartChangesDesktop(t *testing.T) {
 func TestMissingDesktopFiles(t *testing.T) {
 	t.Parallel()
 	all := func(...string) (bool, error) { return true, nil }
-	got, err := missingDesktopFiles(all)
+	got, err := missingDesktopFiles(true, all)
 	if err != nil || len(got) != 0 {
 		t.Fatalf("complete image: got %v, %v; want none", got, err)
 	}
@@ -1410,7 +1423,7 @@ func TestMissingDesktopFiles(t *testing.T) {
 		asked = append(asked, paths)
 		return false, nil
 	}
-	got, err = missingDesktopFiles(none)
+	got, err = missingDesktopFiles(false, none)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1424,11 +1437,20 @@ func TestMissingDesktopFiles(t *testing.T) {
 	onlySelkies := func(paths ...string) (bool, error) {
 		return slices.Contains(paths, "usr/bin/selkies"), nil
 	}
-	if got, _ := missingDesktopFiles(onlySelkies); !slices.Equal(got, want[:4]) {
+	if got, _ := missingDesktopFiles(false, onlySelkies); !slices.Equal(got, want[:4]) {
 		t.Errorf("image with only selkies: missing %v, want %v", got, want[:4])
 	}
+	noChrome := func(paths ...string) (bool, error) {
+		return !slices.Contains(paths, "opt/google/chrome/google-chrome"), nil
+	}
+	if got, _ := missingDesktopFiles(false, noChrome); len(got) != 0 {
+		t.Errorf("desktop without chrome: missing %v, want none", got)
+	}
+	if got, _ := missingDesktopFiles(true, noChrome); !slices.Equal(got, []string{"google-chrome"}) {
+		t.Errorf("desktop with chrome: missing %v, want google-chrome", got)
+	}
 	wantErr := errors.New("read layer")
-	if _, err := missingDesktopFiles(func(...string) (bool, error) { return false, wantErr }); !errors.Is(err, wantErr) {
+	if _, err := missingDesktopFiles(false, func(...string) (bool, error) { return false, wantErr }); !errors.Is(err, wantErr) {
 		t.Errorf("lookup error: got %v, want it wrapped", err)
 	}
 }
@@ -1439,13 +1461,25 @@ func TestDesktopImageError(t *testing.T) {
 	if err == nil {
 		t.Fatal("no error for missing files")
 	}
-	for _, want := range []string{`workspace "ws"`, "enable_desktop", "Xvfb, selkies", "xvfb", "dbus-x11", "xterm", "selkies-project/selkies/releases", "enable_desktop = false"} {
+	for _, want := range []string{`workspace "ws"`, "desktop.enable", "Xvfb, selkies", "xvfb", "dbus-x11", "xterm", "selkies-project/selkies/releases", "desktop.enable = false"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q lacks %q", err, want)
 		}
 	}
 	if err := desktopImageError("ws", nil); err != nil {
 		t.Errorf("nothing missing: got %v", err)
+	}
+	chromeOnly := desktopImageError("ws", []string{"google-chrome"})
+	for _, want := range []string{"desktop.chrome is on", "/opt/google/chrome/google-chrome", "google-chrome-stable", "desktop.chrome = false"} {
+		if chromeOnly == nil || !strings.Contains(chromeOnly.Error(), want) {
+			t.Errorf("chrome error %v lacks %q", chromeOnly, want)
+		}
+	}
+	both := desktopImageError("ws", []string{"Xvfb", "google-chrome"})
+	for _, want := range []string{"desktop.enable is on", "Xvfb, google-chrome", "google-chrome-stable", "desktop.enable = false"} {
+		if both == nil || !strings.Contains(both.Error(), want) {
+			t.Errorf("desktop and chrome error %v lacks %q", both, want)
+		}
 	}
 }
 

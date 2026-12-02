@@ -31,7 +31,7 @@ image = "myregistry.example.com/myteam/myapp:v1.2.3"
 ```
 
 !!! warning
-    `image` can't be combined with `dockerfile` or `build_context` in the same workspace. Setting both is a validation error.
+    `image` can't be combined with `dockerfile` or `build_context` in the same workspace. Setting both is a validation error. A [`[defaults] build_context`](#set-the-build-context) isn't a conflict: a workspace with `image` ignores it.
 
 ## Set a default base image
 
@@ -92,6 +92,24 @@ build_context = "~/.config/jailoc/images/myproject"
 
 The context is the directory `build_context` points to, whole; `.dockerignore` does not narrow what jailoc checks. A context with more than 500,000 entries is refused, so point `build_context` at a smaller directory.
 
+To give every workspace overlay the same context, set `build_context` in `[defaults]`. A workspace's own `build_context` wins; a workspace with neither uses its Dockerfile's parent directory (for a URL, an empty temporary directory):
+
+```toml
+[defaults]
+build_context = "~/.config/jailoc/build/shared"
+
+[workspaces.myproject]
+paths = ["~/projects/myproject"]
+dockerfile = "~/.config/jailoc/build/myproject.Dockerfile"
+
+[workspaces.other]
+paths = ["~/projects/other"]
+dockerfile = "~/.config/jailoc/build/other.Dockerfile"
+build_context = "~/.config/jailoc/build/other"
+```
+
+The default applies to workspace `dockerfile` builds only. `[base] dockerfile` builds and workspaces that use `image` ignore it.
+
 ## Keep build inputs out of read-write shares
 
 The local Dockerfiles and the whole build context are build inputs. jailoc refuses to start a workspace when a read-write share (`paths`, read-write `mounts`, profile state shares) of that workspace or of a running workspace exposes one, and when its own read-write shares expose the build inputs of any other configured workspace. There is no opt-out. A project root that is a workspace path cannot be the build context.
@@ -107,7 +125,7 @@ dockerfile = "~/.config/jailoc/images/myproject/Dockerfile"
 Alternatives:
 
 - mount the directory read-only (`~/projects/myproject/docker:/home/agent/docker:ro`), which is allowed;
-- use a URL `dockerfile` without `build_context`, which reads nothing local;
+- use a URL `dockerfile` with no `build_context` in the workspace or `[defaults]`, which reads nothing local;
 - use a prebuilt [`image`](#use-a-pre-built-image).
 
 When the check fails, see [Fix a refused start because of build inputs](troubleshooting.md#workspace-refuses-to-start-because-of-build-inputs-in-read-write-shares).

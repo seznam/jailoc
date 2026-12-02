@@ -847,9 +847,7 @@ func workspaceSpec(ctx context.Context, ws *workspace.Resolved, rt vmRuntimeFile
 	for _, s := range hostServices {
 		g.HostPorts = append(g.HostPorts, s.GuestPort)
 	}
-	if ws.EnableDesktop {
-		g.Desktop = &guest.Desktop{}
-	}
+	g.Desktop = guestDesktop(ws)
 	// The relay and its broker forward exist in every workspace VM, so a
 	// reload can add proxy routes later; without routes its allowlist is empty.
 	// The desktop route is one of the routes, so its port is on the allowlist.
@@ -878,6 +876,7 @@ func workspaceSpec(ctx context.Context, ws *workspace.Resolved, rt vmRuntimeFile
 		GPGAgent:      gpgAgent,
 		HostServices:  hostServices,
 		BuildCA:       buildCAState(ca),
+		ChromeVersion: ws.Desktop.ChromeVersion,
 		UpstreamProxy: upstream,
 		CABundle:      caBase,
 		DesktopFrames: ws.EnableDesktop,
@@ -1330,8 +1329,8 @@ func statusRestartChanges(ws *workspace.Resolved, running vm.Spec) []string {
 	if running.Guest != nil && guestIPv6(running) != ws.IPv6 {
 		out = append(out, "network.ipv6")
 	}
-	if running.Guest != nil && desktopChanged(ws, running.Guest) {
-		out = append(out, "enable_desktop")
+	if running.Guest != nil {
+		out = append(out, desktopRestartChanges(running.Guest.Desktop, guestDesktop(ws), running.ChromeVersion, ws.Desktop.ChromeVersion)...)
 	}
 	// A reload replaces the relay allowlist of a VM whose guest supports it.
 	if running.Guest != nil && !proxyReloadable(running) {
@@ -1683,13 +1682,16 @@ func configureVMDocker(ws *workspace.Resolved, spec *vm.Spec) error {
 	return nil
 }
 
-// desktopFiles are the programs and files the guest needs to run the
-// desktop: what jailoc's desktop layer installs, by the name that error
-// messages use and the image paths that satisfy it.
-var desktopFiles = []struct {
+// desktopFile is a program the guest needs to run the desktop, by the name
+// that error messages use and the image paths that satisfy it.
+type desktopFile struct {
 	name  string
 	paths []string
-}{
+}
+
+// desktopFiles are the programs of the desktop: what jailoc's desktop layer
+// installs.
+var desktopFiles = []desktopFile{
 	{"Xvfb", []string{"usr/bin/Xvfb", "usr/local/bin/Xvfb", "bin/Xvfb"}},
 	{"openbox", []string{"usr/bin/openbox", "usr/local/bin/openbox", "bin/openbox"}},
 	{"dbus-run-session", []string{"usr/bin/dbus-run-session", "usr/local/bin/dbus-run-session", "bin/dbus-run-session"}},
@@ -1701,11 +1703,20 @@ var desktopFiles = []struct {
 	{"selkies", []string{"usr/bin/selkies", "usr/local/bin/selkies", "bin/selkies"}},
 }
 
-// missingDesktopFiles returns the names of the desktopFiles that has, which
-// reports whether the image holds any of the given paths, does not find.
-func missingDesktopFiles(has func(paths ...string) (bool, error)) ([]string, error) {
+// chromeFile is the Chrome the guest runs with desktop.chrome, from the
+// package google-chrome-stable.
+var chromeFile = desktopFile{"google-chrome", []string{strings.TrimPrefix(guest.ChromeBinary, "/")}}
+
+// missingDesktopFiles returns the names of the desktopFiles, and chromeFile
+// when chrome is set, that has, which reports whether the image holds any of
+// the given paths, does not find.
+func missingDesktopFiles(chrome bool, has func(paths ...string) (bool, error)) ([]string, error) {
+	files := desktopFiles
+	if chrome {
+		files = append(slices.Clip(files), chromeFile)
+	}
 	var missing []string
-	for _, f := range desktopFiles {
+	for _, f := range files {
 		found, err := has(f.paths...)
 		if err != nil {
 			return nil, fmt.Errorf("look for %s: %w", f.name, err)
@@ -1723,23 +1734,43 @@ func desktopImageError(workspace string, missing []string) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	return fmt.Errorf("workspace %q: enable_desktop is on, but the workspace image has no %s; "+
+	const chromeInstall = "google-chrome-stable from Google's apt repository (https://www.google.com/linuxrepositories/)"
+	if slices.Equal(missing, []string{chromeFile.name}) {
+		return fmt.Errorf("workspace %q: desktop.chrome is on, but the workspace image has no %s; "+
+			"jailoc adds Chrome only to images it builds (leave image unset or use a dockerfile), "+
+			"so an explicit image must already contain it: install %s, or set desktop.chrome = false",
+			workspace, guest.ChromeBinary, chromeInstall)
+	}
+	install := "install xvfb, openbox, dbus-x11 and xterm (apt-get install) " +
+		"and the Selkies .deb package for its distribution from https://github.com/selkies-project/selkies/releases"
+	if slices.Contains(missing, chromeFile.name) {
+		install += ", and " + chromeInstall
+	}
+	return fmt.Errorf("workspace %q: desktop.enable is on, but the workspace image has no %s; "+
 		"jailoc adds the desktop only to images it builds (leave image unset or use a dockerfile), "+
-		"so an explicit image must already contain it: install xvfb, openbox, dbus-x11 and xterm (apt-get install) "+
-		"and the Selkies .deb package for its distribution from https://github.com/selkies-project/selkies/releases, "+
-		"or set enable_desktop = false",
-		workspace, strings.Join(missing, ", "))
+		"so an explicit image must already contain it: %s, or set desktop.enable = false",
+		workspace, strings.Join(missing, ", "), install)
 }
 
-// configureVMDesktop checks that the workspace image ships the desktop when
-// enable_desktop is on. Images jailoc builds get the desktop layer; an
-// explicit image is used as it is and must bring its own. workspaceSpec
-// already asks the guest to run the desktop.
-func configureVMDesktop(ws *workspace.Resolved, spec *vm.Spec) error {
-	if !ws.EnableDesktop {
+// guestDesktop is the guest's desktop configuration of ws, nil without a
+// desktop.
+func guestDesktop(ws *workspace.Resolved) *guest.Desktop {
+	if !ws.Desktop.Enable {
 		return nil
 	}
-	missing, err := missingDesktopFiles(func(paths ...string) (bool, error) {
+	return &guest.Desktop{Chrome: ws.Desktop.Chrome}
+}
+
+// configureVMDesktop checks that the workspace image ships the desktop, and
+// Chrome with desktop.chrome, when desktop.enable is on. Images jailoc builds
+// get the desktop and Chrome layers; an explicit image is used as it is and
+// must bring its own. workspaceSpec already asks the guest to run the
+// desktop.
+func configureVMDesktop(ws *workspace.Resolved, spec *vm.Spec) error {
+	if !ws.Desktop.Enable {
+		return nil
+	}
+	missing, err := missingDesktopFiles(ws.Desktop.Chrome, func(paths ...string) (bool, error) {
 		return vm.ImageHasFile(spec.ImageCache, spec.Image, paths...)
 	})
 	if err != nil {

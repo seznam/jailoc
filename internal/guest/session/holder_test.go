@@ -188,6 +188,19 @@ func TestStopSession(t *testing.T) {
 	}
 }
 
+func TestAttachEndedSession(t *testing.T) {
+	t.Parallel()
+	dir, err := os.MkdirTemp("/tmp", "jls-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	err = Attach(dir, "f15714", strings.NewReader(""), &bytes.Buffer{})
+	if err == nil || err.Error() != "session f15714 is not running" {
+		t.Fatalf("Attach to a missing session = %v", err)
+	}
+}
+
 func TestOpenSharesOneSession(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "jls-")
 	if err != nil {

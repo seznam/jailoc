@@ -38,7 +38,7 @@ The first step that applies wins; later steps are skipped.
 | [4](#step-4-base-dockerfile) | `[base] dockerfile`, no workspace or default `image` | Built: `jailoc-base:preset-<content-hash>` |
 | [5](#step-5-embedded-dockerfile) | none of the above | Built: `jailoc-base:embedded` |
 
-Steps 2, 4 and 5 add the Docker layer, desktop layer, agent layer and workspace overlay below; their tags are in [Image Tag Summary](#image-tag-summary).
+Steps 2, 4 and 5 add the Docker layer, desktop layer, Chrome layer, agent layer and workspace overlay below; their tags are in [Image Tag Summary](#image-tag-summary).
 
 ![Image resolution cascade: 1, a workspace image is used as is; 2, defaults.image with a workspace Dockerfile is built into jailoc-<workspace>:<hash> with the Docker layer, agent layer and workspace Dockerfile; 3, defaults.image is used as is; 4, base.dockerfile is built into jailoc-base:preset-<hash> with the Docker and agent layers; 5, otherwise jailoc-base:embedded is built with the Docker and agent layers. Every result is pulled if missing, exported with docker save and converted into EROFS layer images in the VM image cache.](img/image-resolution.svg)
 
@@ -47,13 +47,13 @@ Steps 2, 4 and 5 add the Docker layer, desktop layer, agent layer and workspace 
 **Trigger:** `image` is set in `[workspaces.<name>]`.
 
 - No build runs.
-- `dockerfile` and `build_context` are not consulted; combining them with `image` is a validation error.
+- `dockerfile`, `build_context` and `[defaults] build_context` are not consulted; combining `dockerfile` or `build_context` with `image` in the same workspace is a validation error.
 
 ### Step 2: Defaults image with workspace overlay
 
 **Trigger:** `[defaults] image` and workspace `dockerfile` are both set.
 
-- The [Docker layer](#docker-layer-steps-2-4-and-5), the [desktop layer](#desktop-layer-steps-2-4-and-5) and the [agent layer](#agent-layer-steps-2-4-and-5) are built on top of `defaults.image`, then the workspace Dockerfile on top of that, passed as the `BASE` build argument.
+- The [Docker layer](#docker-layer-steps-2-4-and-5), the [desktop layer](#desktop-layer-steps-2-4-and-5), the [Chrome layer](#chrome-layer-steps-2-4-and-5) and the [agent layer](#agent-layer-steps-2-4-and-5) are built on top of `defaults.image`, then the workspace Dockerfile on top of that, passed as the `BASE` build argument. Its [build context](#build-details) comes from the workspace or `[defaults]` `build_context`.
 - Build failure is fatal.
 
 The workspace Dockerfile must start with:
@@ -88,11 +88,11 @@ No build runs.
 
 ### Workspace layers (steps 2, 4 and 5)
 
-The [Docker](#docker-layer-steps-2-4-and-5), [desktop](#desktop-layer-steps-2-4-and-5) and [agent](#agent-layer-steps-2-4-and-5) layers that apply are installed in one build on top of the base image, tagged `jailoc-layers:<content-hash>`.
+The [Docker](#docker-layer-steps-2-4-and-5), [desktop](#desktop-layer-steps-2-4-and-5), [Chrome](#chrome-layer-steps-2-4-and-5) and [agent](#agent-layer-steps-2-4-and-5) layers that apply are installed in one build on top of the base image, tagged `jailoc-layers:<content-hash>`.
 
-- BuildKit downloads the Docker binaries in a separate stage while it installs the desktop and the agent, then copies them in.
-- The steps run in the order Docker (`nftables`), desktop, agent, so a changed agent version reuses the cached Docker and desktop steps.
-- When none of the three applies, no image is built.
+- BuildKit downloads the Docker binaries in a separate stage while it installs the desktop, Chrome and the agent, then copies them in.
+- The steps run in the order Docker (`nftables`), desktop, Chrome, agent, so a changed agent version reuses the cached Docker, desktop and Chrome steps.
+- When none of the four applies, no image is built.
 
 ### Docker layer (steps 2, 4 and 5)
 
@@ -106,15 +106,27 @@ Skipped when `enable_docker = false` or `protect_git = true`. Images used direct
 
 ### Desktop layer (steps 2, 4 and 5)
 
-Added when `enable_desktop` is on:
+Added when `desktop.enable` is on:
 
 - The stock `apt` packages `xvfb`, `openbox`, `dbus-x11`, `xterm`, `fonts-dejavu-core`, `x11-utils`, `x11-xserver-utils` and `xauth`, and the upstream Selkies 2.2.1 package with its bundled web client, are installed as root.
 - The Selkies package is downloaded from the upstream GitHub release for the base image's distribution and architecture and verified against a pinned SHA-256 checksum before it is installed. The supported bases are Ubuntu 24.04 and 26.04 and Debian bookworm and trixie, each on `amd64` and `arm64`.
 - The layer adapts the bundled text clipboard codec to run without browser workers. An explicit image needs a worker-free client for clipboard sync through the proxy.
 - The base image must be Debian or Ubuntu based; the build fails when `apt-get` is missing.
-- No browser is installed.
+- No browser is installed; Chrome comes from the [Chrome layer](#chrome-layer-steps-2-4-and-5).
 
-Skipped when `enable_desktop = false`. Images used directly (steps 1 and 3) get no desktop layer. Before the VM boots, `jailoc up` looks in the image on the host for `Xvfb`, `openbox`, `dbus-run-session`, `xterm` and `selkies`, and fails naming the missing ones. Such an image must contain them, as it must contain `dockerd` for Docker in the VM: the packages `xvfb`, `openbox`, `dbus-x11` and `xterm`, and Selkies 2.2.1 with its bundled web client. The check doesn't look for the web client itself, which the guest's readiness check covers. See [Default Image](default-image.md#desktop-layer).
+Skipped when `desktop.enable = false`. Images used directly (steps 1 and 3) get no desktop layer. Before the VM boots, `jailoc up` looks in the image on the host for `Xvfb`, `openbox`, `dbus-run-session`, `xterm` and `selkies`, and fails naming the missing ones. Such an image must contain them, as it must contain `dockerd` for Docker in the VM: the packages `xvfb`, `openbox`, `dbus-x11` and `xterm`, and Selkies 2.2.1 with its bundled web client. The check doesn't look for the web client itself, which the guest's readiness check covers. See [Default Image](default-image.md#desktop-layer).
+
+### Chrome layer (steps 2, 4 and 5)
+
+Added when `desktop.chrome` is on, which requires `desktop.enable`:
+
+- Google Chrome is installed after the desktop steps, together with `libnss3-tools`. Chrome lands in `/opt/google/chrome/google-chrome`. The version (`desktop.chrome_version`, by default the version pinned by the jailoc release) is part of the Dockerfile, so a new version rebuilds the layers from this step on.
+- The pinned default version is downloaded from Google's package pool (`dl.google.com/linux/chrome/deb/pool`) and verified against a SHA-256 checksum pinned per architecture before it is installed. The pool keeps older versions, so the default stays installable after Google releases newer ones.
+- Any other `desktop.chrome_version` is installed as `google-chrome-stable=<version>-1` from Google's apt repository, whose signing key is verified against the pinned fingerprint `EB4C 1BFD 4F04 2F6D DDCC EC91 7721 F63B D38B 4796` before it is trusted. The repository lists only the current stable version, so the build fails with `Chrome <ver> is not the current stable version in Google's repository (<current>, <arch>); set desktop.chrome_version = "<current>", or remove desktop.chrome_version to use the version jailoc pins` for any other one. A layer that is already built stays cached.
+- The Google repository is removed after the install, so the image gets no Chrome updates and the version stays pinned.
+- The step supports `amd64` and `arm64`.
+
+Skipped when `desktop.chrome = false`. Images used directly (steps 1 and 3) get no Chrome layer; with `desktop.chrome` on, such an image must already contain Chrome at `/opt/google/chrome/google-chrome` (package `google-chrome-stable`).
 
 ### Agent layer (steps 2, 4 and 5)
 
@@ -134,8 +146,8 @@ After step 4 or 5, a workspace `dockerfile` is built on top of the workspace lay
 - `<content-hash>` is derived from the SHA-256 of the Dockerfile content: 8 hex characters for workspace overlays, 16 for `[base] dockerfile` presets.
 - The workspace layers hash also covers the base image ID, and an image whose tag already exists is not built again.
 - Host proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `FTP_PROXY`, `ALL_PROXY` and lowercase variants) are passed as build arguments to every build.
-- With an external `ca_bundle` selected, every image jailoc builds (base, Docker, desktop and agent layers, workspace overlay) gets the bundle's trust. See [Image builds with a CA bundle](configuration.md#image-builds-with-a-ca-bundle) for stage requirements and exceptions. Images used as is (steps 1 and 3) are not built. The bundle's digest is part of the tags of the images jailoc builds, of jailoc's build decisions and of the build's cache keys, so a changed bundle, including one edited in place, or `ca_bundle = false` rebuilds the affected images.
-- Overlay build context: `build_context` when set; otherwise the Dockerfile's parent directory for a local path, or an empty temporary directory for a URL.
+- With an external `ca_bundle` selected, every image jailoc builds (base, Docker, desktop, Chrome and agent layers, workspace overlay) gets the bundle's trust. See [Image builds with a CA bundle](configuration.md#image-builds-with-a-ca-bundle) for stage requirements and exceptions. Images used as is (steps 1 and 3) are not built. The bundle's digest is part of the tags of the images jailoc builds, of jailoc's build decisions and of the build's cache keys, so a changed bundle, including one edited in place, or `ca_bundle = false` rebuilds the affected images.
+- Overlay build context: the workspace's `build_context` when set; otherwise `[defaults] build_context` when set; otherwise the Dockerfile's parent directory for a local path, or an empty temporary directory for a URL. Only workspace overlay builds use it; `[base] dockerfile` builds don't.
 - Images from steps 1 and 3 are pulled for `linux/<host architecture>` when the daemon does not have them.
 - The generated overlay Dockerfile is written only into the context archive sent to Docker, never into the build context directory.
 
@@ -145,7 +157,7 @@ Build inputs are the local host paths an image build reads:
 
 - the local `[base] dockerfile`, only when the base cascade is used (no workspace `image` and no `defaults.image`);
 - the local workspace `dockerfile`;
-- the whole `build_context` of the overlay build. Without `build_context`, a local Dockerfile's parent directory is the context; a URL Dockerfile without `build_context` reads nothing local.
+- the whole build context of the overlay build: the workspace's `build_context`, else `[defaults] build_context`. Without either, a local Dockerfile's parent directory is the context; a URL Dockerfile reads nothing local.
 
 A workspace `image`, or `defaults.image` without a workspace `dockerfile`, builds nothing and has no build inputs. `build_context` without a `dockerfile` is unused. `.dockerignore` does not exempt anything: jailoc sends the whole context. A context with more than 500,000 entries is refused; set a smaller `build_context`.
 
@@ -242,7 +254,7 @@ The builder VM image stays in go-microvm's directory image cache; only workspace
 
 - `jailoc up` prints `Converting image <name> for the workspace VM...`, `Converting image layers (n/m)…` and `Linking image layers…` while it works.
 - Before it converts an image, it warns when the workspace Dockerfile adds more than 20 layers or more than 5 GiB, as Docker reports the sizes, since the conversion takes a while and each layer slows down file lookups in the VM. Fewer `RUN` steps or a multi-stage build help.
-- The base image and the Docker, desktop and agent layers jailoc adds do not count. An image used as is (`image`, or `defaults.image` without a workspace `dockerfile`) counts in full.
+- The base image and the Docker, desktop, Chrome and agent layers jailoc adds do not count. An image used as is (`image`, or `defaults.image` without a workspace `dockerfile`) counts in full.
 
 ### Docker Engine requirement
 
@@ -285,7 +297,7 @@ The image's `ENTRYPOINT`, `CMD`, `USER`, `WORKDIR` and `EXPOSE` are not used; se
 | `defaults.image` | unchanged |
 | `[base] dockerfile` | `jailoc-base:preset-<content-hash>` |
 | Embedded Dockerfile | `jailoc-base:embedded` |
-| Docker, desktop and agent layers on step 2, 4 or 5 | `jailoc-layers:<content-hash>` |
+| Docker, desktop, Chrome and agent layers on step 2, 4 or 5 | `jailoc-layers:<content-hash>` |
 | Workspace overlay on step 4 or 5 | `jailoc-<workspace>:<content-hash>` |
 
 With an external `ca_bundle` selected, the tags of the images jailoc builds also depend on the bundle's digest; the exact form is internal.

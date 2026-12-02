@@ -375,6 +375,50 @@ func TestPlanMigrationNetworkOnly(t *testing.T) {
 	}
 }
 
+func TestApplyMigrationMovesEnableDesktop(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		Defaults: config.Defaults{Backend: config.BackendVM, LegacyEnableDesktop: new(true)},
+		Workspaces: map[string]config.Workspace{
+			"api":  {Paths: []string{"/src/api"}, LegacyEnableDesktop: new(false), Desktop: &config.Desktop{Chrome: new(false)}},
+			"both": {Paths: []string{"/src/both"}, LegacyEnableDesktop: new(true), Desktop: &config.Desktop{Enable: new(false)}},
+			"web":  {Paths: []string{"/src/web"}},
+		},
+	}
+	ans, err := defaultMigrationAnswers(cfg, os.Stat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := applyMigrationAnswers(cfg, ans, os.Stat)
+	if err != nil {
+		t.Fatalf("applyMigrationAnswers: %v", err)
+	}
+	for _, want := range []string{
+		"[defaults]: move enable_desktop = true to [defaults.desktop] enable",
+		"[workspaces.api]: move enable_desktop = false to [workspaces.api.desktop] enable",
+		"[workspaces.both]: remove enable_desktop ([workspaces.both.desktop] enable is set)",
+	} {
+		if !slices.Contains(m.changes, want) {
+			t.Errorf("changes = %q, want %q", m.changes, want)
+		}
+	}
+	if slices.ContainsFunc(m.changes, func(c string) bool { return strings.HasPrefix(c, "[workspaces.web]") }) {
+		t.Errorf("changes = %q, want none for web", m.changes)
+	}
+	if d := cfg.Defaults; d.LegacyEnableDesktop != nil || d.Desktop == nil || d.Desktop.Enable == nil || !*d.Desktop.Enable {
+		t.Errorf("defaults after migrate = %+v, want only [defaults.desktop] enable = true", d)
+	}
+	if api := cfg.Workspaces["api"]; api.LegacyEnableDesktop != nil || api.Desktop.Enable == nil || *api.Desktop.Enable || api.Desktop.Chrome == nil {
+		t.Errorf("api after migrate = %+v %+v, want enable = false next to chrome", api, api.Desktop)
+	}
+	if both := cfg.Workspaces["both"]; both.LegacyEnableDesktop != nil || *both.Desktop.Enable {
+		t.Errorf("both after migrate = %+v %+v, want desktop.enable = false kept", both, both.Desktop)
+	}
+	if web := cfg.Workspaces["web"]; web.Desktop != nil {
+		t.Errorf("web after migrate has a desktop table: %+v", web.Desktop)
+	}
+}
+
 func TestRunMigrateKeepsZoneOnlyNetworkTable(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.toml")

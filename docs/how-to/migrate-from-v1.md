@@ -1,6 +1,6 @@
 # How to migrate from jailoc v1
 
-jailoc v2 runs every workspace in its own micro-VM. The Docker Compose backend of v1, remote mode and the published OpenCode port are gone. This guide moves an existing v1 configuration and its OpenCode data to v2. The same command also converts deprecated network settings in any configuration (see [Convert deprecated network settings](#convert-deprecated-network-settings)).
+jailoc v2 runs every workspace in its own micro-VM. The Docker Compose backend of v1, remote mode and the published OpenCode port are gone. This guide moves an existing v1 configuration and its OpenCode data to v2. The same command also converts deprecated network and desktop settings in any configuration (see [Convert deprecated network settings](#convert-deprecated-network-settings) and [Convert the deprecated desktop setting](#convert-the-deprecated-desktop-setting)).
 
 ## Recognize a v1 configuration
 
@@ -83,6 +83,10 @@ This part of `jailoc migrate` applies to any configuration that uses the older n
 - keeps the value of the new field and removes the old one when both are set.
 
 After converting deprecated settings, `jailoc migrate` asks for optional `internal_zones` when no non-empty `internal_zones` exists in `[defaults]` or any workspace and explicit `allow` rules include hostnames. Wildcard hostnames count; `*`, IP addresses, CIDRs and `deny` rules do not. Answer with comma- or whitespace-separated DNS zones; they are stored in `defaults.network.internal_zones` and apply to every workspace. A blank answer leaves the zones unset; `--yes` skips the question. `--dry-run` asks the question and previews the result without writing it. Zones added by the conversion of legacy `allowed_hosts` suppress the question. The question also applies to configurations without deprecated settings.
+
+## Convert the deprecated desktop setting
+
+`jailoc migrate` also moves `enable_desktop` in `[defaults]` and in every workspace to `enable` in the [`desktop` table](../reference/configuration.md#desktop) of the same scope. A scope that already sets `desktop.enable` keeps that value, and `enable_desktop` is removed.
 
 Only list zones whose DNS you control. A zone and its subdomains may resolve to private addresses; for names outside the zones, the broker filters private answers to prevent DNS rebinding. A zone grants no access alone: a matching egress `allow` rule is still required. See [Internal zones](../reference/configuration.md#internal-zones).
 

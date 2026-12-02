@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	guestcfg "github.com/seznam/jailoc/internal/guest"
 	"github.com/seznam/jailoc/internal/vm"
 )
 
@@ -43,7 +44,7 @@ func TestDesktopProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	d := proxyVM{name: desktopWorkspace, home: dir, project: filepath.Join(dir, "project"), desktop: true}
+	d := proxyVM{name: desktopWorkspace, home: dir, project: filepath.Join(dir, "project"), desktop: true, chrome: true}
 	d.writeConfig(t, "auth = true")
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -81,20 +82,7 @@ func TestDesktopProxy(t *testing.T) {
 	t.Run("desktop runs as the agent user and listens locally", func(t *testing.T) {
 		out := d.mustGuest(ctx, t, "ps -eo uid=,args=")
 		for _, name := range []string{"Xvfb", "openbox", "selkies"} {
-			found := false
-			for line := range strings.SplitSeq(out, "\n") {
-				fields := strings.Fields(line)
-				if len(fields) < 2 || !strings.Contains(strings.Join(fields[1:], " "), name) {
-					continue
-				}
-				found = true
-				if fields[0] != "1000" {
-					t.Errorf("%s runs as uid %s, want 1000: %s", name, fields[0], line)
-				}
-			}
-			if !found {
-				t.Errorf("no %s process in the guest:\n%s", name, out)
-			}
+			checkAgentProcess(t, out, name)
 		}
 		for _, gone := range []string{"Xtigervnc", "websockify"} {
 			if strings.Contains(out, gone) {
@@ -102,6 +90,44 @@ func TestDesktopProxy(t *testing.T) {
 			}
 		}
 		d.mustGuest(ctx, t, desktopListenersScript)
+	})
+
+	t.Run("Chrome serves CDP on loopback and comes back after it exits", func(t *testing.T) {
+		if got := d.mustGuest(ctx, t, `/.jailoc/jailoc-guest run -- sh -c 'echo "$JAILOC_CHROME_CDP"'`); got != "http://127.0.0.1:9222" {
+			t.Fatalf("session JAILOC_CHROME_CDP = %q, want http://127.0.0.1:9222", got)
+		}
+		// Chrome starts after the rest of the desktop and does not hold up the
+		// boot, so its CDP server may still be coming up.
+		const waitCDP = `for i in $(seq 240); do curl -fsS http://127.0.0.1:9222/json/version && exit 0; sleep 0.5; done; exit 1`
+		if out := d.mustGuest(ctx, t, waitCDP); !strings.Contains(out, `"Browser"`) {
+			t.Fatalf("CDP /json/version = %s, want the browser version", out)
+		}
+		// Google's launcher keeps its own path as the browser's argv[0]
+		// (exec -a), so the browser shows up as google-chrome.
+		checkAgentProcess(t, d.mustGuest(ctx, t, "ps -eo uid=,args="), "/opt/google/chrome/google-chrome")
+		// The CDP port is bound to loopback only.
+		if out, err := d.guest(ctx, t, "curl -fsS --max-time 5 http://192.168.127.2:9222/json/version"); err == nil {
+			t.Fatalf("CDP answers on the guest NIC: %s", out)
+		}
+		// An OAuth callback cannot relay host requests to the desktop's ports.
+		for _, port := range []int{guestcfg.DesktopPort, guestcfg.ChromeCDPPort} {
+			register := fmt.Sprintf(`curl -s -o /dev/null -w '%%{http_code}' -X POST -d '{"port":%d,"path":"/cb"}' http://%s:%d/register`, port, vm.Gateway, guestcfg.OAuthCallbackPort)
+			if got := d.mustGuest(ctx, t, register); got != "403" {
+				t.Errorf("OAuth callback registration on guest port %d = %s, want 403", port, got)
+			}
+		}
+		// The profile is a bind from the state disk, so it survives restarts.
+		d.mustGuest(ctx, t, `grep -q ' /home/agent/.local/share/jailoc/chrome ' /proc/self/mountinfo`)
+		// Stop the browser process, which leads Chrome's process group, and
+		// wait until the whole group is gone: its helpers must not outlive it.
+		const browser = `pgrep -o -f '^/opt/google/chrome/google-chrome '`
+		old := d.mustGuest(ctx, t, `pid=$(`+browser+`) && kill "$pid" && for i in $(seq 200); do pgrep -g "$pid" >/dev/null || { echo "$pid"; exit 0; }; sleep 0.1; done; pgrep -a -g "$pid"; exit 1`)
+		if out := d.mustGuest(ctx, t, waitCDP); !strings.Contains(out, `"Browser"`) {
+			t.Fatalf("CDP after Chrome exited = %s, want the browser version", out)
+		}
+		if now := d.mustGuest(ctx, t, browser); now == old {
+			t.Errorf("browser process %s still runs after it was stopped", now)
+		}
 	})
 
 	t.Run("protect_git restrictions apply to the desktop workspace", func(t *testing.T) {
@@ -222,10 +248,10 @@ func TestDesktopProxy(t *testing.T) {
 	})
 
 	t.Run("reload reports a desktop toggle as restart-only", func(t *testing.T) {
-		d.desktop = false
+		d.desktop, d.chrome = false, false
 		d.writeConfig(t, "auth = true\nfoo = 3000")
 		out := d.jailoc(ctx, t, "reload", desktopWorkspace)
-		for _, want := range []string{"enable_desktop", "jailoc restart " + desktopWorkspace} {
+		for _, want := range []string{"desktop.enable", "jailoc restart " + desktopWorkspace} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("reload output misses %q:\n%s", want, out)
 			}
@@ -234,10 +260,31 @@ func TestDesktopProxy(t *testing.T) {
 		d.checkSelkiesRelay(ctx, t)
 		checkGatewayDesktop(ctx, t, gw)
 
-		d.desktop = true
+		d.desktop, d.chrome = true, true
 		d.writeConfig(t, "auth = true\nfoo = 3000")
 		if out := d.jailoc(ctx, t, "reload", desktopWorkspace); strings.Contains(out, "jailoc restart") {
 			t.Fatalf("reload of the unchanged settings asks for a restart:\n%s", out)
 		}
 	})
+}
+
+// checkAgentProcess fails t unless the `ps -eo uid=,args=` output out lists a
+// process whose arguments contain name and every such process runs as the
+// agent user.
+func checkAgentProcess(t *testing.T, out, name string) {
+	t.Helper()
+	found := false
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !strings.Contains(strings.Join(fields[1:], " "), name) {
+			continue
+		}
+		found = true
+		if fields[0] != "1000" {
+			t.Errorf("%s runs as uid %s, want 1000: %s", name, fields[0], line)
+		}
+	}
+	if !found {
+		t.Errorf("no %s process in the guest:\n%s", name, out)
+	}
 }
