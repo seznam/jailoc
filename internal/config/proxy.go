@@ -17,6 +17,9 @@ const (
 	// DesktopWebPort is the port of the desktop's web server that the desktop
 	// route targets.
 	DesktopWebPort = 6080
+	// ChromeCDPPort is the guest loopback port of the Chrome DevTools Protocol
+	// server of the desktop Chrome.
+	ChromeCDPPort = 9222
 	// ProxyRelayPort is the guest relay port that fronts every proxy route.
 	ProxyRelayPort = 6081
 )
@@ -263,9 +266,9 @@ type reservedPort struct {
 // validateProxy checks the desktop and proxy settings of workspace name
 // against its effective defaults, host_ports and ports. The proxy relay listens
 // on guest port ProxyRelayPort in every workspace VM, whether or not it has
-// routes; the desktop port is reserved only while the desktop is enabled.
+// routes; the desktop and Chrome ports are reserved only while they run.
 func validateProxy(cfg *Config, name string, ws Workspace) error {
-	desktop := explicitTrue(cfg.Defaults.EnableDesktop, ws.EnableDesktop)
+	desktop, chrome := ResolveDesktop(cfg.Defaults.DesktopSettings(), ws.DesktopSettings())
 	hostGuest := map[int]bool{}
 	for _, t := range MergeHostPorts(cfg.Defaults.HostPorts, ws.HostPorts) {
 		hostGuest[t.Guest] = true
@@ -274,6 +277,9 @@ func validateProxy(cfg *Config, name string, ws Workspace) error {
 	reserved := []reservedPort{{ProxyRelayPort, "the proxy relay"}}
 	if desktop {
 		reserved = append(reserved, reservedPort{DesktopWebPort, "the desktop"})
+	}
+	if chrome {
+		reserved = append(reserved, reservedPort{ChromeCDPPort, "the desktop Chrome"})
 	}
 	for _, r := range reserved {
 		if hostGuest[r.port] {
@@ -295,7 +301,7 @@ func validateProxy(cfg *Config, name string, ws Workspace) error {
 		port := proxy.Routes[route].Port
 		switch {
 		case route == DesktopRouteName:
-			return fmt.Errorf("workspace %q: proxy route %q is reserved for enable_desktop", name, route)
+			return fmt.Errorf("workspace %q: proxy route %q is reserved for the desktop", name, route)
 		case !ValidProxyLabel(route):
 			return fmt.Errorf("workspace %q: invalid proxy route name %q: must be a lowercase DNS label (1-63 characters of a-z, 0-9 and -, not starting or ending with -)", name, route)
 		case port < 1 || port > 65535:
@@ -304,13 +310,15 @@ func validateProxy(cfg *Config, name string, ws Workspace) error {
 			return fmt.Errorf("workspace %q: proxy route %q: port %d is reserved for the proxy relay", name, route, port)
 		case desktop && port == DesktopWebPort:
 			return fmt.Errorf("workspace %q: proxy route %q: port %d is reserved for the desktop", name, route, port)
+		case chrome && port == ChromeCDPPort:
+			return fmt.Errorf("workspace %q: proxy route %q: port %d is reserved for the desktop Chrome", name, route, port)
 		}
 	}
 	if !hasRoutes {
 		return nil
 	}
 	if !ValidProxyLabel(name) {
-		return fmt.Errorf("workspace %q: name must be a DNS label (1-63 characters of a-z, 0-9 and -, not starting or ending with -) when enable_desktop or proxy is used", name)
+		return fmt.Errorf("workspace %q: name must be a DNS label (1-63 characters of a-z, 0-9 and -, not starting or ending with -) when the desktop or proxy is used", name)
 	}
 
 	for _, route := range routes {

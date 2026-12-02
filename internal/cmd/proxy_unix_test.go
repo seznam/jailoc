@@ -155,7 +155,7 @@ func proxyTestConfig() *config.Config {
 	return &config.Config{Workspaces: map[string]config.Workspace{
 		"app":     {Proxy: config.ProxyMap(map[string]int{"app": 3000, "api": 8080})},
 		"desk":    {Proxy: config.ProxyMap(map[string]int{"web": 6080})},
-		"desktop": {EnableDesktop: &yes},
+		"desktop": {Desktop: &config.Desktop{Enable: &yes}},
 		"plain":   {},
 		"stopped": {Proxy: config.ProxyMap(map[string]int{"app": 3000})},
 	}}
@@ -205,7 +205,7 @@ func TestSelectProxyTargets(t *testing.T) {
 		want string
 	}{
 		{"explicit stopped fails", []string{"stopped"}, "is not running; start it with `jailoc up stopped`"},
-		{"explicit without routes fails", []string{"plain"}, "has no proxy routes; set enable_desktop or add a [workspaces.plain.proxy] table"},
+		{"explicit without routes fails", []string{"plain"}, "has no proxy routes; set [workspaces.plain.desktop] enable = true or add a [workspaces.plain.proxy] table"},
 		{"explicit unknown fails", []string{"nope"}, `resolve workspace "nope"`},
 		{"explicit stopped fails even next to a running one", []string{"app", "stopped"}, "is not running"},
 	} {
@@ -236,8 +236,8 @@ func TestSelectProxyTargetsRejectsRunningMismatch(t *testing.T) {
 	}{
 		{"proxy route added since start", config.Workspace{Proxy: config.ProxyMap(map[string]int{"app": 3000, "api": 8080})}, relayGuest(3000), "configured proxy"},
 		{"proxy port changed since start", config.Workspace{Proxy: config.ProxyMap(map[string]int{"app": 3001})}, relayGuest(3000), "configured proxy"},
-		{"desktop enabled since start", config.Workspace{EnableDesktop: &yes, Proxy: config.ProxyMap(map[string]int{"app": 3000})}, relayGuest(3000), "configured enable_desktop; run"},
-		{"desktop disabled since start", config.Workspace{Proxy: config.ProxyMap(map[string]int{"app": 3000})}, desktopGuest(3000, 6080), "configured enable_desktop; run"},
+		{"desktop enabled since start", config.Workspace{Desktop: &config.Desktop{Enable: &yes}, Proxy: config.ProxyMap(map[string]int{"app": 3000})}, relayGuest(3000), "configured desktop.enable; run"},
+		{"desktop disabled since start", config.Workspace{Proxy: config.ProxyMap(map[string]int{"app": 3000})}, desktopGuest(3000, 6080), "configured desktop.enable; run"},
 		{"running VM without a guest relay", config.Workspace{Proxy: config.ProxyMap(map[string]int{"app": 3000})}, guest.Config{}, "configured proxy"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -295,11 +295,11 @@ func TestSelectProxyTargetsDesktopNeedsRestart(t *testing.T) {
 	if err := vm.WriteSpec(vm.Spec{StateDir: stateDir, Workspace: "ws", GuestProtocol: liveProxyGuestProtocol, Guest: &guest.Config{ProxyRelay: &guest.ProxyRelay{Ports: []uint16{3000}}}}); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{Workspaces: map[string]config.Workspace{"ws": {EnableDesktop: &yes, Proxy: config.ProxyMap(map[string]int{"app": 3000})}}}
+	cfg := &config.Config{Workspaces: map[string]config.Workspace{"ws": {Desktop: &config.Desktop{Enable: &yes}, Proxy: config.ProxyMap(map[string]int{"app": 3000})}}}
 	for _, args := range [][]string{nil, {"ws"}} {
 		_, err := selectProxyTargets(cfg, args, io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "configured enable_desktop") || !strings.Contains(err.Error(), "jailoc restart ws") || strings.Contains(err.Error(), "jailoc reload") {
-			t.Errorf("args %v: error = %v, want a restart hint for enable_desktop", args, err)
+		if err == nil || !strings.Contains(err.Error(), "configured desktop.enable") || !strings.Contains(err.Error(), "jailoc restart ws") || strings.Contains(err.Error(), "jailoc reload") {
+			t.Errorf("args %v: error = %v, want a restart hint for desktop.enable", args, err)
 		}
 	}
 	// After a restart the spec runs the desktop and serves its route.
@@ -944,7 +944,7 @@ func TestProxyDesktopForwardsRoot(t *testing.T) {
 		seen = append(seen, r.URL.RequestURI())
 		mu.Unlock()
 		_, _ = io.WriteString(w, "desktop")
-	}), "[workspaces.e2e]\nenable_desktop = true\n[workspaces.e2e.proxy]\nauth = true\n", "desktop.e2e.jailoc.local", desktopGuest(6080))
+	}), "[workspaces.e2e.desktop]\nenable = true\n[workspaces.e2e.proxy]\nauth = true\n", "desktop.e2e.jailoc.local", desktopGuest(6080))
 	if out := run.out.String(); !strings.Contains(out, "https://desktop.e2e.jailoc.local/\n") {
 		t.Errorf("output must show the canonical root URL:\n%s", out)
 	}
@@ -1531,11 +1531,11 @@ func TestProxySyncWhileDesktopRestartIsPending(t *testing.T) {
 			if running {
 				g = desktopGuest(3000, 6080)
 			}
-			initial := fmt.Sprintf("[workspaces.e2e]\nenable_desktop = %t\n[workspaces.e2e.proxy]\nauth = true\napp = 3000\n", running)
+			initial := fmt.Sprintf("[workspaces.e2e.desktop]\nenable = %t\n[workspaces.e2e.proxy]\nauth = true\napp = 3000\n", running)
 			run, stateDir := startProxyRunArgs(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = io.WriteString(w, "hello")
 			}), initial, "app.e2e.jailoc.local", g, "--foreground", "--listen", "127.0.0.1:0")
-			changed := fmt.Sprintf("[workspaces.e2e]\nenable_desktop = %t\n[workspaces.e2e.proxy]\nauth = true\napp = { port = 3001, auth = false }\n", !running)
+			changed := fmt.Sprintf("[workspaces.e2e.desktop]\nenable = %t\n[workspaces.e2e.proxy]\nauth = true\napp = { port = 3001, auth = false }\n", !running)
 			if err := os.WriteFile(config.ConfigPath(), []byte(run.cfgPrefix+changed), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -1554,7 +1554,7 @@ func TestProxySyncWhileDesktopRestartIsPending(t *testing.T) {
 			if got := strings.Contains(out.String(), "https://desktop.e2e.jailoc.local/"); got != running {
 				t.Fatalf("desktop URL present = %t, want %t:\n%s", got, running, out.String())
 			}
-			withoutApp := fmt.Sprintf("[workspaces.e2e]\nenable_desktop = %t\n[workspaces.e2e.proxy]\nauth = true\n", !running)
+			withoutApp := fmt.Sprintf("[workspaces.e2e.desktop]\nenable = %t\n[workspaces.e2e.proxy]\nauth = true\n", !running)
 			if err := os.WriteFile(config.ConfigPath(), []byte(run.cfgPrefix+withoutApp), 0o600); err != nil {
 				t.Fatal(err)
 			}

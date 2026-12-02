@@ -637,25 +637,33 @@ func TestReloadSpecBuildCAAboveSecretLimit(t *testing.T) {
 func TestRestartOnlyChangesDesktop(t *testing.T) {
 	t.Parallel()
 	desktop := &guest.Desktop{}
+	chrome := &guest.Desktop{Chrome: true}
 	for _, tt := range []struct {
-		name          string
-		running, want guest.Config
-		changes       []string
+		name                string
+		running, want       guest.Config
+		runningVer, wantVer string
+		changes             []string
 	}{
-		{"unchanged none", guest.Config{}, guest.Config{}, nil},
-		{"unchanged desktop", guest.Config{Desktop: desktop}, guest.Config{Desktop: desktop}, nil},
-		{"desktop on", guest.Config{}, guest.Config{Desktop: desktop}, []string{"enable_desktop"}},
-		{"desktop off", guest.Config{Desktop: desktop}, guest.Config{}, []string{"enable_desktop"}},
+		{"unchanged none", guest.Config{}, guest.Config{}, "", "", nil},
+		{"unchanged desktop", guest.Config{Desktop: desktop}, guest.Config{Desktop: desktop}, "", "", nil},
+		{"desktop on", guest.Config{}, guest.Config{Desktop: desktop}, "", "", []string{"desktop.enable"}},
+		{"desktop off", guest.Config{Desktop: desktop}, guest.Config{}, "", "", []string{"desktop.enable"}},
+		{"chrome on", guest.Config{Desktop: desktop}, guest.Config{Desktop: chrome}, "", "158.0.8127.107", []string{"desktop.chrome"}},
+		{"chrome off", guest.Config{Desktop: chrome}, guest.Config{Desktop: desktop}, "158.0.8127.107", "", []string{"desktop.chrome"}},
+		{"desktop with chrome on", guest.Config{}, guest.Config{Desktop: chrome}, "", "158.0.8127.107", []string{"desktop.enable"}},
+		{"unchanged chrome version", guest.Config{Desktop: chrome}, guest.Config{Desktop: chrome}, "158.0.8127.107", "158.0.8127.107", nil},
+		{"new chrome version", guest.Config{Desktop: chrome}, guest.Config{Desktop: chrome}, "158.0.8127.88", "158.0.8127.107", []string{"desktop.chrome_version"}},
+		{"running spec without a version", guest.Config{Desktop: chrome}, guest.Config{Desktop: chrome}, "", "158.0.8127.107", nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			// Neither a live proxy guest nor an old one can toggle the desktop.
 			for _, protocol := range []int{liveProxyGuestProtocol - 1, liveProxyGuestProtocol} {
-				running := vm.Spec{Agent: "opencode", GuestProtocol: protocol, Guest: &tt.running}
-				want := vm.Spec{Agent: "opencode", GuestProtocol: guest.Protocol, Guest: &tt.want}
+				running := vm.Spec{Agent: "opencode", GuestProtocol: protocol, Guest: &tt.running, ChromeVersion: tt.runningVer}
+				want := vm.Spec{Agent: "opencode", GuestProtocol: guest.Protocol, Guest: &tt.want, ChromeVersion: tt.wantVer}
 				var got []string
 				for _, c := range restartOnlyChanges(running, want) {
-					if c == "enable_desktop" {
+					if strings.HasPrefix(c, "desktop.") {
 						got = append(got, c)
 					}
 				}
@@ -713,6 +721,10 @@ func TestCheckReloadDesktopCollision(t *testing.T) {
 		return vm.Spec{Guest: &guest.Config{ProxyRelay: &guest.ProxyRelay{Ports: []uint16{port}}}}
 	}
 	keepsDesktop := vm.Spec{Guest: &guest.Config{Desktop: &guest.Desktop{}, ProxyRelay: &guest.ProxyRelay{Ports: []uint16{config.DesktopWebPort}}}}
+	chromeRunning := guest.Config{Desktop: &guest.Desktop{Chrome: true}, ProxyRelay: &guest.ProxyRelay{Ports: []uint16{config.DesktopWebPort}}}
+	dropsChrome := func(port uint16) vm.Spec {
+		return vm.Spec{Guest: &guest.Config{Desktop: &guest.Desktop{}, ProxyRelay: &guest.ProxyRelay{Ports: []uint16{config.DesktopWebPort, port}}}}
+	}
 	tests := []struct {
 		name    string
 		running guest.Config
@@ -730,6 +742,11 @@ func TestCheckReloadDesktopCollision(t *testing.T) {
 		{"unrelated route after desktop was removed", desktopRunning, route(3000), ""},
 		{"desktop route of a kept desktop", desktopRunning, keepsDesktop, ""},
 		{"manual route on the desktop port without a running desktop", guest.Config{}, route(config.DesktopWebPort), ""},
+		{"CDP port as host port with a running Chrome", chromeRunning, hostPort(config.ChromeCDPPort), "guest port 9222"},
+		{"CDP port is free with a desktop without Chrome", desktopRunning, hostPort(config.ChromeCDPPort), ""},
+		{"route on the CDP port after Chrome was turned off", chromeRunning, dropsChrome(config.ChromeCDPPort), "guest port 9222, which the running VM serves as the desktop Chrome"},
+		{"route on the CDP port after the desktop was turned off", chromeRunning, route(config.ChromeCDPPort), "guest port 9222"},
+		{"unrelated route after Chrome was turned off", chromeRunning, dropsChrome(3000), ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -771,15 +788,15 @@ func TestReloadSpecDesktopRoute(t *testing.T) {
 		wantChanges []string
 		wantErr     string // "" for a reload that is fine
 	}{
-		{"desktop enabled, not running yet", true, []workspace.ProxyRoute{app, desktopRoute}, guest.Config{ProxyRelay: &guest.ProxyRelay{}}, []uint16{3000}, []string{"enable_desktop"}, ""},
+		{"desktop enabled, not running yet", true, []workspace.ProxyRoute{app, desktopRoute}, guest.Config{ProxyRelay: &guest.ProxyRelay{}}, []uint16{3000}, []string{"desktop.enable"}, ""},
 		{"desktop enabled and running with a new route", true, []workspace.ProxyRoute{app, desktopRoute}, runningDesktop, []uint16{3000, 6080}, nil, ""},
-		{"desktop disabled, still running", false, []workspace.ProxyRoute{app}, runningDesktop, []uint16{3000, 6080}, []string{"enable_desktop"}, ""},
+		{"desktop disabled, still running", false, []workspace.ProxyRoute{app}, runningDesktop, []uint16{3000, 6080}, []string{"desktop.enable"}, ""},
 		{"desktop disabled and not running", false, []workspace.ProxyRoute{app}, guest.Config{}, []uint16{3000}, nil, ""},
 		{"desktop disabled, still running, manual route on its port", false, []workspace.ProxyRoute{app, {Name: "manual", Port: config.DesktopWebPort}}, runningDesktop, nil, nil, "guest port 6080"},
 		{"desktop disabled and not running, manual route on its port", false, []workspace.ProxyRoute{{Name: "manual", Port: config.DesktopWebPort}}, guest.Config{}, []uint16{6080}, nil, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ws := &workspace.Resolved{Name: "ws", CPU: 2, Memory: "2G", DockerDisk: "20g", StateDisk: "10g", CacheDisk: "20g", EnableDesktop: tt.desktop, Proxy: tt.proxy}
+			ws := &workspace.Resolved{Name: "ws", CPU: 2, Memory: "2G", DockerDisk: "20g", StateDisk: "10g", CacheDisk: "20g", Desktop: workspace.Desktop{Enable: tt.desktop}, Proxy: tt.proxy}
 			running := vm.Spec{Image: "image", GuestProtocol: liveProxyGuestProtocol, Guest: &tt.running}
 			want, _, err := reloadSpec(t.Context(), ws, running)
 			if tt.wantErr != "" {
@@ -801,7 +818,7 @@ func TestReloadSpecDesktopRoute(t *testing.T) {
 			}
 			var changes []string
 			for _, c := range restartOnlyChanges(running, want) {
-				if c == "enable_desktop" || c == "proxy" {
+				if c == "desktop.enable" || c == "proxy" {
 					changes = append(changes, c)
 				}
 			}

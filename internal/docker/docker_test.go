@@ -172,6 +172,7 @@ func TestLayersDockerfile(t *testing.T) {
 		{"docker", WorkspaceLayers{Docker: true}, "", layerHead + dockerStages + from + clean + nftablesInstall + copyDocker},
 		{"desktop as root", WorkspaceLayers{Desktop: true}, "root", layerHead + from + clean + desktop},
 		{"agent as 0:0", WorkspaceLayers{Agent: &claude}, "0:0", layerHead + from + clean + npm},
+		{"desktop and chrome", WorkspaceLayers{Desktop: true, Chrome: "158.0.8127.88"}, "root", layerHead + from + clean + desktop + chromeInstall(embed.ChromeLayer(), "158.0.8127.88")},
 		// The Docker files are copied last, so the docker stage downloads
 		// them while the other steps run.
 		{"all as agent", all, "agent", layerHead + dockerStages + from + "USER root\n" + clean + nftablesInstall + desktop + npm + copyDocker + "USER agent\n"},
@@ -198,6 +199,7 @@ func TestWorkspaceLayersLabel(t *testing.T) {
 		{WorkspaceLayers{Docker: true}, "Docker"},
 		{WorkspaceLayers{Desktop: true, Agent: h}, "the desktop and Claude Code 2.0.0"},
 		{WorkspaceLayers{Docker: true, Desktop: true, Agent: h}, "Docker, the desktop and Claude Code 2.0.0"},
+		{WorkspaceLayers{Desktop: true, Chrome: "158.0.8127.88"}, "the desktop and Google Chrome 158.0.8127.88"},
 	}
 	for _, tt := range tests {
 		if got := tt.l.label(); got != tt.want {
@@ -246,6 +248,105 @@ func TestLayersDockerfileDesktopEmbedded(t *testing.T) {
 	install := strings.Index(classic, `apt-get install -y --no-install-recommends "$tmp/selkies.deb"`)
 	if verify < 0 || install < verify {
 		t.Errorf("classic desktop Dockerfile installs the Selkies package before verifying it (sha256sum at %d, install at %d):\n%s", verify, install, classic)
+	}
+}
+
+func TestChromeInstall(t *testing.T) {
+	t.Parallel()
+
+	const other = "157.0.8103.50"
+	tests := []struct {
+		name, version, amd64, arm64 string
+	}{
+		{"pinned version carries its checksums", config.DefaultChromeVersion, config.DefaultChromeSHA256["amd64"], config.DefaultChromeSHA256["arm64"]},
+		{"other version has no checksums", other, "", ""},
+	}
+	for _, tt := range tests {
+		for _, fragment := range []string{"RUN apt-get update\n", "RUN apt-get update"} {
+			want := "ARG JAILOC_CHROME_VERSION=" + tt.version + "\nARG JAILOC_CHROME_SHA256_AMD64=" + tt.amd64 + "\nARG JAILOC_CHROME_SHA256_ARM64=" + tt.arm64 + "\nRUN apt-get update\n"
+			if got := chromeInstall([]byte(fragment), tt.version); got != want {
+				t.Errorf("%s: chromeInstall(%q) =\n%s\nwant\n%s", tt.name, fragment, got, want)
+			}
+		}
+	}
+	for arch, sum := range config.DefaultChromeSHA256 {
+		if len(sum) != 64 || strings.Trim(sum, "0123456789abcdef") != "" {
+			t.Errorf("DefaultChromeSHA256[%s] = %q, want a lowercase hex SHA256", arch, sum)
+		}
+	}
+	if chromeInstall([]byte("RUN x\n"), config.DefaultChromeVersion) == chromeInstall([]byte("RUN x\n"), other) {
+		t.Error("Dockerfiles of two Chrome versions are equal, so they would share a layer tag")
+	}
+}
+
+func TestLayersDockerfileChromeEmbedded(t *testing.T) {
+	t.Parallel()
+
+	got := string(layersDockerfile(WorkspaceLayers{Desktop: true, Chrome: config.DefaultChromeVersion}, "agent"))
+	for _, want := range []string{
+		"\nARG " + chromeLayerArg + "=" + config.DefaultChromeVersion + "\n",
+		"\nARG JAILOC_CHROME_SHA256_AMD64=" + config.DefaultChromeSHA256["amd64"] + "\n",
+		"EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796",
+		"google-chrome-stable=${ver}-1",
+		"/pool/main/g/google-chrome-stable/google-chrome-stable_${ver}-1_${arch}.deb",
+		"libnss3-tools",
+		"repo_add_once=\"false\"",
+		"is not the current stable version in Google's repository (${cur%-*}, ${arch}); set desktop.chrome_version",
+		"/usr/local/bin/google-chrome",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Chrome Dockerfile does not contain %q:\n%s", want, got)
+		}
+	}
+	if desktop, chrome := strings.Index(got, "selkies-2.2.1"), strings.Index(got, chromeLayerArg); desktop < 0 || chrome < desktop {
+		t.Errorf("Chrome is installed before the desktop (desktop at %d, Chrome at %d)", desktop, chrome)
+	}
+	if !strings.HasSuffix(got, "\nUSER agent\n") {
+		t.Errorf("Chrome Dockerfile does not restore the user:\n%s", got)
+	}
+	if strings.Contains(got, "--no-sandbox") {
+		t.Error("Chrome Dockerfile must never disable the sandbox")
+	}
+	// The classic builder drops the cache mounts and keeps a valid RUN.
+	args := map[string]*string{}
+	classic := string(forBuilder(build.BuilderV1, []byte(got), args))
+	if strings.Contains(classic, "--mount=") {
+		t.Errorf("classic Chrome Dockerfile keeps cache mounts:\n%s", classic)
+	}
+	if !strings.Contains(classic, "RUN set -eu; ") {
+		t.Errorf("classic Chrome Dockerfile RUN does not start with the shell options:\n%s", classic)
+	}
+	// The pinned package is installed only after its checksum matched. The
+	// desktop step before it verifies Selkies the same way, so look at the
+	// Chrome step only.
+	_, classic, ok := strings.Cut(classic, "ARG "+chromeLayerArg)
+	if !ok {
+		t.Fatalf("classic Dockerfile has no %s", chromeLayerArg)
+	}
+	download := strings.Index(classic, `curl -fsSL -o "$deb"`)
+	verify := strings.Index(classic, `| sha256sum -c -`)
+	// A custom base may ship a newer Chrome, so the pinned one may downgrade it.
+	local := strings.Index(classic, `apt-get install -y --allow-downgrades --no-install-recommends -o Dpkg::Options::=--force-confold "$deb" libnss3-tools`)
+	if download < 0 || verify < download || local < verify {
+		t.Errorf("pinned Chrome steps are out of order (download %d, verify %d, install %d):\n%s", download, verify, local, classic)
+	}
+	// Another version comes from the repository, trusted only once the key
+	// fingerprint matched, and is installed only when it is the current one.
+	fingerprint := strings.Index(classic, `!= "EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796"`)
+	dearmor := strings.Index(classic, "--dearmor")
+	madison := strings.Index(classic, "apt-cache madison google-chrome-stable")
+	install := strings.Index(classic, `apt-get install -y --allow-downgrades --no-install-recommends -o Dpkg::Options::=--force-confold "google-chrome-stable=`)
+	if fingerprint < local || dearmor < fingerprint || madison < dearmor || install < madison {
+		t.Errorf("repository Chrome steps are out of order (fingerprint %d, dearmor %d, madison %d, install %d):\n%s", fingerprint, dearmor, madison, install, classic)
+	}
+}
+
+func TestBuildWorkspaceLayersRejectsInvalidChromeVersion(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"stable", "158.0.8127", "158.0.8127.88-1", "158.0.8127.88\nRUN id"} {
+		if _, err := BuildWorkspaceLayers(context.Background(), "base", WorkspaceLayers{Desktop: true, Chrome: version}); err == nil || !strings.Contains(err.Error(), "invalid Chrome version") {
+			t.Errorf("BuildWorkspaceLayers(Chrome %q) error = %v, want an invalid version error", version, err)
+		}
 	}
 }
 

@@ -61,9 +61,11 @@ type desktopProc struct {
 
 // desktop is the running desktop programs, in start order. Each leads its own
 // session and process group. Their exit status is collected by the reaper,
-// like dockerd's, so they are tracked by PID only.
+// like dockerd's, so they are tracked by PID only. chrome, when set, keeps
+// the desktop Chrome running after them.
 type desktop struct {
 	procs    []desktopProc
+	chrome   *chromeSupervisor
 	termWait time.Duration
 }
 
@@ -123,7 +125,7 @@ func desktopSpecs() []desktopSpec {
 				"--command-enabled=false", "--enable-metrics-http=false",
 				"--enable-resize=true",
 			},
-			ready: func() error { return httpReady(desktopURL(desktopAddr)) },
+			ready: func() error { return httpReady(desktopURL(desktopAddr), "text/html") },
 		},
 	}
 }
@@ -133,11 +135,11 @@ func desktopURL(addr string) string {
 	return "http://" + addr + "/"
 }
 
-// httpReady reports nil once url answers 200 with an HTML page, the Selkies
-// web client. It does not use a proxy and does not follow redirects, so only
-// the server on that address can answer, and any other 200 (a health or API
-// endpoint) is not taken for the page.
-func httpReady(url string) error {
+// httpReady reports nil once url answers 200 with mediaType, such as the
+// HTML page of the Selkies web client. It does not use a proxy and does not
+// follow redirects, so only the server on that address can answer, and any
+// other 200 (a health or API endpoint) is not taken for the page.
+func httpReady(url, mediaType string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), desktopHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -156,8 +158,8 @@ func httpReady(url string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("get %s: status %s", url, resp.Status)
 	}
-	if mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mt != "text/html" {
-		return fmt.Errorf("get %s: content type %q is not text/html", url, resp.Header.Get("Content-Type"))
+	if mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mt != mediaType {
+		return fmt.Errorf("get %s: content type %q is not %s", url, resp.Header.Get("Content-Type"), mediaType)
 	}
 	return nil
 }
@@ -241,10 +243,18 @@ func desktopConfigured(path string) bool {
 // as the agent user. It runs after privilege hardening, so the desktop starts
 // with the same restrictions as a session. A failure is returned, never
 // swallowed: a workspace that asked for a desktop must not claim to have one.
+// Chrome, with Desktop.Chrome, starts once the rest of the desktop is ready
+// and is restarted whenever it exits, so its own failures do not stop the
+// boot; they land in its log.
 func startDesktop(logger *slog.Logger, cfg *Config, acct account, base []string) (*desktop, error) {
 	specs := desktopSpecs()
+	programs := specs
+	chrome := chromeSpec(acct.home)
+	if cfg.Desktop.Chrome {
+		programs = append(slices.Clip(programs), chrome)
+	}
 	var missing []string
-	for _, s := range specs {
+	for _, s := range programs {
 		if _, err := exec.LookPath(s.argv[0]); err != nil {
 			missing = append(missing, s.argv[0])
 		}
@@ -263,14 +273,22 @@ func startDesktop(logger *slog.Logger, cfg *Config, acct account, base []string)
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		dir = acct.home
 	}
-	return runDesktop(logger, specs, desktopRun{
+	run := desktopRun{
 		env:       desktopEnv(base, EnvFile, acct),
 		dir:       dir,
 		logDir:    desktopLogDir,
 		cred:      &syscall.Credential{Uid: acct.uid, Gid: acct.gid},
 		termWait:  desktopTermWait,
 		readyWait: desktopReadyWait,
-	})
+	}
+	d, err := runDesktop(logger, specs, run)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Desktop.Chrome {
+		d.chrome = startChrome(logger, chrome, run, acct, cfg.CABundle)
+	}
+	return d, nil
 }
 
 // runDesktop starts specs in order, waiting for each to be ready before
@@ -372,12 +390,19 @@ func (run desktopRun) waitReady(s desktopSpec, pid int) error {
 	}
 }
 
-// stop sends TERM to the process group of every program, last started
-// first, waits a bounded time for the leaders to exit and then kills every
-// group, which also ends children that ignore TERM. It is safe to call more
-// than once.
+// stop ends the Chrome supervisor, then sends TERM to the process group of
+// every program, last started first, waits a bounded time for the leaders
+// to exit and then kills every group, which also ends children that ignore
+// TERM. It is safe to call more than once.
 func (d *desktop) stop(logger *slog.Logger) {
-	if d == nil || len(d.procs) == 0 {
+	if d == nil {
+		return
+	}
+	if d.chrome != nil {
+		d.procs = append(d.procs, d.chrome.halt()...)
+		d.chrome = nil
+	}
+	if len(d.procs) == 0 {
 		return
 	}
 	procs := d.procs

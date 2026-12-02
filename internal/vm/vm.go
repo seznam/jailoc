@@ -160,6 +160,10 @@ type Spec struct {
 	CABundleDigest string `json:"ca_bundle_digest,omitempty"`
 	// BuildCA records the external CA bundle state ("none" or "sha256:<hex>") the workspace image was built with, or "" when jailoc did not build the image.
 	BuildCA string `json:"build_ca,omitempty"`
+	// ChromeVersion is the desktop.chrome_version a workspace VM with the
+	// desktop Chrome booted with; empty without Chrome. Only a restart
+	// changes it.
+	ChromeVersion string `json:"chrome_version,omitempty"`
 	// UpstreamProxy routes the VM's egress through an upstream proxy that
 	// the broker reaches with host-side credentials. The broker publishes
 	// the proxy's public CA in UpstreamCAFile; a workspace VM trusts it
@@ -544,6 +548,14 @@ func brokerArgs(spec Spec, policyPath string) []string {
 			"-oauth-callback-port", strconv.Itoa(guest.OAuthCallbackPort),
 			"-oauth-socket", OAuthSocket(spec.StateDir),
 		)
+		// OAuth callbacks relay host requests into the guest; the desktop's
+		// ports serve only the VM.
+		if d := spec.Guest; d != nil && d.Desktop != nil {
+			args = append(args, "-oauth-reserved-port", strconv.Itoa(guest.DesktopPort))
+			if d.Desktop.Chrome {
+				args = append(args, "-oauth-reserved-port", strconv.Itoa(guest.ChromeCDPPort))
+			}
+		}
 	} else {
 		args = append(args, "-forward-unix", DockerSocket(spec.StateDir)+"="+strconv.Itoa(DockerPort))
 	}

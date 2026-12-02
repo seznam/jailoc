@@ -61,7 +61,7 @@ The base image contains no Docker. For workspaces with `enable_docker = true` (o
 
 ## Desktop layer
 
-The base image contains no desktop and no browser. For workspaces with `enable_desktop = true` (off by default), jailoc adds a separate layer: the stock `apt` packages for Xvfb, Openbox, D-Bus and `xterm`, fonts and small X tools, plus the checksum-verified upstream Selkies 2.2.1 package (the native streaming server and web client); see [Image Resolution](image-resolution.md#desktop-layer-steps-2-4-and-5). The agent installs a browser itself; see [Desktop](../how-to/desktop.md#run-a-browser-in-the-desktop).
+The base image contains no desktop and no browser. For workspaces with `desktop.enable = true` (off by default), jailoc adds a separate layer: the stock `apt` packages for Xvfb, Openbox, D-Bus and `xterm`, fonts and small X tools, plus the checksum-verified upstream Selkies 2.2.1 package (the native streaming server and web client); see [Image Resolution](image-resolution.md#desktop-layer-steps-2-4-and-5). With `desktop.chrome = true`, a further layer adds a pinned, verified Google Chrome; see [Chrome layer](image-resolution.md#chrome-layer-steps-2-4-and-5) and [Desktop](../how-to/desktop.md#run-chrome-for-agents). Without it the agent installs a browser itself.
 
 ## Coding agent
 

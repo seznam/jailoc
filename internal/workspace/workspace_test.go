@@ -2156,7 +2156,7 @@ func TestResolveDesktopAndProxy(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name         string
-		defaults     *bool
+		defaults     *config.Desktop
 		defProxy     *config.ProxyDefaults
 		ws           config.Workspace
 		wantDesktop  bool
@@ -2164,9 +2164,9 @@ func TestResolveDesktopAndProxy(t *testing.T) {
 		wantNoRoutes bool
 	}{
 		{name: "off by default", ws: config.Workspace{}, wantNoRoutes: true},
-		{name: "workspace on", ws: config.Workspace{EnableDesktop: new(true)}, wantDesktop: true, wantProxy: []workspace.ProxyRoute{{Name: "desktop", Port: 6080, Redirect: true}}},
-		{name: "defaults on", defaults: new(true), ws: config.Workspace{}, wantDesktop: true, wantProxy: []workspace.ProxyRoute{{Name: "desktop", Port: 6080, Redirect: true}}},
-		{name: "workspace disables defaults", defaults: new(true), ws: config.Workspace{EnableDesktop: new(false)}, wantNoRoutes: true},
+		{name: "workspace on", ws: config.Workspace{Desktop: &config.Desktop{Enable: new(true)}}, wantDesktop: true, wantProxy: []workspace.ProxyRoute{{Name: "desktop", Port: 6080, Redirect: true}}},
+		{name: "defaults on", defaults: &config.Desktop{Enable: new(true)}, ws: config.Workspace{}, wantDesktop: true, wantProxy: []workspace.ProxyRoute{{Name: "desktop", Port: 6080, Redirect: true}}},
+		{name: "workspace disables defaults", defaults: &config.Desktop{Enable: new(true)}, ws: config.Workspace{Desktop: &config.Desktop{Enable: new(false)}}, wantNoRoutes: true},
 		{
 			name: "proxy sorted by name, auth false by default",
 			ws:   config.Workspace{Proxy: config.ProxyMap(map[string]int{"zeta": 1, "app": 3000, "mid": 8080})},
@@ -2176,7 +2176,7 @@ func TestResolveDesktopAndProxy(t *testing.T) {
 		},
 		{
 			name:        "desktop synthesized and sorted with proxy",
-			ws:          config.Workspace{EnableDesktop: new(true), Proxy: config.ProxyMap(map[string]int{"zeta": 9000, "app": 3000})},
+			ws:          config.Workspace{Desktop: &config.Desktop{Enable: new(true)}, Proxy: config.ProxyMap(map[string]int{"zeta": 9000, "app": 3000})},
 			wantDesktop: true,
 			wantProxy: []workspace.ProxyRoute{
 				{Name: "app", Port: 3000, Redirect: true}, {Name: "desktop", Port: 6080, Redirect: true}, {Name: "zeta", Port: 9000, Redirect: true},
@@ -2184,14 +2184,14 @@ func TestResolveDesktopAndProxy(t *testing.T) {
 		},
 		{
 			name:        "reserved desktop name never overridden",
-			ws:          config.Workspace{EnableDesktop: new(true), Proxy: config.ProxyMap(map[string]int{"desktop": 1234})},
+			ws:          config.Workspace{Desktop: &config.Desktop{Enable: new(true)}, Proxy: config.ProxyMap(map[string]int{"desktop": 1234})},
 			wantDesktop: true,
 			wantProxy:   []workspace.ProxyRoute{{Name: "desktop", Port: 6080, Redirect: true}},
 		},
 		{
 			name:        "desktop inherits default auth and redirect",
 			defProxy:    &config.ProxyDefaults{Auth: new(true), Redirect: new(false)},
-			ws:          config.Workspace{EnableDesktop: new(true)},
+			ws:          config.Workspace{Desktop: &config.Desktop{Enable: new(true)}},
 			wantDesktop: true,
 			wantProxy:   []workspace.ProxyRoute{{Name: "desktop", Port: 6080, Auth: true}},
 		},
@@ -2243,15 +2243,15 @@ func TestResolveDesktopAndProxy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := &config.Config{
-				Defaults:   config.Defaults{EnableDesktop: tt.defaults, Proxy: tt.defProxy},
+				Defaults:   config.Defaults{Desktop: tt.defaults, Proxy: tt.defProxy},
 				Workspaces: map[string]config.Workspace{"w": tt.ws},
 			}
 			got, err := workspace.Resolve(cfg, "w")
 			if err != nil {
 				t.Fatalf("Resolve: %v", err)
 			}
-			if got.EnableDesktop != tt.wantDesktop {
-				t.Errorf("EnableDesktop = %v, want %v", got.EnableDesktop, tt.wantDesktop)
+			if got.Desktop.Enable != tt.wantDesktop {
+				t.Errorf("Desktop.Enable = %v, want %v", got.Desktop.Enable, tt.wantDesktop)
 			}
 			if tt.wantNoRoutes {
 				if len(got.Proxy) != 0 {
@@ -2261,6 +2261,43 @@ func TestResolveDesktopAndProxy(t *testing.T) {
 			}
 			if !slices.Equal(got.Proxy, tt.wantProxy) {
 				t.Errorf("Proxy = %+v, want %+v", got.Proxy, tt.wantProxy)
+			}
+		})
+	}
+}
+
+func TestResolveDesktopChrome(t *testing.T) {
+	t.Parallel()
+	yes, no := new(true), new(false)
+	tests := []struct {
+		name     string
+		defaults *config.Desktop
+		ws       *config.Desktop
+		want     workspace.Desktop
+	}{
+		{name: "off by default"},
+		{name: "desktop only", ws: &config.Desktop{Enable: yes}, want: workspace.Desktop{Enable: true}},
+		{name: "chrome gets the default version", ws: &config.Desktop{Enable: yes, Chrome: yes}, want: workspace.Desktop{Enable: true, Chrome: true, ChromeVersion: config.DefaultChromeVersion}},
+		{name: "workspace version", ws: &config.Desktop{Enable: yes, Chrome: yes, ChromeVersion: "150.0.1.2"}, want: workspace.Desktop{Enable: true, Chrome: true, ChromeVersion: "150.0.1.2"}},
+		{name: "defaults version inherited", defaults: &config.Desktop{Enable: yes, Chrome: yes, ChromeVersion: "149.0.1.2"}, want: workspace.Desktop{Enable: true, Chrome: true, ChromeVersion: "149.0.1.2"}},
+		{name: "workspace version wins", defaults: &config.Desktop{Enable: yes, Chrome: yes, ChromeVersion: "149.0.1.2"}, ws: &config.Desktop{ChromeVersion: "150.0.1.2"}, want: workspace.Desktop{Enable: true, Chrome: true, ChromeVersion: "150.0.1.2"}},
+		{name: "fields inherited one by one", defaults: &config.Desktop{Chrome: yes}, ws: &config.Desktop{Enable: yes}, want: workspace.Desktop{Enable: true, Chrome: true, ChromeVersion: config.DefaultChromeVersion}},
+		{name: "workspace turns chrome off", defaults: &config.Desktop{Enable: yes, Chrome: yes, ChromeVersion: "149.0.1.2"}, ws: &config.Desktop{Chrome: no}, want: workspace.Desktop{Enable: true}},
+		{name: "workspace turns the desktop off", defaults: &config.Desktop{Enable: yes, Chrome: yes}, ws: &config.Desktop{Enable: no}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := &config.Config{
+				Defaults:   config.Defaults{Desktop: tt.defaults},
+				Workspaces: map[string]config.Workspace{"w": {Desktop: tt.ws}},
+			}
+			got, err := workspace.Resolve(cfg, "w")
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			if got.Desktop != tt.want {
+				t.Errorf("Desktop = %+v, want %+v", got.Desktop, tt.want)
 			}
 		})
 	}
