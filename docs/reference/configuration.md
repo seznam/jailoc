@@ -1321,7 +1321,7 @@ When `ca_bundle` selects an external bundle (a custom path, or a file picked by 
 | Streamed channels | Screen, keyboard, pointer and text clipboard. Audio, microphone, webcam, gamepads, printing and file transfer are off |
 | `desktop` route | Reserved. Exists only with `desktop.enable = true`, always serves guest port 6080 and opens at `/` |
 | Chrome | With `desktop.chrome = true`: `/opt/google/chrome/google-chrome` of the version `desktop.chrome_version`, started automatically after Selkies with its sandbox on. Profile `/home/agent/.local/share/jailoc/chrome` on the state disk, kept across restarts like the agent's state (empty with every VM with `profile = false`) |
-| Remote debugging | `127.0.0.1:9222` inside the VM only; not reachable from the host or the network |
+| Remote debugging | `127.0.0.1:9222` inside the VM only; not reachable from the host or the network. OAuth sign-in callbacks can't use guest port 9222, nor the desktop's 6080 |
 | Chrome restarts | jailoc restarts Chrome when it exits, for example when its window is closed, with a backoff of up to 30 s |
 | `google-chrome` | `/usr/local/bin/google-chrome` wrapper that opens a page in Chrome with the same profile |
 | CA bundle | Chrome's NSS database holds the roots of the forwarded [`ca_bundle`](#ca_bundle): jailoc adds and removes them before every Chrome start and on `jailoc reload`. An open Chrome may trust a new root only after it restarts |

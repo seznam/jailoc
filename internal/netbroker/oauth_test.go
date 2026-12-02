@@ -421,6 +421,26 @@ func TestOAuthCallbackValidationAndExpiry(t *testing.T) {
 	}
 }
 
+func TestOAuthRegisterReservedPort(t *testing.T) {
+	t.Parallel()
+	reserved, other := freePort(t), freePort(t)
+	ctx, _, g, log := startTestOAuthBrokerCfg(t, func(c *Config) { c.OAuthReservedPorts = []uint16{reserved} })
+	if code := registerFromGuest(t, ctx, g, reserved, "/cb"); code != http.StatusForbidden {
+		t.Fatalf("reserved port status = %d, want 403", code)
+	}
+	// Nothing listens for it on the host.
+	if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", reserved), time.Second); err == nil {
+		_ = c.Close()
+		t.Fatalf("host listens on reserved port %d", reserved)
+	}
+	if !strings.Contains(log.String(), `"action":"reserved"`) {
+		t.Errorf("log lacks the refused registration:\n%s", log.String())
+	}
+	if code := registerFromGuest(t, ctx, g, other, "/cb"); code != http.StatusOK {
+		t.Errorf("other port status = %d, want 200", code)
+	}
+}
+
 func TestOAuthRegisterRemappedForward(t *testing.T) {
 	t.Parallel()
 

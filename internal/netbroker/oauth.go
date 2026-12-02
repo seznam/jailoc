@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -277,6 +278,13 @@ func (b *Broker) handleOAuthRegister(ctx context.Context, w http.ResponseWriter,
 	}
 	if req.Port < minOAuthCallbackPort || !validOAuthPath(req.Path) {
 		http.Error(w, "invalid port or path", http.StatusBadRequest)
+		return
+	}
+	// A callback relays a host request into the guest; a reserved port
+	// serves something only the VM may reach.
+	if slices.Contains(b.cfg.OAuthReservedPorts, req.Port) {
+		b.record(map[string]any{"event": "oauth-callback", "action": "reserved", "guest_port": req.Port})
+		http.Error(w, "port reserved", http.StatusForbidden)
 		return
 	}
 	// Validate before anything binds or replaces a registration. The reply is

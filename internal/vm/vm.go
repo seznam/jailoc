@@ -548,6 +548,14 @@ func brokerArgs(spec Spec, policyPath string) []string {
 			"-oauth-callback-port", strconv.Itoa(guest.OAuthCallbackPort),
 			"-oauth-socket", OAuthSocket(spec.StateDir),
 		)
+		// OAuth callbacks relay host requests into the guest; the desktop's
+		// ports serve only the VM.
+		if d := spec.Guest; d != nil && d.Desktop != nil {
+			args = append(args, "-oauth-reserved-port", strconv.Itoa(guest.DesktopPort))
+			if d.Desktop.Chrome {
+				args = append(args, "-oauth-reserved-port", strconv.Itoa(guest.ChromeCDPPort))
+			}
+		}
 	} else {
 		args = append(args, "-forward-unix", DockerSocket(spec.StateDir)+"="+strconv.Itoa(DockerPort))
 	}

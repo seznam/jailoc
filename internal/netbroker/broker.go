@@ -73,6 +73,9 @@ type Config struct {
 	// loopback callback registration requests from jailoc-guest open-url.
 	// Zero disables the endpoint.
 	OAuthCallbackPort uint16
+	// OAuthReservedPorts are guest ports no OAuth callback may relay to,
+	// such as those of the desktop, which only the VM may reach.
+	OAuthReservedPorts []uint16
 	// OAuthCallbackTTL bounds how long an unserved single-shot OAuth callback
 	// listener stays open on the host. Zero defaults to 3 minutes.
 	OAuthCallbackTTL time.Duration

@@ -53,11 +53,12 @@ func MainWithOptions(args []string, options MainOptions) error {
 	loopbackRelayPort := fs.Uint("loopback-relay-port", 0, "guest port of jailoc-guest loopback relay for 127.0.0.1 fallback; 0 disables")
 	oauthCallbackPort := fs.Uint("oauth-callback-port", 0, "gateway port for ephemeral OAuth loopback callback registration; 0 disables")
 	oauthSocket := fs.String("oauth-socket", "", "private unix socket serving GET /pending, the live OAuth authorization links for the host; empty disables")
-	var forwards, unixForwards, services, dnsFallback multi
+	var forwards, unixForwards, services, dnsFallback, oauthReserved multi
 	fs.Var(&forwards, "forward", "publish a guest TCP port: 127.0.0.1:HOSTPORT=GUESTPORT (repeatable, loopback only)")
 	fs.Var(&unixForwards, "forward-unix", "publish a guest TCP port on a host unix socket: PATH=GUESTPORT (repeatable, mode 0600)")
 	fs.Var(&services, "service", "relay guest TCP connections to the gateway port to a host unix socket or loopback TCP address: GUESTPORT=PATH or GUESTPORT=tcp:ADDR:PORT (repeatable)")
 	fs.Var(&dnsFallback, "dns-upstream", "DNS upstream when the policy names none (repeatable, default: host /etc/resolv.conf)")
+	fs.Var(&oauthReserved, "oauth-reserved-port", "guest port no OAuth callback may relay to (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -83,6 +84,13 @@ func MainWithOptions(args []string, options MainOptions) error {
 	cfg.LoopbackRelayPort = uint16(*loopbackRelayPort) //nolint:gosec // G115: checked above
 	cfg.OAuthCallbackPort = uint16(*oauthCallbackPort) //nolint:gosec // G115: checked above
 	cfg.OAuthSocket = *oauthSocket
+	for _, s := range oauthReserved {
+		p, err := strconv.ParseUint(s, 10, 16)
+		if err != nil || p == 0 {
+			return fmt.Errorf("-oauth-reserved-port %q: want a port 1-65535", s)
+		}
+		cfg.OAuthReservedPorts = append(cfg.OAuthReservedPorts, uint16(p))
+	}
 	cfg.OpenURL = browser.NewLauncher().OpenURL
 	if cfg.Subnet, err = netip.ParsePrefix(*subnet); err != nil {
 		return fmt.Errorf("subnet: %w", err)

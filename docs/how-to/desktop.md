@@ -75,7 +75,7 @@ chrome = true
 ```
 
 - Chrome starts automatically after Selkies and runs with its sandbox on. Its profile is `/home/agent/.local/share/jailoc/chrome`. It is kept on the workspace's state disk like the agent's state, so logins survive restarts; with `profile = false` it starts empty with every VM, like the agent's state.
-- Remote debugging listens on `127.0.0.1:9222` inside the VM only. It isn't reachable from the host or the network, and guest port 9222 is reserved while Chrome is on.
+- Remote debugging listens on `127.0.0.1:9222` inside the VM only. It isn't reachable from the host or the network, and guest port 9222 is reserved while Chrome is on: no published port, host port, proxy route or OAuth sign-in callback can use it.
 - Sessions get `JAILOC_CHROME_CDP=http://127.0.0.1:9222`. Point the agent's browser tooling at it, for example Playwright MCP with `--cdp-endpoint http://127.0.0.1:9222`, or chrome-devtools-mcp with `--browser-url=http://127.0.0.1:9222`:
 
     ```bash
