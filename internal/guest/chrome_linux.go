@@ -2,6 +2,7 @@ package guest
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/pem"
 	"fmt"
@@ -35,6 +36,8 @@ const (
 	chromeStableAfter = time.Minute
 	// chromePollEvery is how often the supervisor checks that Chrome runs.
 	chromePollEvery = 500 * time.Millisecond
+	// chromeHelperTimeout bounds each mkdir and certutil run of a CA sync.
+	chromeHelperTimeout = 30 * time.Second
 )
 
 // chromeSpec is Chrome on the desktop with remote debugging on loopback. It
@@ -121,6 +124,8 @@ func (l chromeLoop) run(logger *slog.Logger, stop <-chan struct{}) {
 type chromeSupervisor struct {
 	stopCh chan struct{}
 	done   chan struct{}
+	// cancel kills the CA helpers that still run once the supervisor halts.
+	cancel context.CancelFunc
 	mu     sync.Mutex
 	// proc is the Chrome started last; pid 0 before the first start.
 	proc desktopProc
@@ -138,13 +143,16 @@ type chromeSupervisor struct {
 // database in line with the forwarded CA bundle, caBundle until a reload
 // replaces it, before every start of Chrome.
 func startChrome(logger *slog.Logger, spec desktopSpec, run desktopRun, acct account, caBundle string) *chromeSupervisor {
+	ctx, cancel := context.WithCancel(context.Background())
+	agentRun := agentRunner(ctx, chromeHelperTimeout)
 	s := &chromeSupervisor{
 		stopCh:   make(chan struct{}),
 		done:     make(chan struct{}),
+		cancel:   cancel,
 		logger:   logger,
 		caBundle: caBundle,
 		syncCA: func(bundle string) error {
-			return syncChromeCAs(bundle, acct, run.env, runAsAgent)
+			return syncChromeCAs(bundle, acct, run.env, agentRun)
 		},
 	}
 	loop := chromeLoop{
@@ -200,9 +208,11 @@ func (s *chromeSupervisor) syncCAsLocked() {
 	}
 }
 
-// halt stops the supervisor and returns the Chrome it started last, still to
-// be stopped, or nothing when none runs.
+// halt stops the supervisor, killing a CA sync still in progress, and
+// returns the Chrome it started last, still to be stopped, or nothing when
+// none runs.
 func (s *chromeSupervisor) halt() []desktopProc {
+	s.cancel()
 	close(s.stopCh)
 	<-s.done
 	s.mu.Lock()
@@ -217,24 +227,42 @@ func (s *chromeSupervisor) halt() []desktopProc {
 // standard input, and returns its standard output.
 type agentCommand func(acct account, env []string, stdin []byte, name string, args ...string) ([]byte, error)
 
-// runAsAgent is the agentCommand of the guest.
-func runAsAgent(acct account, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
+// agentRunner is the agentCommand of the guest. Each program is killed after
+// timeout or once ctx is done: it runs as the agent user, who can stop it,
+// and must not hold up a reload or the shutdown of the desktop.
+func agentRunner(ctx context.Context, timeout time.Duration) agentCommand {
+	return func(acct account, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: fixed programs, arguments built by the guest
+		cmd.Env = env
+		cmd.Dir = acct.home
+		cmd.Stdin = bytes.NewReader(stdin)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: acct.uid, Gid: acct.gid}}
+		out, err := runTracked(cmd)
+		if err != nil && ctx.Err() != nil {
+			return nil, fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
+		return out, err
+	}
+}
+
+// runTracked runs cmd and returns its standard output. The reaper must not
+// collect its exit status before Wait. A cmd of exec.CommandContext is
+// killed when its context ends.
+func runTracked(cmd *exec.Cmd) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(name, args...) //nolint:gosec // G204: fixed programs, arguments built by the guest
-	cmd.Env = env
-	cmd.Dir = acct.home
-	cmd.Stdin = bytes.NewReader(stdin)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: acct.uid, Gid: acct.gid}}
-	// The reaper must not collect the program's exit status before Wait.
+	// Children of a killed program may keep its output open.
+	cmd.WaitDelay = time.Second
 	release, err := reaper.Track(cmd, cmd.Start)
 	if err != nil {
-		return nil, fmt.Errorf("start %s: %w", name, err)
+		return nil, fmt.Errorf("start %s: %w", cmd.Args[0], err)
 	}
 	err = cmd.Wait()
 	release()
 	if err != nil {
-		return nil, fmt.Errorf("%s %v: %w: %s", name, args, err, bytes.TrimSpace(stderr.Bytes()))
+		return nil, fmt.Errorf("%s %v: %w: %s", cmd.Args[0], cmd.Args[1:], err, bytes.TrimSpace(stderr.Bytes()))
 	}
 	return stdout.Bytes(), nil
 }

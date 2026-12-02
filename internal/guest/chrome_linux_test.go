@@ -1,11 +1,13 @@
 package guest
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -269,4 +271,47 @@ func TestSyncChromeCAs(t *testing.T) {
 			t.Errorf("err = %v, want the command failure", err)
 		}
 	})
+}
+
+func TestRunTracked(t *testing.T) {
+	t.Parallel()
+	t.Run("output", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.Command("sh", "-c", "echo out; echo err >&2")
+		if out, err := runTracked(cmd); err != nil || string(out) != "out\n" {
+			t.Errorf("runTracked = %q, %v; want stdout only", out, err)
+		}
+		if _, err := runTracked(exec.Command("sh", "-c", "echo bad >&2; exit 3")); err == nil || !strings.Contains(err.Error(), "bad") {
+			t.Errorf("err = %v, want the failure with its stderr", err)
+		}
+	})
+	t.Run("a stopped program is killed at its deadline", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := runTracked(exec.CommandContext(ctx, "sh", "-c", "kill -STOP $$"))
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Error("a stopped program reported success")
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("runTracked still waits for a stopped program after its deadline")
+		}
+	})
+}
+
+func TestAgentRunnerCancelled(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// A halted supervisor starts no helper.
+	_, err := agentRunner(ctx, time.Minute)(account{home: t.TempDir()}, nil, nil, "true")
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
 }
