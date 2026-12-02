@@ -300,7 +300,7 @@ keep build inputs out of read-write shares: share directories without them, moun
 
 - move the Dockerfile and the files it `COPY`s outside every workspace's read-write `paths` and `mounts`, for example `~/.config/jailoc/images/myproject/`, and point `dockerfile` and `build_context` there;
 - mount the directory read-only (`host:container:ro`);
-- use a URL `dockerfile` without `build_context`, or a prebuilt `image`;
+- use a URL `dockerfile` with no `build_context` in the workspace or `[defaults]`, or a prebuilt `image`;
 - stop the running workspace named in the error with `jailoc down <workspace>`.
 - if a builder is named, wait for its build to finish and its VM to stop before retrying.
 

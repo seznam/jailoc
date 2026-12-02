@@ -125,7 +125,7 @@ dockerfile = "~/.config/jailoc/images/myproject/Dockerfile"
 Alternatives:
 
 - mount the directory read-only (`~/projects/myproject/docker:/home/agent/docker:ro`), which is allowed;
-- use a URL `dockerfile` without `build_context`, which reads nothing local;
+- use a URL `dockerfile` with no `build_context` in the workspace or `[defaults]`, which reads nothing local;
 - use a prebuilt [`image`](#use-a-pre-built-image).
 
 When the check fails, see [Fix a refused start because of build inputs](troubleshooting.md#workspace-refuses-to-start-because-of-build-inputs-in-read-write-shares).

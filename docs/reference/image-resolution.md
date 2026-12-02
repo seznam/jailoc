@@ -157,7 +157,7 @@ Build inputs are the local host paths an image build reads:
 
 - the local `[base] dockerfile`, only when the base cascade is used (no workspace `image` and no `defaults.image`);
 - the local workspace `dockerfile`;
-- the whole `build_context` of the overlay build. Without `build_context`, a local Dockerfile's parent directory is the context; a URL Dockerfile without `build_context` reads nothing local.
+- the whole build context of the overlay build: the workspace's `build_context`, else `[defaults] build_context`. Without either, a local Dockerfile's parent directory is the context; a URL Dockerfile reads nothing local.
 
 A workspace `image`, or `defaults.image` without a workspace `dockerfile`, builds nothing and has no build inputs. `build_context` without a `dockerfile` is unused. `.dockerignore` does not exempt anything: jailoc sends the whole context. A context with more than 500,000 entries is refused; set a smaller `build_context`.
 
