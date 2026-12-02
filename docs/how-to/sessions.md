@@ -96,6 +96,8 @@ Then attach to one by its ID:
 jailoc --attach <ID> -w my-project
 ```
 
+Sessions end when the VM stops, for example on `jailoc restart`; their IDs stop working. To pick up where the agent was, continue its conversation with `jailoc -c` from the same directory.
+
 ## Stop a session
 
 Quitting the agent ends the session. To end it from outside:
