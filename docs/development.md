@@ -37,6 +37,13 @@ go test ./...
 JAILOC_VM_RUNNER=/path/to/go-microvm-runner JAILOC_VM_LIBDIR=/path/to/libs \
   go test -tags vmintegration -v -timeout 45m ./internal/vmintegration/
 
+# On an Apple Silicon Mac: build the runtime from this checkout, run the
+# Seatbelt confinement tests and the VM integration tests against it, and
+# write a report to build/e2e/<time>/ (summary.txt, raw logs, host details).
+# Arguments after -- go to the VM integration run; TIMEOUT defaults to 50m.
+task test-mac-e2e
+task test-mac-e2e -- -run 'TestWorkspaceVM|TestBuildInputAdmission'
+
 # Lint
 go vet ./...
 golangci-lint run

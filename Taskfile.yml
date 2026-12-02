@@ -4,6 +4,9 @@
 #
 #   task          build dist/jailoc
 #   task clean    remove dist/jailoc, the runtime tarballs and build/ inputs
+#   task test-mac-e2e [-- go test flags]
+#                 run the Seatbelt and VM integration tests on an Apple
+#                 Silicon Mac and write a report to build/e2e/<time>/
 #
 # The VM runtime is built once by the release scripts in scripts/vm-runtime/
 # (see their headers) into internal/vm/runtimebin/<os>-<arch>/ and rebuilt
@@ -105,8 +108,74 @@ tasks:
       - scripts/vm-runtime/build-init.sh {{.GO_MICROVM_DIR}} {{.INIT_DIR}}
       - echo "{{.INIT_KEY}}" > {{.INIT_STAMP}}
 
+  test-mac-e2e:
+    desc: Run the Seatbelt and VM integration tests on this Mac and write a report to build/e2e/<time>
+    summary: |
+      Runs, against the VM runtime built from this checkout:
+        1. go test -run 'Confined|Seatbelt' ./internal/vm: the VM runner under
+           the real Seatbelt profile (sandbox_init), no VM
+        2. go test -tags vmintegration ./internal/vmintegration: real workspace
+           and builder VMs (negative egress, DNS rebinding, vsock, build-input
+           admission, shares, secrets, ...)
+      Arguments after -- go to step 2, e.g. task test-mac-e2e -- -run TestWorkspaceVM.
+      TIMEOUT (default 50m) sets the go test timeout of step 2.
+      The report directory holds env.txt (host, commit, tool versions), the
+      raw logs and summary.txt (every PASS, FAIL and SKIP line). The task fails
+      when a step fails or step 2 passed no test.
+    preconditions:
+      - sh: test "$(uname -s)/$(uname -m)" = Darwin/arm64
+        msg: "test-mac-e2e runs on an Apple Silicon Mac only"
+      - sh: test "$(sysctl -n kern.hv_support 2>/dev/null)" = 1
+        msg: "Hypervisor.framework is unavailable (kern.hv_support is not 1): run on a physical Mac, not in a macOS VM or a hosted CI runner"
+    vars:
+      REPORT: '{{.ROOT_DIR}}/build/e2e/{{now | date "20060102T150405"}}'
+      E2E_RUNTIME: '{{.ROOT_DIR}}/build/e2e-runtime'
+      TIMEOUT: '{{.TIMEOUT | default "50m"}}'
+    cmds:
+      - task: runtime
+      - task: generate
+      - rm -rf {{.E2E_RUNTIME}} && mkdir -p {{.E2E_RUNTIME}}/runtime {{.E2E_RUNTIME}}/firmware {{.REPORT}}
+      - tar -xzf {{.RUNTIME_DIR}}/runtime.tar.gz -C {{.E2E_RUNTIME}}/runtime
+      - tar -xzf {{.RUNTIME_DIR}}/firmware.tar.gz -C {{.E2E_RUNTIME}}/firmware
+      - |
+        {
+          echo "commit:   $(git rev-parse HEAD) ($(git describe --tags --always --dirty))"
+          echo "date:     $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "macOS:    $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+          echo "cpu:      $(sysctl -n machdep.cpu.brand_string)"
+          echo "kernel:   $(uname -rm)"
+          echo "go:       $(go version)"
+          echo "docker:   $(docker version --format '{{`{{.Server.Version}}`}}' 2>&1 || true)"
+          echo "runtime:  $(cat {{.RUNTIME_STAMP}})"
+          echo "args:     -timeout {{.TIMEOUT}} {{.CLI_ARGS}}"
+        } > {{.REPORT}}/env.txt
+        cat {{.REPORT}}/env.txt
+      - |
+        # Task's shell exits on the first failing command, so each step records
+        # its exit status and the summary is written either way.
+        { s=0; go test -count=1 -v -run 'Confined|Seatbelt' ./internal/vm/ 2>&1 || s=$?
+          echo $s > {{.REPORT}}/seatbelt.exit; } | tee {{.REPORT}}/seatbelt.log
+        # Unix socket paths are limited to 104 bytes on macOS: keep TMPDIR short.
+        { s=0; TMPDIR=/tmp JAILOC_VM_RUNNER={{.E2E_RUNTIME}}/runtime/jailoc-vm-runner \
+            JAILOC_VM_LIBDIR={{.E2E_RUNTIME}}/runtime:{{.E2E_RUNTIME}}/firmware \
+            go test -tags vmintegration -count=1 -v -timeout {{.TIMEOUT}} {{.CLI_ARGS}} ./internal/vmintegration/ 2>&1 || s=$?
+          echo $s > {{.REPORT}}/vmintegration.exit; } | tee {{.REPORT}}/vmintegration.log
+        seatbelt=$(cat {{.REPORT}}/seatbelt.exit) vmint=$(cat {{.REPORT}}/vmintegration.exit)
+        passed=$(grep -cE '^ *--- PASS' {{.REPORT}}/vmintegration.log || true)
+        {
+          cat {{.REPORT}}/env.txt
+          echo
+          echo "== Seatbelt confinement (internal/vm): exit $seatbelt"
+          grep -E '^ *--- (PASS|FAIL|SKIP)' {{.REPORT}}/seatbelt.log || true
+          echo
+          echo "== VM integration (internal/vmintegration): exit $vmint, $passed passed"
+          grep -E '^ *--- (PASS|FAIL|SKIP)' {{.REPORT}}/vmintegration.log || true
+        } > {{.REPORT}}/summary.txt
+        echo "report: {{.REPORT}}/summary.txt"
+        test "$seatbelt" = 0 && test "$vmint" = 0 && test "$passed" -gt 0
+
   clean:
     desc: Remove dist/jailoc, the runtime tarballs and the runtime build inputs
     cmds:
       - rm -f dist/jailoc {{.RUNTIME_DIR}}/runtime.tar.gz {{.RUNTIME_DIR}}/firmware.tar.gz {{.RUNTIME_STAMP}} {{.INIT_STAMP}}
-      - rm -rf {{.GO_MICROVM_DIR}} {{.INIT_DIR}}
+      - rm -rf {{.GO_MICROVM_DIR}} {{.INIT_DIR}} build/e2e-runtime
