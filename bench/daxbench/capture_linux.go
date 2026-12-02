@@ -162,11 +162,12 @@ func (c *capturer) setRegion(spec string) error {
 		return fmt.Errorf("region %q: want X Y W H", spec)
 	}
 	for i, f := range fields {
-		n, err := strconv.Atoi(f)
-		if err != nil || n < 0 {
-			return fmt.Errorf("region %q: bad number %q", spec, f)
+		// X11 coordinates and sizes are 16-bit.
+		n, err := strconv.ParseUint(f, 10, 16)
+		if err != nil {
+			return fmt.Errorf("region %q: bad number %q (want 0-65535)", spec, f)
 		}
-		v[i] = n
+		v[i] = int(n)
 	}
 	c.mu.Lock()
 	c.x, c.y, c.w, c.h = v[0], v[1], v[2], v[3]
