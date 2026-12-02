@@ -1,0 +1,45 @@
+From 7519abbcedc94ed98f5b7f3a00dd58b0edfdb899 Mon Sep 17 00:00:00 2001
+From: Qichang Zheng <qichang.zheng2000@gmail.com>
+Date: Sat, 24 Oct 2026 11:11:59 +0800
+Subject: [PATCH] libkrun: start the VMM worker thread on macOS
+
+Upstream commit 7519abbcedc94ed98f5b7f3a00dd58b0edfdb899 (libkrun 1.19.8)
+https://github.com/containers/libkrun/commit/7519abbcedc94ed98f5b7f3a00dd58b0edfdb899
+
+On macOS, devices change the guest's memory map by sending messages to
+the VMM worker thread: the GPU maps its blob resources with
+GpuAddMapping and GpuRemoveMapping, and virtio-fs its DAX windows.
+krun_start_enter() only starts that thread when a GPU is configured, so
+without one, virtio-fs waits forever for the reply to a DAX mapping.
+
+Start it on macOS unconditionally. When no device holds a sender, it
+ends right away, since the previous commit. The balloon device is going
+to use it too.
+
+This is a backport of commit 221a0281c335 ("api: start the VMM worker
+thread on macOS") from main, where the thread is started in build_vm().
+
+Assisted-by: Claude Code / claude-opus-5.5
+Signed-off-by: Qichang Zheng <qichang.zheng2000@gmail.com>
+Tested-by: JartX <sagformas@epdcenter.es>
+---
+ src/libkrun/src/lib.rs | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/src/libkrun/src/lib.rs b/src/libkrun/src/lib.rs
+index a797fd1bba..bdef746744 100644
+--- a/src/libkrun/src/lib.rs
++++ b/src/libkrun/src/lib.rs
+@@ -3058,10 +3058,9 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
+         }
+     };
+ 
++    // On macOS, devices change the guest's memory map through the worker.
+     #[cfg(target_os = "macos")]
+-    if ctx_cfg.gpu_virgl_flags.is_some() {
+-        vmm::worker::start_worker_thread(_vmm.clone(), _receiver).unwrap();
+-    }
++    vmm::worker::start_worker_thread(_vmm.clone(), _receiver).unwrap();
+ 
+     #[cfg(target_arch = "x86_64")]
+     if ctx_cfg.vmr.split_irqchip {
