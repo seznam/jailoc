@@ -51,8 +51,8 @@ type snapshot struct {
 // vmSnapshots returns the workspace snapshots: the Git configuration
 // (git_config, see gitConfigSnapshots), known_hosts (ssh_auth_sock) and the
 // agent configuration (import_agent_config, see agentConfigSnapshots) as default
-// snapshots, overridden by configured snapshots. It fails when the Git or
-// agent configuration that remains holds secrets; see scanSnapshots.
+// snapshots, overridden by configured snapshots. stageSnapshots checks the
+// copies of the Git and agent configuration for secrets.
 func vmSnapshots(ws *workspace.Resolved, shares []vm.Share) ([]snapshot, error) {
 	var defaults []snapshot
 	home, homeErr := os.UserHomeDir()
@@ -119,9 +119,6 @@ func vmSnapshots(ws *workspace.Resolved, shares []vm.Share) ([]snapshot, error) 
 	slices.SortStableFunc(snapshots, func(a, b snapshot) int {
 		return cmp.Compare(strings.Count(a.Container, "/"), strings.Count(b.Container, "/"))
 	})
-	if err := scanSnapshots(ws, home, snapshots); err != nil {
-		return nil, err
-	}
 	return snapshots, nil
 }
 
@@ -193,28 +190,30 @@ func agentConfigSnapshots(h agent.Harness, home string, shares []vm.Share) []sna
 const snapshotsDir = "snapshots"
 
 // stageSnapshots copies every snapshot source into a new generation directory
-// of the staged snapshots in the read-only guest data directory and returns
-// the guest bind list. Generations other than keep, the one the running
-// guest binds, are removed. A new directory per generation keeps the guest
-// from reading stale virtio-fs entries. Every write goes through an os.Root
-// that does not follow links out of the directory.
-func stageSnapshots(stateDir string, snapshots []snapshot, keep string) ([]guest.Snapshot, error) {
+// of the staged snapshots in the read-only guest data directory, checks the
+// copies of the Git and agent configuration for secrets (see scanStaged) and
+// returns the guest bind list. Generations other than keep, the one the
+// running guest binds, are removed, and so is the new one when the check
+// fails. A new directory per generation keeps the guest from reading stale
+// virtio-fs entries. Every write goes through an os.Root that does not follow
+// links out of the directory.
+func stageSnapshots(ws *workspace.Resolved, stateDir string, snapshots []snapshot, keep string) ([]guest.Snapshot, error) {
 	root, err := vm.OpenGuestReadOnly(stateDir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("workspace %q: %w", ws.Name, err)
 	}
 	defer func() { _ = root.Close() }()
 	if err := root.MkdirAll(snapshotsDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create staged snapshots: %w", err)
+		return nil, fmt.Errorf("workspace %q: create staged snapshots: %w", ws.Name, err)
 	}
 	entries, err := fs.ReadDir(root.FS(), snapshotsDir)
 	if err != nil {
-		return nil, fmt.Errorf("read staged snapshots: %w", err)
+		return nil, fmt.Errorf("workspace %q: read staged snapshots: %w", ws.Name, err)
 	}
 	for _, e := range entries {
 		if e.Name() != keep {
 			if err := root.RemoveAll(path.Join(snapshotsDir, e.Name())); err != nil {
-				return nil, fmt.Errorf("clear staged snapshots: %w", err)
+				return nil, fmt.Errorf("workspace %q: clear staged snapshots: %w", ws.Name, err)
 			}
 		}
 	}
@@ -224,10 +223,13 @@ func stageSnapshots(stateDir string, snapshots []snapshot, keep string) ([]guest
 	gen := strconv.FormatInt(time.Now().UnixNano(), 10)
 	genDir := path.Join(snapshotsDir, gen)
 	if err := root.Mkdir(genDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create staged snapshots: %w", err)
+		return nil, fmt.Errorf("workspace %q: create staged snapshots: %w", ws.Name, err)
 	}
 	binds := make([]guest.Snapshot, 0, len(snapshots))
+	// staged holds the staged directory of each bind, dsts the staged copy
+	// of each snapshot.
 	var staged []string
+	dsts := make([]string, 0, len(snapshots))
 	for i, c := range snapshots {
 		if p := slices.IndexFunc(binds, func(b guest.Snapshot) bool {
 			return strings.HasPrefix(c.Container, b.Target+"/")
@@ -235,17 +237,23 @@ func stageSnapshots(stateDir string, snapshots []snapshot, keep string) ([]guest
 			rel := strings.TrimPrefix(c.Container, binds[p].Target+"/")
 			if err := stageChildSnapshot(root, staged[p], rel, c); err != nil {
 				_ = root.RemoveAll(genDir)
-				return nil, fmt.Errorf("snapshot %q: %w", c.Host, err)
+				return nil, fmt.Errorf("workspace %q: snapshot %q: %w", ws.Name, c.Host, err)
 			}
+			dsts = append(dsts, path.Join(staged[p], rel))
 			continue
 		}
 		dst := path.Join(genDir, strconv.Itoa(i))
 		if err := stageSnapshot(root, c, dst); err != nil {
 			_ = root.RemoveAll(genDir)
-			return nil, fmt.Errorf("snapshot %q: %w", c.Host, err)
+			return nil, fmt.Errorf("workspace %q: snapshot %q: %w", ws.Name, c.Host, err)
 		}
 		staged = append(staged, dst)
+		dsts = append(dsts, dst)
 		binds = append(binds, guest.Snapshot{Source: path.Join(guest.SnapshotsDir, gen, strconv.Itoa(i)), Target: c.Container})
+	}
+	if err := scanStaged(ws, root.FS(), snapshots, dsts); err != nil {
+		_ = root.RemoveAll(genDir)
+		return nil, err
 	}
 	return binds, nil
 }

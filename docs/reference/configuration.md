@@ -1233,7 +1233,7 @@ When `true`, jailoc adds read-only snapshots of the selected agent's host config
 
 ### Secret check
 
-At `jailoc up`, `jailoc reload`, `jailoc restart` and every command that starts the VM, jailoc checks the files that [`git_config`](#git_config) and [`import_agent_config`](#import_agent_config) copy. When it finds a secret, the command fails and nothing is copied. The error lists each finding as `file:line` with what was found, never the value, followed by the ways to fix it.
+At `jailoc up`, `jailoc reload`, `jailoc restart` and every command that starts the VM, jailoc checks the copies that [`git_config`](#git_config) and [`import_agent_config`](#import_agent_config) make, so a host file that changes during the start cannot bypass the check. When it finds a secret, the command fails and jailoc deletes the copies before the VM sees them. The error lists each finding as `file:line` with what was found, never the value, followed by the ways to fix it.
 
 | Finding | Files |
 |---------|-------|

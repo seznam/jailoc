@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/seznam/jailoc/internal/config"
+	"github.com/seznam/jailoc/internal/vm"
 	"github.com/seznam/jailoc/internal/workspace"
 )
 
@@ -99,6 +100,13 @@ func TestScanData(t *testing.T) {
 			},
 		},
 		{
+			name: "token continued on the next line",
+			file: ".gitconfig",
+			kind: gitSecretScan,
+			data: "[user]\n\tname = A\n[alias]\n\tt = !echo " + fakeToken("ghp_", 36)[:12] + "\\\n" + fakeToken("ghp_", 36)[12:] + "\n\tname = B\n",
+			want: []string{"4: the Git variable alias.t holds a GitHub token"},
+		},
+		{
 			name: "token in a file that a Git variable references",
 			file: "commit-template",
 			kind: gitFileSecretScan,
@@ -123,10 +131,21 @@ func TestScanData(t *testing.T) {
 	}
 }
 
-// TestVMSnapshotsSecretsBlock checks that a secret in the imported Git or
+// stageWorkspaceSnapshots stages the snapshots of ws as the start does.
+func stageWorkspaceSnapshots(t *testing.T, ws *workspace.Resolved) error {
+	t.Helper()
+	snapshots, err := vmSnapshots(ws, nil)
+	if err != nil {
+		t.Fatalf("vmSnapshots: %v", err)
+	}
+	_, err = stageSnapshots(ws, t.TempDir(), snapshots, "")
+	return err
+}
+
+// TestStageSnapshotsSecretsBlock checks that a secret in the imported Git or
 // agent configuration fails the start with every finding and the ways to
 // fix it, and that configured snapshots are not checked.
-func TestVMSnapshotsSecretsBlock(t *testing.T) {
+func TestStageSnapshotsSecretsBlock(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -154,9 +173,9 @@ func TestVMSnapshotsSecretsBlock(t *testing.T) {
 		return r
 	}
 
-	_, err := vmSnapshots(resolve(t, config.Workspace{}), nil)
+	err := stageWorkspaceSnapshots(t, resolve(t, config.Workspace{}))
 	if err == nil {
-		t.Fatal("vmSnapshots: no error, want the secrets to block the start")
+		t.Fatal("stageSnapshots: no error, want the secrets to block the start")
 	}
 	msg := err.Error()
 	for _, want := range []string{
@@ -193,15 +212,15 @@ func TestVMSnapshotsSecretsBlock(t *testing.T) {
 			Snapshots:     []string{"~/.config/opencode/opencode.json:~/.config/opencode/opencode.json"},
 		},
 	} {
-		if _, err := vmSnapshots(resolve(t, ws), nil); err != nil {
-			t.Errorf("%s: vmSnapshots: %v", name, err)
+		if err := stageWorkspaceSnapshots(t, resolve(t, ws)); err != nil {
+			t.Errorf("%s: stageSnapshots: %v", name, err)
 		}
 	}
 }
 
 // A file too large to check blocks the start instead of reaching the VM
 // unchecked.
-func TestVMSnapshotsSecretsUnscannable(t *testing.T) {
+func TestStageSnapshotsSecretsUnscannable(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	dir := filepath.Join(home, ".claude")
@@ -219,10 +238,52 @@ func TestVMSnapshotsSecretsUnscannable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = vmSnapshots(ws, nil)
+	err = stageWorkspaceSnapshots(t, ws)
 	if err == nil {
-		t.Fatal("vmSnapshots: no error, want the large file to block the start")
+		t.Fatal("stageSnapshots: no error, want the large file to block the start")
 	}
 	assertContains(t, err.Error(), "~/.claude/CLAUDE.md: is larger than 8 MiB, so jailoc cannot check it for secrets")
 	assertContains(t, err.Error(), "import_config = [\n            \"~/.claude/RTK.md\",")
+}
+
+// The check reads the staged copy, so a secret written to the host file
+// after vmSnapshots still blocks the start, and the copy is removed.
+func TestStageSnapshotsChecksStagedCopy(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	file := filepath.Join(home, ".gemini", "GEMINI.md")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("# rules\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitOff := false
+	ws, err := workspace.Resolve(&config.Config{
+		Defaults:   config.Defaults{GitConfig: &gitOff},
+		Workspaces: map[string]config.Workspace{"w": {Agent: "agy"}},
+	}, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshots, err := vmSnapshots(ws, nil)
+	if err != nil {
+		t.Fatalf("vmSnapshots: %v", err)
+	}
+	if err := os.WriteFile(file, []byte("# rules\ntoken "+fakeToken("ghp_", 36)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	_, err = stageSnapshots(ws, state, snapshots, "")
+	if err == nil {
+		t.Fatal("stageSnapshots: no error, want the secret written after vmSnapshots to block the start")
+	}
+	assertContains(t, err.Error(), "~/.gemini/GEMINI.md:2: holds a GitHub token")
+	entries, err := os.ReadDir(filepath.Join(vm.GuestReadOnlyDir(state), snapshotsDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("staged snapshots left after the check failed: %v", entries)
+	}
 }

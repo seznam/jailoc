@@ -37,6 +37,12 @@ func TestRewriteGitConfig(t *testing.T) {
 			want: "[IncludeIf \"gitdir/i:/Users/me/Work/\"]\n\tpath = x\n",
 		},
 		{
+			name: "closing bracket in a quoted subsection",
+			in:   "[includeIf \"gitdir:~/src/[ab]/\"]\n\tpath = x\n[alias \"a\\\"]b\"] co = checkout\n",
+			want: "[includeIf \"gitdir:/Users/me/src/[ab]/\"]\n\tpath = x\n[alias \"a\\\"]b\"] co = checkout\n",
+			keys: config.DefaultGitConfigKeys,
+		},
+		{
 			name: "host home path value",
 			in:   "[core]\n\texcludesFile = /Users/me/.gitignore # global\n",
 			want: "[core]\n\texcludesFile = \"~/.gitignore\"\n",

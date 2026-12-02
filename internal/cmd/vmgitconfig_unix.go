@@ -502,7 +502,7 @@ func gitSectionHeader(line string) (string, bool) {
 	if !strings.HasPrefix(rest, "[") {
 		return "", false
 	}
-	end := strings.IndexByte(rest, ']')
+	end := gitHeaderEnd(rest)
 	if end < 0 {
 		return "", false
 	}
@@ -525,7 +525,7 @@ func rewriteGitEntry(line, value string) string {
 	prefix := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 	rest := strings.TrimLeft(line, " \t")
 	if strings.HasPrefix(rest, "[") {
-		end := strings.IndexByte(rest, ']')
+		end := gitHeaderEnd(rest)
 		prefix += rest[:end+1] + " "
 		rest = strings.TrimLeft(rest[end+1:], " \t")
 	}

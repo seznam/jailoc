@@ -163,7 +163,7 @@ func TestStageAgentConfigDirectory(t *testing.T) {
 				t.Fatalf("%s: snapshots = %v, want the config directory", agentName, snapshots)
 			}
 			state := t.TempDir()
-			binds, err := stageSnapshots(state, snapshots, "")
+			binds, err := stageSnapshots(&workspace.Resolved{Name: "w"}, state, snapshots, "")
 			if err != nil {
 				t.Fatalf("%s: stageSnapshots: %v", agentName, err)
 			}
@@ -283,7 +283,7 @@ func TestStageSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	binds, err := stageSnapshots(state, []snapshot{
+	binds, err := stageSnapshots(&workspace.Resolved{Name: "w"}, state, []snapshot{
 		{Mount: config.Mount{Host: file, Container: "/home/agent/.npmrc", Mode: "ro"}},
 		{Mount: config.Mount{Host: dir, Container: "/home/agent/.config/gh", Mode: "ro"}},
 		{Mount: config.Mount{Host: file, Container: "/home/agent/.gitconfig", Mode: "ro"}, data: []byte("generated")},
@@ -323,7 +323,7 @@ func TestStageSnapshots(t *testing.T) {
 	// A child snapshot inside a directory snapshot is composed into the
 	// staged directory even when the directory lacked that path.
 	composedState := t.TempDir()
-	composed, err := stageSnapshots(composedState, []snapshot{
+	composed, err := stageSnapshots(&workspace.Resolved{Name: "w"}, composedState, []snapshot{
 		{Mount: config.Mount{Host: dir, Container: "/home/agent/.config/gh", Mode: "ro"}},
 		{Mount: config.Mount{Host: file, Container: "/home/agent/.config/gh/extra/npmrc", Mode: "ro"}},
 	}, "")
@@ -341,7 +341,7 @@ func TestStageSnapshots(t *testing.T) {
 	if err := os.WriteFile(file, []byte("rotated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := stageSnapshots(state, []snapshot{{Mount: config.Mount{Host: file, Container: "/home/agent/.npmrc", Mode: "ro"}}}, gen)
+	reloaded, err := stageSnapshots(&workspace.Resolved{Name: "w"}, state, []snapshot{{Mount: config.Mount{Host: file, Container: "/home/agent/.npmrc", Mode: "ro"}}}, gen)
 	if err != nil {
 		t.Fatalf("stageSnapshots reload: %v", err)
 	}
@@ -357,14 +357,14 @@ func TestStageSnapshots(t *testing.T) {
 	}
 
 	// The next reload removes generations nothing binds.
-	if _, err := stageSnapshots(state, nil, next); err != nil {
+	if _, err := stageSnapshots(&workspace.Resolved{Name: "w"}, state, nil, next); err != nil {
 		t.Fatalf("stageSnapshots empty: %v", err)
 	}
 	if _, err := os.Stat(genDir); !os.IsNotExist(err) {
 		t.Fatalf("unused generation survived: %v", err)
 	}
 
-	if _, err := stageSnapshots(state, []snapshot{{Mount: config.Mount{Host: filepath.Join(src, "missing"), Container: "/home/agent/x", Mode: "ro"}}}, ""); err == nil {
+	if _, err := stageSnapshots(&workspace.Resolved{Name: "w"}, state, []snapshot{{Mount: config.Mount{Host: filepath.Join(src, "missing"), Container: "/home/agent/x", Mode: "ro"}}}, ""); err == nil {
 		t.Fatal("missing source: want error")
 	}
 	if entries, _ := os.ReadDir(staged); len(entries) != 0 {
@@ -399,7 +399,7 @@ func TestStageSnapshotsDirectorySymlinkRoot(t *testing.T) {
 				t.Fatal(err)
 			}
 			state := t.TempDir()
-			binds, err := stageSnapshots(state, []snapshot{{Mount: config.Mount{Host: linked, Container: "/home/agent/data", Mode: "ro"}}}, "")
+			binds, err := stageSnapshots(&workspace.Resolved{Name: "w"}, state, []snapshot{{Mount: config.Mount{Host: linked, Container: "/home/agent/data", Mode: "ro"}}}, "")
 			if err != nil {
 				t.Fatalf("stageSnapshots: %v", err)
 			}
@@ -461,7 +461,7 @@ func TestAgentConfigSnapshotsImportConfig(t *testing.T) {
 			staged := func(h agent.Harness) []string {
 				snapshots := agentConfigSnapshots(h, home, nil)
 				state := t.TempDir()
-				binds, err := stageSnapshots(state, snapshots, "")
+				binds, err := stageSnapshots(&workspace.Resolved{Name: "w"}, state, snapshots, "")
 				if err != nil {
 					t.Fatalf("stageSnapshots: %v", err)
 				}

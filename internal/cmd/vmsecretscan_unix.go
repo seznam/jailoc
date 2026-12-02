@@ -59,50 +59,48 @@ type secretFinding struct {
 	section, key string
 }
 
-// scanSnapshots checks the Git and agent configuration snapshots for
-// secrets and returns an error listing every finding with the ways to fix
-// it. A file that another snapshot replaces in the guest is not checked.
-// The secrets themselves are never printed.
-func scanSnapshots(ws *workspace.Resolved, home string, snapshots []snapshot) error {
+// scanStaged checks the staged copies of the Git and agent configuration
+// snapshots for secrets, so the check sees exactly what the guest gets:
+// snapshots[i] is staged at dsts[i] in fsys. It returns an error listing
+// every finding with the ways to fix it. A file that another snapshot
+// replaces in the guest is not checked. The secrets themselves are never
+// printed.
+func scanStaged(ws *workspace.Resolved, fsys fs.FS, snapshots []snapshot, dsts []string) error {
 	var findings []secretFinding
-	for _, s := range snapshots {
-		switch {
-		case s.scan == noSecretScan:
-		case s.data != nil:
-			findings = append(findings, scanData(s.Host, s.data, s.scan)...)
-		default:
-			var replaced []string
-			for _, o := range snapshots {
-				if rel, ok := strings.CutPrefix(o.Container, s.Container+"/"); ok {
-					replaced = append(replaced, rel)
-				}
-			}
-			f, err := scanTree(s, replaced)
-			if err != nil {
-				return fmt.Errorf("workspace %q: check %s for secrets: %w", ws.Name, s.Host, err)
-			}
-			findings = append(findings, f...)
+	for i, s := range snapshots {
+		if s.scan == noSecretScan {
+			continue
 		}
+		var replaced []string
+		for _, o := range snapshots {
+			if rel, ok := strings.CutPrefix(o.Container, s.Container+"/"); ok {
+				replaced = append(replaced, rel)
+			}
+		}
+		f, err := scanTree(fsys, dsts[i], s, replaced)
+		if err != nil {
+			return fmt.Errorf("workspace %q: check %s for secrets: %w", ws.Name, s.Host, err)
+		}
+		findings = append(findings, f...)
 	}
 	if len(findings) == 0 {
 		return nil
 	}
+	home, _ := os.UserHomeDir() // only shortens the paths in the message
 	return secretsFoundError(ws, home, findings)
 }
 
-// scanTree checks the host files that the snapshot s copies, except those
-// at or below the relative paths in replaced.
-func scanTree(s snapshot, replaced []string) ([]secretFinding, error) {
-	info, err := os.Stat(s.Host)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return scanHostFile(s.Host, s.Host, s.scan)
-	}
+// scanTree checks the regular files of the staged copy dst of the snapshot
+// s, reported by their host path, except those at or below the relative
+// paths in replaced.
+func scanTree(fsys fs.FS, dst string, s snapshot, replaced []string) ([]secretFinding, error) {
 	var out []secretFinding
-	err = walkSnapshot(s.Host, s.include, s.exclude, func(p, rel string, d fs.DirEntry) error {
-		if slices.ContainsFunc(replaced, func(r string) bool { return rel == r || strings.HasPrefix(rel, r+"/") }) {
+	err := fs.WalkDir(fsys, dst, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(p, dst), "/")
+		if rel != "" && slices.ContainsFunc(replaced, func(r string) bool { return rel == r || strings.HasPrefix(rel, r+"/") }) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -111,23 +109,23 @@ func scanTree(s snapshot, replaced []string) ([]secretFinding, error) {
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		f, err := scanHostFile(p, filepath.Join(s.Host, filepath.FromSlash(rel)), s.scan)
+		f, err := scanFile(fsys, p, filepath.Join(s.Host, filepath.FromSlash(rel)), s.scan)
 		out = append(out, f...)
 		return err
 	})
 	return out, err
 }
 
-// scanHostFile checks the regular file p, reported as name.
-func scanHostFile(p, name string, kind scanKind) ([]secretFinding, error) {
-	f, err := os.Open(p) //nolint:gosec // G304: agent configuration in the user's home
+// scanFile checks the regular file p in fsys, reported as name.
+func scanFile(fsys fs.FS, p, name string, kind scanKind) ([]secretFinding, error) {
+	f, err := fsys.Open(p)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }() // read-only
 	data, err := io.ReadAll(io.LimitReader(f, maxScanSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", p, err)
+		return nil, fmt.Errorf("read %s: %w", name, err)
 	}
 	if len(data) > maxScanSize {
 		return []secretFinding{{file: name, what: fmt.Sprintf("is larger than %d MiB, so jailoc cannot check it for secrets", maxScanSize>>20)}}, nil
@@ -137,8 +135,9 @@ func scanHostFile(p, name string, kind scanKind) ([]secretFinding, error) {
 
 // scanData checks the content of the file name, at most one finding per
 // line: Git credential variables or secret-named JSON keys first, then
-// token formats. The lines of a Git configuration copy are those of the
-// host file; see rewriteGitConfig.
+// token formats, in a Git configuration also in the decoded values, which
+// join continued lines. The lines of a Git configuration copy are those of
+// the host file; see rewriteGitConfig.
 func scanData(name string, data []byte, kind scanKind) []secretFinding {
 	var out []secretFinding
 	git := kind == gitSecretScan || kind == gitFileSecretScan
@@ -161,12 +160,13 @@ func scanData(name string, data []byte, kind scanKind) []secretFinding {
 			add(f.line, fmt.Sprintf("the key %s has a literal secret value", f.key))
 		}
 	}
-	for _, r := range tokenRules {
-		for _, m := range r.re.FindAllSubmatchIndex(data, -1) {
-			if r.shaped == 0 || looksLikeSecret(string(data[m[2*r.shaped]:m[2*r.shaped+1]])) {
-				add(1+bytes.Count(data[:m[0]], []byte("\n")), "holds a "+r.name)
-			}
-		}
+	matchTokens(data, func(at int, rule string) {
+		add(1+bytes.Count(data[:at], []byte("\n")), "holds a "+rule)
+	})
+	for _, e := range entries {
+		matchTokens([]byte(e.value), func(_ int, rule string) {
+			add(e.first+1, "holds a "+rule)
+		})
 	}
 	for i := range out {
 		for _, e := range entries {
@@ -306,6 +306,18 @@ type tokenRule struct {
 	re   *regexp.Regexp
 	// shaped, when set, is the submatch that must look like a secret.
 	shaped int
+}
+
+// matchTokens calls fn with the offset and rule name of each token format
+// in data.
+func matchTokens(data []byte, fn func(at int, rule string)) {
+	for _, r := range tokenRules {
+		for _, m := range r.re.FindAllSubmatchIndex(data, -1) {
+			if r.shaped == 0 || looksLikeSecret(string(data[m[2*r.shaped]:m[2*r.shaped+1]])) {
+				fn(m[0], r.name)
+			}
+		}
+	}
 }
 
 // tokenRules are the token formats of common credentials. A private key
