@@ -81,6 +81,10 @@ type chromeLoop struct {
 	start func() (int, error)
 	// running reports whether the Chrome process pid still runs.
 	running func(pid int) bool
+	// reap ends what is left of the process group of the Chrome pid, whose
+	// browser process exited: its helpers (zygote, renderers, crash
+	// handler) would pile up with every restart.
+	reap func(pid int)
 	// ready reports nil once Chrome serves CDP.
 	ready func() error
 	now   func() time.Time
@@ -112,6 +116,7 @@ func (l chromeLoop) run(logger *slog.Logger, stop <-chan struct{}) {
 				}
 			}
 			logger.Warn("desktop Chrome exited", "pid", pid, "ran", l.now().Sub(began).Round(time.Second))
+			l.reap(pid)
 		}
 		backoff = chromeBackoff(backoff, l.now().Sub(began))
 		if !l.wait(stop, backoff) {
@@ -155,8 +160,18 @@ func startChrome(logger *slog.Logger, spec desktopSpec, run desktopRun, acct acc
 			return pid, nil
 		},
 		running: leaderRunning,
-		ready:   spec.ready,
-		now:     time.Now,
+		reap: func(pid int) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.proc.pid != pid {
+				return
+			}
+			signalGroup(logger, s.proc, syscall.SIGKILL)
+			// Its group is gone; halt has nothing left to stop.
+			s.proc = desktopProc{}
+		},
+		ready: spec.ready,
+		now:   time.Now,
 		wait: func(stop <-chan struct{}, d time.Duration) bool {
 			t := time.NewTimer(d)
 			defer t.Stop()
@@ -176,15 +191,16 @@ func startChrome(logger *slog.Logger, spec desktopSpec, run desktopRun, acct acc
 }
 
 // halt stops the supervisor, killing a CA sync still in progress, and
-// returns the Chrome it started last, still to be stopped, or nothing when
-// none runs.
+// returns the Chrome it started last, whose process group is still to be
+// stopped even when its browser process already exited, or nothing when
+// none was started since the last reap.
 func (s *chromeSupervisor) halt() []desktopProc {
 	s.cas.stop()
 	close(s.stopCh)
 	<-s.done
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.proc.pid == 0 || !leaderRunning(s.proc.pid) {
+	if s.proc.pid == 0 {
 		return nil
 	}
 	return []desktopProc{s.proc}

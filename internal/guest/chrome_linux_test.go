@@ -74,6 +74,8 @@ type fakeChrome struct {
 	backoff []time.Duration
 	// maxStarts stops the loop at its first wait after this many starts.
 	maxStarts int
+	// reaped are the PIDs whose process group the loop ended.
+	reaped []int
 }
 
 func (f *fakeChrome) loop() chromeLoop {
@@ -87,6 +89,7 @@ func (f *fakeChrome) loop() chromeLoop {
 			return f.starts, nil
 		},
 		running: func(pid int) bool { return f.polls[pid] < f.runs[pid-1] },
+		reap:    func(pid int) { f.reaped = append(f.reaped, pid) },
 		ready:   func() error { return nil },
 		now:     func() time.Time { return f.now },
 		wait: func(_ <-chan struct{}, d time.Duration) bool {
@@ -127,6 +130,16 @@ func TestChromeLoopRestarts(t *testing.T) {
 			if !slices.Equal(f.backoff, tt.want) {
 				t.Errorf("backoff waits = %v, want %v", f.backoff, tt.want)
 			}
+			// Every Chrome that started and exited has its group ended.
+			var exited []int
+			for pid, run := range tt.runs {
+				if run >= 0 {
+					exited = append(exited, pid+1)
+				}
+			}
+			if !slices.Equal(f.reaped, exited) {
+				t.Errorf("reaped groups = %v, want %v", f.reaped, exited)
+			}
 		})
 	}
 }
@@ -135,8 +148,8 @@ func TestChromeLoopStopsWhileRunning(t *testing.T) {
 	t.Parallel()
 	f := &fakeChrome{runs: []int{1 << 30}, maxStarts: 1}
 	f.loop().run(discardLogger(), make(chan struct{}))
-	if f.starts != 1 || len(f.backoff) != 0 {
-		t.Errorf("starts = %d, backoff waits = %v; want one start and no restart", f.starts, f.backoff)
+	if f.starts != 1 || len(f.backoff) != 0 || len(f.reaped) != 0 {
+		t.Errorf("starts = %d, backoff waits = %v, reaped = %v; want one start, no restart and the running group left to halt", f.starts, f.backoff, f.reaped)
 	}
 }
 
@@ -364,4 +377,44 @@ func TestChromeCAs(t *testing.T) {
 			t.Fatal("stop still waits for the sync")
 		}
 	})
+}
+
+func TestChromeSupervisorEndsProcessGroups(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// The browser process exits at once and leaves a helper in its group,
+	// like Chrome's crash handler. Each start writes the helper's PID.
+	spec := desktopSpec{
+		name:  "chrome",
+		argv:  []string{"sh", "-c", `sleep 60 & echo $! > "$$.tmp" && mv "$$.tmp" "$$.pid"`},
+		ready: func() error { return nil },
+	}
+	run := desktopRun{env: os.Environ(), dir: dir, logDir: dir, termWait: 200 * time.Millisecond, readyWait: time.Second}
+	s := startChrome(discardLogger(), spec, run, account{home: dir}, "")
+	helpers := func() []int {
+		files, err := filepath.Glob(filepath.Join(dir, "*.pid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pids []int
+		for _, f := range files {
+			b, err := os.ReadFile(f) //nolint:gosec // G304: test temp file
+			if err != nil {
+				t.Fatal(err)
+			}
+			pids = append(pids, atoiTrim(t, string(b)))
+		}
+		return pids
+	}
+	waitFor(t, func() bool { return len(helpers()) > 0 })
+	first := helpers()[0]
+	// The supervisor ends the group of a Chrome whose browser process exited.
+	waitFor(t, func() bool { return !alive(first) })
+	// halt hands over the group of the Chrome started last, if any, even
+	// though its browser process exited as well.
+	d := &desktop{procs: s.halt(), termWait: 200 * time.Millisecond}
+	d.stop(discardLogger())
+	for _, pid := range helpers() {
+		waitFor(t, func() bool { return !alive(pid) })
+	}
 }
