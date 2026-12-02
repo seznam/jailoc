@@ -31,7 +31,7 @@ image = "myregistry.example.com/myteam/myapp:v1.2.3"
 ```
 
 !!! warning
-    `image` can't be combined with `dockerfile` or `build_context` in the same workspace. Setting both is a validation error.
+    `image` can't be combined with `dockerfile` or `build_context` in the same workspace. Setting both is a validation error. A [`[defaults] build_context`](#set-the-build-context) isn't a conflict: a workspace with `image` ignores it.
 
 ## Set a default base image
 
@@ -91,6 +91,24 @@ build_context = "~/.config/jailoc/images/myproject"
 ```
 
 The context is the directory `build_context` points to, whole; `.dockerignore` does not narrow what jailoc checks. A context with more than 500,000 entries is refused, so point `build_context` at a smaller directory.
+
+To give every workspace overlay the same context, set `build_context` in `[defaults]`. A workspace's own `build_context` wins; a workspace with neither uses its Dockerfile's parent directory (for a URL, an empty temporary directory):
+
+```toml
+[defaults]
+build_context = "~/.config/jailoc/build/shared"
+
+[workspaces.myproject]
+paths = ["~/projects/myproject"]
+dockerfile = "~/.config/jailoc/build/myproject.Dockerfile"
+
+[workspaces.other]
+paths = ["~/projects/other"]
+dockerfile = "~/.config/jailoc/build/other.Dockerfile"
+build_context = "~/.config/jailoc/build/other"
+```
+
+The default applies to workspace `dockerfile` builds only. `[base] dockerfile` builds and workspaces that use `image` ignore it.
 
 ## Keep build inputs out of read-write shares
 

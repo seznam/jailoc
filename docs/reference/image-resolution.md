@@ -47,13 +47,13 @@ Steps 2, 4 and 5 add the Docker layer, desktop layer, Chrome layer, agent layer 
 **Trigger:** `image` is set in `[workspaces.<name>]`.
 
 - No build runs.
-- `dockerfile` and `build_context` are not consulted; combining them with `image` is a validation error.
+- `dockerfile`, `build_context` and `[defaults] build_context` are not consulted; combining `dockerfile` or `build_context` with `image` in the same workspace is a validation error.
 
 ### Step 2: Defaults image with workspace overlay
 
 **Trigger:** `[defaults] image` and workspace `dockerfile` are both set.
 
-- The [Docker layer](#docker-layer-steps-2-4-and-5), the [desktop layer](#desktop-layer-steps-2-4-and-5), the [Chrome layer](#chrome-layer-steps-2-4-and-5) and the [agent layer](#agent-layer-steps-2-4-and-5) are built on top of `defaults.image`, then the workspace Dockerfile on top of that, passed as the `BASE` build argument.
+- The [Docker layer](#docker-layer-steps-2-4-and-5), the [desktop layer](#desktop-layer-steps-2-4-and-5), the [Chrome layer](#chrome-layer-steps-2-4-and-5) and the [agent layer](#agent-layer-steps-2-4-and-5) are built on top of `defaults.image`, then the workspace Dockerfile on top of that, passed as the `BASE` build argument. Its [build context](#build-details) comes from the workspace or `[defaults]` `build_context`.
 - Build failure is fatal.
 
 The workspace Dockerfile must start with:
@@ -147,7 +147,7 @@ After step 4 or 5, a workspace `dockerfile` is built on top of the workspace lay
 - The workspace layers hash also covers the base image ID, and an image whose tag already exists is not built again.
 - Host proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `FTP_PROXY`, `ALL_PROXY` and lowercase variants) are passed as build arguments to every build.
 - With an external `ca_bundle` selected, every image jailoc builds (base, Docker, desktop, Chrome and agent layers, workspace overlay) gets the bundle's trust. See [Image builds with a CA bundle](configuration.md#image-builds-with-a-ca-bundle) for stage requirements and exceptions. Images used as is (steps 1 and 3) are not built. The bundle's digest is part of the tags of the images jailoc builds, of jailoc's build decisions and of the build's cache keys, so a changed bundle, including one edited in place, or `ca_bundle = false` rebuilds the affected images.
-- Overlay build context: `build_context` when set; otherwise the Dockerfile's parent directory for a local path, or an empty temporary directory for a URL.
+- Overlay build context: the workspace's `build_context` when set; otherwise `[defaults] build_context` when set; otherwise the Dockerfile's parent directory for a local path, or an empty temporary directory for a URL. Only workspace overlay builds use it; `[base] dockerfile` builds don't.
 - Images from steps 1 and 3 are pulled for `linux/<host architecture>` when the daemon does not have them.
 - The generated overlay Dockerfile is written only into the context archive sent to Docker, never into the build context directory.
 

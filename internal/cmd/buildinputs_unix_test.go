@@ -137,6 +137,69 @@ func TestEffectiveBuildInputs(t *testing.T) {
 	}
 }
 
+func TestEffectiveBuildInputsDefaultBuildContext(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dockerfile := filepath.Join(dir, "overlay.Dockerfile")
+	defaultCtx := filepath.Join(dir, "shared-ctx")
+	localCtx := filepath.Join(dir, "local-ctx")
+	tests := []struct {
+		name string
+		ws   string
+		want []buildInput
+	}{
+		{
+			name: "default context is a build input",
+			ws:   "dockerfile = \"" + dockerfile + "\"\n",
+			want: []buildInput{
+				{kind: inputDockerfile, path: dockerfile},
+				{kind: inputContext, path: defaultCtx, dir: true},
+			},
+		},
+		{
+			name: "workspace context wins",
+			ws:   "dockerfile = \"" + dockerfile + "\"\nbuild_context = \"" + localCtx + "\"\n",
+			want: []buildInput{
+				{kind: inputDockerfile, path: dockerfile},
+				{kind: inputContext, path: localCtx, dir: true},
+			},
+		},
+		{
+			name: "no Dockerfile ignores the default context",
+			ws:   "",
+		},
+		{
+			name: "workspace image ignores the default context",
+			ws:   "image = \"registry.example.com/ws:1\"\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "config.toml")
+			content := "[defaults]\nbuild_context = \"" + defaultCtx + "\"\n\n[workspaces.default]\npaths = [\"/data/workspace\"]\n" + tt.ws
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.LoadFrom(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws, err := workspace.Resolve(cfg, "default")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := effectiveBuildInputs(cfg, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("effectiveBuildInputs() = %+v\nwant                   %+v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestEffectiveBuildInputsInvalidSource(t *testing.T) {
 	t.Parallel()
 	_, err := effectiveBuildInputs(&config.Config{}, &workspace.Resolved{Dockerfile: "relative/Dockerfile"})

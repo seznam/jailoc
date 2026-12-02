@@ -246,8 +246,15 @@ Defaults applied to all workspaces. A workspace can override or extend them; see
 |-------|------|---------|-------------|
 | `protect_git` | bool | `false` | Make Git hooks and configuration read-only inside the VM, and disable `sudo` and Docker there. See [`protect_git`](#protect_git). |
 | `isolated_build` | bool | `false` | Build the workspace image in a builder VM of its own. |
+| `build_context` | string | (none) | Build context for the `dockerfile` overlay builds of all workspaces. A workspace `build_context` overrides it. |
 
 `protect_git = true` together with `enable_docker = true` is rejected. The protected files, the repositories searched and the failure conditions are in [`protect_git`](#protect_git).
+
+`build_context` details:
+
+- Build context for workspaces with a `dockerfile` but no `build_context` of their own. If neither value is set, the context is the Dockerfile's parent directory (local path) or an empty temporary directory (URL).
+- As with a workspace `build_context`, `~/` refers to the host home directory and relative paths are resolved from the directory where you run `jailoc`. Use an absolute path or `~/` to share the same directory regardless of where you run the command.
+- `[base] dockerfile` builds and images used as is (`image`) don't use it. A workspace `image` ignores it; only a `build_context` set in the same workspace as `image` is a validation error.
 
 `isolated_build` details:
 
@@ -776,12 +783,10 @@ Each workspace is a TOML table under `[workspaces]`, keyed by name. Names must m
 |-------|------|---------|-------------|
 | `paths` | string[] | `[]` | Host directories shared into the VM over virtio-fs at their original absolute paths. See [`paths`](#paths). |
 | `dockerfile` | string | (none) | Local path (`/...`, `~/...`) or HTTP(S) URL to an overlay Dockerfile built on top of the base image. |
-| `build_context` | string | (none) | Build context of the overlay build. |
 | `proxy` | table | `{}` | HTTPS proxy routes: route name to guest port (or `{ port, auth, https_redirect }`), served at `https://<name>.<workspace>.jailoc.local`. See [`proxy`](#proxy). |
 
 - `paths`: the first path is the working directory; with no paths, the working directory is `/home/agent`.
 - `dockerfile`: build failure is fatal. Maximum file size for HTTP sources: 1 MiB. A local Dockerfile is a build input and must stay out of read-write shares; see [Build inputs and read-write shares](image-resolution.md#build-inputs-and-read-write-shares).
-- `build_context`: when empty, the Dockerfile's parent directory (local path) or a temporary directory (URL; a URL Dockerfile without `build_context` reads nothing local). The whole directory is a build input and must stay out of read-write shares. Unused without `dockerfile`; `.dockerignore` does not exempt anything.
 
 ### Overriding fields
 
@@ -791,8 +796,11 @@ Each workspace is a TOML table under `[workspaces]`, keyed by name. Names must m
 | `agent` | string | (inherit) | Coding agent of the workspace. See [Coding agents](#coding-agents). |
 | `agents` | table | `{}` | Settings per coding agent; a set field overrides `[defaults.agents.<name>]`. See [`agents`](#agents). |
 | `image` | string | (none) | Pre-built image used directly, bypassing all build steps. Cannot be combined with `dockerfile` or `build_context`. |
+| `build_context` | string | (inherit) | Build context of the overlay build; wins over `[defaults].build_context`. |
 | `network` | table | `{}` | Same fields as [`[defaults.network]`](#defaultsnetwork); a set field wins. |
 | `desktop` | table | `{}` | Same fields as [`[defaults.desktop]`](#defaultsdesktop); a set field wins, an unset one inherits. |
+
+- `build_context`: wins over `[defaults].build_context`; when neither is set, the Dockerfile's parent directory (local path) or an empty temporary directory (URL). Only the overlay build of the workspace's `dockerfile` uses it. A workspace-level `build_context` cannot be combined with the workspace's `image`. The whole directory is a build input and must stay out of read-write shares; `.dockerignore` does not exempt anything.
 
 Fields with the same meaning as in [`[defaults]`](#defaults); the workspace value wins and the default is inherited. Each takes the type of its `[defaults]` field:
 
@@ -1536,7 +1544,8 @@ A detected native command does not guarantee a visible notification: macOS notif
 
 ### `image`, `dockerfile`, `build_context`
 
-- `image` cannot be combined with `dockerfile` or `build_context`, and must not be whitespace-only.
+- `image` cannot be combined with `dockerfile` or `build_context` in the same workspace, and must not be whitespace-only.
+- `[defaults] build_context` is not checked against `image`: a workspace with `image` ignores it.
 - `dockerfile` accepts absolute paths, `~` paths and `http`/`https` URLs with a non-empty host (`http:///path` is rejected). Relative paths and other schemes are rejected.
 - Build inputs (the local `[base] dockerfile` when the base cascade is used, the local workspace `dockerfile` and the whole `build_context`) must stay out of read-write shares: a workspace does not start when a read-write share of it or of a running workspace exposes one, and does not start when its read-write shares expose the build inputs of any other configured workspace. See [Build inputs and read-write shares](image-resolution.md#build-inputs-and-read-write-shares).
 
