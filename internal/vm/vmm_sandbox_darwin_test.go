@@ -432,6 +432,9 @@ func TestConfinedSpawnerFailsClosed(t *testing.T) {
 	t.Run("runner cannot be executed", func(t *testing.T) {
 		t.Parallel()
 		cfg := f.cfg
+		// Spawn creates the console pipe next to ConsoleLog before it fails:
+		// parallel subtests sharing one log race on the pipe (EEXIST).
+		cfg.ConsoleLog = f.path("state/microvm/not-executable.log")
 		cfg.RunnerPath = f.path("lib/libkrun.dylib") // exists, but is not executable
 		_, err := confinedSpawner{}.Spawn(context.Background(), cfg)
 		if err == nil || !strings.Contains(err.Error(), "exec") {
@@ -442,6 +445,7 @@ func TestConfinedSpawnerFailsClosed(t *testing.T) {
 	t.Run("missing runner", func(t *testing.T) {
 		t.Parallel()
 		cfg := f.cfg
+		cfg.ConsoleLog = f.path("state/microvm/missing-runner.log")
 		cfg.RunnerPath = f.path("no-such-runner")
 		if _, err := (confinedSpawner{}).Spawn(context.Background(), cfg); err == nil {
 			t.Fatal("Spawn succeeded without a runner")
@@ -451,6 +455,7 @@ func TestConfinedSpawnerFailsClosed(t *testing.T) {
 	t.Run("profile cannot be built", func(t *testing.T) {
 		t.Parallel()
 		cfg := f.cfg
+		cfg.ConsoleLog = f.path("state/microvm/bad-profile.log")
 		cfg.VirtioFS = []runner.VirtioFSMount{{Tag: "bad"}} // no host path
 		if _, err := (confinedSpawner{}).Spawn(context.Background(), cfg); err == nil {
 			t.Fatal("Spawn succeeded with an invalid share")
