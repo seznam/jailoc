@@ -3,6 +3,8 @@
 package cmd
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -293,5 +295,25 @@ func TestStageSnapshotsChecksStagedCopy(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Errorf("staged snapshots left after the check failed: %v", entries)
+	}
+	if _, err := os.Stat(filepath.Join(state, snapshotsStagingDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("staging directory left after the check failed: %v", err)
+	}
+
+	// A copy that passes the check is published and the staging directory,
+	// which the guest cannot read, is removed.
+	if err := os.WriteFile(file, []byte("# rules\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binds, err := stageSnapshots(ws, state, snapshots, "")
+	if err != nil {
+		t.Fatalf("stageSnapshots: %v", err)
+	}
+	gen := snapshotGeneration(binds)
+	if got, err := os.ReadFile(filepath.Join(vm.GuestReadOnlyDir(state), snapshotsDir, gen, "0")); err != nil || string(got) != "# rules\n" {
+		t.Errorf("published snapshot = %q, %v; want the checked copy", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, snapshotsStagingDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("staging directory left after publishing: %v", err)
 	}
 }

@@ -1221,6 +1221,8 @@ When `true`, jailoc adds read-only snapshots of the selected agent's host config
 - OpenCode doesn't install the dependencies of local plugins in the read-only directory: plugins listed in `plugin` still install into `~/.cache`, but a local plugin that imports a package needs it installed in the image.
 - The copies inside a persistent state directory (`~/.claude`, `~/.copilot`, `~/.omo`, `~/.pi`, `~/.gemini`) hide what is there in the VM: a skill the agent installs into `~/.claude/skills` is not visible while that directory is copied. When the snapshot is dropped, the empty mount points it left in the state directory are removed at the next start.
 
+<a id="opencode-entries"></a>
+
 **OpenCode entries.** The OpenCode copy holds these entries of `~/.config/opencode`, with everything inside the listed directories except `node_modules`; other files, such as `service.json` and files OpenCode or plugins write, are not copied:
 
 | Kind | Entries |

@@ -189,39 +189,63 @@ func agentConfigSnapshots(h agent.Harness, home string, shares []vm.Share) []sna
 // data directory.
 const snapshotsDir = "snapshots"
 
+// snapshotsStagingDir is the directory in the workspace state directory, not
+// shared with the guest, where a new generation of staged snapshots is
+// copied and checked before it is published.
+const snapshotsStagingDir = "snapshots-staging"
+
 // stageSnapshots copies every snapshot source into a new generation directory
-// of the staged snapshots in the read-only guest data directory, checks the
-// copies of the Git and agent configuration for secrets (see scanStaged) and
-// returns the guest bind list. Generations other than keep, the one the
-// running guest binds, are removed, and so is the new one when the check
-// fails. A new directory per generation keeps the guest from reading stale
-// virtio-fs entries. Every write goes through an os.Root that does not follow
-// links out of the directory.
+// of the staged snapshots, checks the copies of the Git and agent
+// configuration for secrets (see scanStaged) and returns the guest bind
+// list. The generation is built in snapshotsStagingDir, which a running
+// guest cannot read, and moved into the read-only guest data directory only
+// when the check passes; otherwise it is removed. Generations other than
+// keep, the one the running guest binds, are removed. A new directory per
+// generation keeps the guest from reading stale virtio-fs entries. Every
+// write goes through an os.Root that does not follow links out of the
+// directory.
 func stageSnapshots(ws *workspace.Resolved, stateDir string, snapshots []snapshot, keep string) ([]guest.Snapshot, error) {
-	root, err := vm.OpenGuestReadOnly(stateDir)
+	ro, err := vm.OpenGuestReadOnly(stateDir)
 	if err != nil {
 		return nil, fmt.Errorf("workspace %q: %w", ws.Name, err)
 	}
+	_ = ro.Close() // only creates the directory
+	guestRO, err := filepath.Rel(stateDir, vm.GuestReadOnlyDir(stateDir))
+	if err != nil {
+		return nil, fmt.Errorf("workspace %q: %w", ws.Name, err)
+	}
+	root, err := os.OpenRoot(stateDir)
+	if err != nil {
+		return nil, fmt.Errorf("workspace %q: open state directory: %w", ws.Name, err)
+	}
 	defer func() { _ = root.Close() }()
-	if err := root.MkdirAll(snapshotsDir, 0o700); err != nil {
+	published := path.Join(filepath.ToSlash(guestRO), snapshotsDir)
+	if err := root.MkdirAll(published, 0o700); err != nil {
 		return nil, fmt.Errorf("workspace %q: create staged snapshots: %w", ws.Name, err)
 	}
-	entries, err := fs.ReadDir(root.FS(), snapshotsDir)
+	entries, err := fs.ReadDir(root.FS(), published)
 	if err != nil {
 		return nil, fmt.Errorf("workspace %q: read staged snapshots: %w", ws.Name, err)
 	}
 	for _, e := range entries {
 		if e.Name() != keep {
-			if err := root.RemoveAll(path.Join(snapshotsDir, e.Name())); err != nil {
+			if err := root.RemoveAll(path.Join(published, e.Name())); err != nil {
 				return nil, fmt.Errorf("workspace %q: clear staged snapshots: %w", ws.Name, err)
 			}
 		}
 	}
+	if err := root.RemoveAll(snapshotsStagingDir); err != nil {
+		return nil, fmt.Errorf("workspace %q: clear staged snapshots: %w", ws.Name, err)
+	}
 	if len(snapshots) == 0 {
 		return nil, nil
 	}
+	if err := root.Mkdir(snapshotsStagingDir, 0o700); err != nil {
+		return nil, fmt.Errorf("workspace %q: create staged snapshots: %w", ws.Name, err)
+	}
+	defer func() { _ = root.RemoveAll(snapshotsStagingDir) }()
 	gen := strconv.FormatInt(time.Now().UnixNano(), 10)
-	genDir := path.Join(snapshotsDir, gen)
+	genDir := path.Join(snapshotsStagingDir, gen)
 	if err := root.Mkdir(genDir, 0o700); err != nil {
 		return nil, fmt.Errorf("workspace %q: create staged snapshots: %w", ws.Name, err)
 	}
@@ -236,7 +260,6 @@ func stageSnapshots(ws *workspace.Resolved, stateDir string, snapshots []snapsho
 		}); p >= 0 {
 			rel := strings.TrimPrefix(c.Container, binds[p].Target+"/")
 			if err := stageChildSnapshot(root, staged[p], rel, c); err != nil {
-				_ = root.RemoveAll(genDir)
 				return nil, fmt.Errorf("workspace %q: snapshot %q: %w", ws.Name, c.Host, err)
 			}
 			dsts = append(dsts, path.Join(staged[p], rel))
@@ -244,7 +267,6 @@ func stageSnapshots(ws *workspace.Resolved, stateDir string, snapshots []snapsho
 		}
 		dst := path.Join(genDir, strconv.Itoa(i))
 		if err := stageSnapshot(root, c, dst); err != nil {
-			_ = root.RemoveAll(genDir)
 			return nil, fmt.Errorf("workspace %q: snapshot %q: %w", ws.Name, c.Host, err)
 		}
 		staged = append(staged, dst)
@@ -252,8 +274,10 @@ func stageSnapshots(ws *workspace.Resolved, stateDir string, snapshots []snapsho
 		binds = append(binds, guest.Snapshot{Source: path.Join(guest.SnapshotsDir, gen, strconv.Itoa(i)), Target: c.Container})
 	}
 	if err := scanStaged(ws, root.FS(), snapshots, dsts); err != nil {
-		_ = root.RemoveAll(genDir)
 		return nil, err
+	}
+	if err := root.Rename(genDir, path.Join(published, gen)); err != nil {
+		return nil, fmt.Errorf("workspace %q: publish staged snapshots: %w", ws.Name, err)
 	}
 	return binds, nil
 }
