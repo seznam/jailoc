@@ -169,7 +169,7 @@ tail -n 50 ~/.cache/jailoc-vm/workspaces/<workspace>/supervisor.log
 
 ## Processes die or the VM stops when memory runs out
 
-**Symptom:** builds, tests or a language server die without an error of their own, or `jailoc logs` reports `vm stopped: workspace vm stopped: nic-disconnected` while the VM was busy.
+**Symptom:** builds, tests or a language server die without an error of their own, or `jailoc logs` reports `vm stopped: workspace vm stopped: nic-disconnected` while the VM was busy. When the agent session ends with a failure or a lost connection after such kills, jailoc's error names them: `opencode was killed by a signal; the VM ran out of memory and the kernel killed opencode (pid 271, 3072 MiB); raise memory of workspace "myproject" or run fewer memory-hungry jobs at once`.
 
 **Diagnose:** the guest copies each kernel OOM kill to the console log:
 

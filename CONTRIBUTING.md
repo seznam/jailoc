@@ -41,7 +41,7 @@ JAILOC_VM_RUNNER=/path/to/go-microvm-runner JAILOC_VM_LIBDIR=/path/to/lib \
   go test -tags vmintegration -count=1 -timeout 50m ./internal/vmintegration/
 ```
 
-CI runs them on pull requests that touch VM code.
+CI runs them on pull requests that touch VM code, on Linux only: GitHub's macOS runners can't boot nested Hypervisor.framework VMs. On an Apple Silicon Mac, `task test-mac-e2e` builds the runtime from the checkout, runs the Seatbelt confinement tests and the VM integration tests, and writes a report to `build/e2e/<time>/`. Arguments after `--` go to the VM integration run, for example `task test-mac-e2e -- -run TestWorkspaceVM`.
 
 Write tests for every new behavior. Unit tests belong next to the source file they cover (`*_test.go`), use `t.Parallel()`, and follow table-driven style with `t.Run`.
 
