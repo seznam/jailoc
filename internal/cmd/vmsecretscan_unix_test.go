@@ -310,7 +310,8 @@ func TestStageSnapshotsChecksStagedCopy(t *testing.T) {
 		t.Fatalf("stageSnapshots: %v", err)
 	}
 	gen := snapshotGeneration(binds)
-	if got, err := os.ReadFile(filepath.Join(vm.GuestReadOnlyDir(state), snapshotsDir, gen, "0")); err != nil || string(got) != "# rules\n" {
+	got, err := os.ReadFile(filepath.Join(vm.GuestReadOnlyDir(state), snapshotsDir, gen, "0")) //nolint:gosec // G304: test temp path
+	if err != nil || string(got) != "# rules\n" {
 		t.Errorf("published snapshot = %q, %v; want the checked copy", got, err)
 	}
 	if _, err := os.Stat(filepath.Join(state, snapshotsStagingDir)); !errors.Is(err, fs.ErrNotExist) {
