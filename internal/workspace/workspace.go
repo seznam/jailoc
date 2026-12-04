@@ -36,19 +36,23 @@ type Resolved struct {
 	AgentArgs []string
 	// AgentProfile is where Agent keeps its state: nil per workspace, see
 	// config.Profile otherwise.
-	AgentProfile      *config.Profile
-	Mounts            []string
-	Snapshots         []string // read-only snapshots (host:container:ro)
-	Port              int
-	AllowedHosts      []string
-	AllowedNetworks   []string
-	BuildContext      string
-	Dockerfile        string
-	Image             string
-	Env               []string
-	SSHAuthSock       bool
-	GPGAgent          bool
-	GitConfig         bool
+	AgentProfile    *config.Profile
+	Mounts          []string
+	Snapshots       []string // read-only snapshots (host:container:ro)
+	Port            int
+	AllowedHosts    []string
+	AllowedNetworks []string
+	BuildContext    string
+	Dockerfile      string
+	Image           string
+	Env             []string
+	SSHAuthSock     bool
+	GPGAgent        bool
+	GitConfig       bool
+	// GitConfigKeys are the git_config_keys patterns of the Git variables
+	// git_config copies: the workspace's list, else the defaults' list, else
+	// config.DefaultGitConfigKeys.
+	GitConfigKeys     []string
 	ImportAgentConfig bool
 	Secrets           []ResolvedSecret
 	CPU               float64
@@ -259,6 +263,13 @@ func Resolve(cfg *config.Config, name string) (*Resolved, error) {
 		DNSBlockedZones:   ws.Network.Get().DNSBlockedZones,
 		CABundle:          caBundleWithDefault(cfg.Defaults.CABundle, ws.CABundle),
 	}
+	r.GitConfigKeys = config.DefaultGitConfigKeys
+	for _, keys := range [][]string{ws.GitConfigKeys, cfg.Defaults.GitConfigKeys} {
+		if keys != nil {
+			r.GitConfigKeys = keys
+			break
+		}
+	}
 	if r.DNSBlockedZones == nil {
 		r.DNSBlockedZones = cfg.Defaults.Network.Get().DNSBlockedZones
 	}
@@ -317,6 +328,12 @@ func resolveAgent(cfg *config.Config, ws config.Workspace) (agent.Harness, confi
 		if settings.Args == nil {
 			settings.Args = t.Args
 		}
+		if settings.ImportConfig == nil {
+			settings.ImportConfig = t.ImportConfig
+		}
+		if settings.ImportConfigExtra == nil {
+			settings.ImportConfigExtra = t.ImportConfigExtra
+		}
 		if settings.DefaultArgs == nil {
 			settings.DefaultArgs = t.DefaultArgs
 		}
@@ -329,6 +346,10 @@ func resolveAgent(cfg *config.Config, ws config.Workspace) (agent.Harness, confi
 	h.Version = cmp.Or(settings.Version, h.Version)
 	if settings.DefaultArgs != nil {
 		h.DefaultArgs = slices.Clone(settings.DefaultArgs)
+	}
+	h, err := h.WithImportConfig(settings.ImportConfig, settings.ImportConfigExtra)
+	if err != nil {
+		return agent.Harness{}, config.AgentSettings{}, fmt.Errorf("agents.%s: %w", name, err)
 	}
 	return h, settings, nil
 }

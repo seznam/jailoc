@@ -71,8 +71,8 @@ func reloadVMLocked(ctx context.Context, cfg *config.Config, ws *workspace.Resol
 	}
 	binds := running.Guest.Snapshots
 	if snapshotsReloadable(running) {
-		if binds, err = stageSnapshots(stateDir, snapshots, snapshotGeneration(running.Guest.Snapshots)); err != nil {
-			return fmt.Errorf("workspace %q: %w", ws.Name, err)
+		if binds, err = stageSnapshots(ws, stateDir, snapshots, snapshotGeneration(running.Guest.Snapshots)); err != nil {
+			return err
 		}
 	}
 

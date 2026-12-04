@@ -1783,6 +1783,83 @@ func TestResolveAgent(t *testing.T) {
 	}
 }
 
+func TestResolveAllowlists(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{
+		Defaults: config.Defaults{
+			GitConfigKeys: []string{"user.*"},
+			Agents: map[string]config.AgentSettings{
+				"claude": {ImportConfig: []string{"~/.claude/CLAUDE.md"}},
+				"opus":   {From: "claude"},
+			},
+		},
+		Workspaces: map[string]config.Workspace{
+			"inherit": {Agent: "claude"},
+			"replace": {Agent: "claude", GitConfigKeys: []string{"alias.*"}, Agents: map[string]config.AgentSettings{
+				"claude": {ImportConfig: []string{"~/.claude/skills", "~/.claude/agents"}},
+			}},
+			"none": {Agent: "claude", GitConfigKeys: []string{}, Agents: map[string]config.AgentSettings{
+				"claude": {ImportConfig: []string{}},
+			}},
+			"derived":  {Agent: "opus"},
+			"built-in": {Agent: "opencode"},
+			"extra": {Agent: "claude", Agents: map[string]config.AgentSettings{
+				"claude": {ImportConfigExtra: []string{"~/.claude/skills/go"}},
+			}},
+		},
+	}
+	builtinOpenCode, _ := agent.Lookup("opencode")
+
+	tests := []struct {
+		name     string
+		wantKeys []string
+		wantCF   []agent.ConfigFile
+	}{
+		{"inherit", []string{"user.*"}, []agent.ConfigFile{{Path: ".claude/CLAUDE.md"}}},
+		{"replace", []string{"alias.*"}, []agent.ConfigFile{{Path: ".claude/agents"}, {Path: ".claude/skills"}}},
+		{"none", []string{}, nil},
+		{"derived", []string{"user.*"}, []agent.ConfigFile{{Path: ".claude/CLAUDE.md"}}},
+		{"built-in", []string{"user.*"}, builtinOpenCode.ConfigFiles},
+		{"extra", []string{"user.*"}, []agent.ConfigFile{{Path: ".claude/CLAUDE.md"}, {Path: ".claude/skills", Include: []string{"go"}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			resolved, err := workspace.Resolve(cfg, tt.name)
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			if !reflect.DeepEqual(resolved.GitConfigKeys, tt.wantKeys) {
+				t.Fatalf("GitConfigKeys = %#v, want %#v", resolved.GitConfigKeys, tt.wantKeys)
+			}
+			if len(resolved.Agent.ConfigFiles) != len(tt.wantCF) {
+				t.Fatalf("ConfigFiles = %#v, want %#v", resolved.Agent.ConfigFiles, tt.wantCF)
+			}
+			for i, cf := range resolved.Agent.ConfigFiles {
+				if cf.Path != tt.wantCF[i].Path || !reflect.DeepEqual(cf.Include, tt.wantCF[i].Include) {
+					t.Fatalf("ConfigFiles = %#v, want %#v", resolved.Agent.ConfigFiles, tt.wantCF)
+				}
+			}
+		})
+	}
+
+	defaults, err := workspace.Resolve(&config.Config{Workspaces: map[string]config.Workspace{"x": {}}}, "x")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if !reflect.DeepEqual(defaults.GitConfigKeys, config.DefaultGitConfigKeys) {
+		t.Fatalf("GitConfigKeys = %#v, want the built-in list", defaults.GitConfigKeys)
+	}
+
+	bad := &config.Config{Workspaces: map[string]config.Workspace{"x": {Agent: "claude", Agents: map[string]config.AgentSettings{
+		"claude": {ImportConfig: []string{"~/.gitconfig"}},
+	}}}}
+	if _, err := workspace.Resolve(bad, "x"); err == nil || !strings.Contains(err.Error(), `agents.claude: import_config: "~/.gitconfig" is not part`) {
+		t.Fatalf("Resolve import_config error = %v", err)
+	}
+}
+
 func TestResolveAgentMountsAndProfile(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{

@@ -4284,6 +4284,7 @@ paths = ["/data/cleared"]
 
 [workspaces.cleared.agents.claude]
 args = []
+import_config_extra = []
 
 [workspaces.inherited]
 paths = ["/data/inherited"]
@@ -4307,6 +4308,9 @@ install = false
 	}
 	if args := second.Workspaces["cleared"].Agents["claude"].Args; args == nil || len(args) != 0 {
 		t.Errorf("cleared args = %#v, want an explicitly empty list", args)
+	}
+	if extra := second.Workspaces["cleared"].Agents["claude"].ImportConfigExtra; extra == nil || len(extra) != 0 {
+		t.Errorf("cleared import_config_extra = %#v, want an explicitly empty list", extra)
 	}
 	if args := second.Workspaces["inherited"].Agents["claude"].Args; args != nil {
 		t.Errorf("inherited args = %#v, want nil (inherit defaults)", args)
