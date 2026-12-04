@@ -46,12 +46,16 @@ type snapshot struct {
 	exclude []string
 	extra   map[string][]byte
 	scan    scanKind
+	// via is the host path of the agent configuration file that names the
+	// snapshot's file (see agentReferenceSnapshots), or "".
+	via string
 }
 
 // vmSnapshots returns the workspace snapshots: the Git configuration
 // (git_config, see gitConfigSnapshots), known_hosts (ssh_auth_sock) and the
-// agent configuration (import_agent_config, see agentConfigSnapshots) as default
-// snapshots, overridden by configured snapshots. stageSnapshots checks the
+// agent configuration (import_agent_config, see agentConfigSnapshots) with
+// the files it names (see agentReferenceSnapshots) as default snapshots,
+// overridden by configured snapshots. stageSnapshots checks the
 // copies of the Git and agent configuration for secrets.
 func vmSnapshots(ws *workspace.Resolved, shares []vm.Share) ([]snapshot, error) {
 	var defaults []snapshot
@@ -68,6 +72,15 @@ func vmSnapshots(ws *workspace.Resolved, shares []vm.Share) ([]snapshot, error) 
 	}
 	if ws.ImportAgentConfig && homeErr == nil {
 		defaults = append(defaults, agentConfigSnapshots(ws.Agent, home, shares)...)
+		taken := make(map[string]bool, len(defaults))
+		for _, d := range defaults {
+			taken[d.Container] = true
+		}
+		refs := agentReferenceSnapshots(ws.Agent, home, shares, taken, func(format string, args ...any) {
+			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "warning: workspace %q: import_agent_config: "+format+"\n", append([]any{ws.Name}, args...)...)
+		})
+		printReferences(ws.Name, home, refs)
+		defaults = append(defaults, refs...)
 	}
 	specs := make([]string, 0, len(defaults))
 	byDest := make(map[string]snapshot, len(defaults))

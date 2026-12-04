@@ -497,7 +497,7 @@ func TestAgentConfigSnapshotsImportConfig(t *testing.T) {
 			}
 
 			first := h.ConfigFiles[0].Path
-			narrow, err := h.WithImportConfig([]string{"~/" + first})
+			narrow, err := h.WithImportConfig([]string{"~/" + first}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

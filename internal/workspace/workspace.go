@@ -331,6 +331,9 @@ func resolveAgent(cfg *config.Config, ws config.Workspace) (agent.Harness, confi
 		if settings.ImportConfig == nil {
 			settings.ImportConfig = t.ImportConfig
 		}
+		if settings.ImportConfigExtra == nil {
+			settings.ImportConfigExtra = t.ImportConfigExtra
+		}
 		if settings.DefaultArgs == nil {
 			settings.DefaultArgs = t.DefaultArgs
 		}
@@ -344,7 +347,7 @@ func resolveAgent(cfg *config.Config, ws config.Workspace) (agent.Harness, confi
 	if settings.DefaultArgs != nil {
 		h.DefaultArgs = slices.Clone(settings.DefaultArgs)
 	}
-	h, err := h.WithImportConfig(settings.ImportConfig)
+	h, err := h.WithImportConfig(settings.ImportConfig, settings.ImportConfigExtra)
 	if err != nil {
 		return agent.Harness{}, config.AgentSettings{}, fmt.Errorf("agents.%s: %w", name, err)
 	}

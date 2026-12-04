@@ -110,6 +110,11 @@ func TestValidateAllowlists(t *testing.T) {
 			}}},
 			wantErr: `agents.opus: import_config: "~/.config/opencode" is not part of the configuration`,
 		},
+		{
+			name:    "import_config_extra outside the harness configuration",
+			cfg:     Config{Workspaces: map[string]Workspace{"w": {Agents: map[string]AgentSettings{"opencode": {ImportConfigExtra: []string{"~/.local/share/opencode/auth.json"}}}}}},
+			wantErr: `agents.opencode: import_config_extra: "~/.local/share/opencode/auth.json" is not part of the configuration`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

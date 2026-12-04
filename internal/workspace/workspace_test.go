@@ -1804,6 +1804,9 @@ func TestResolveAllowlists(t *testing.T) {
 			}},
 			"derived":  {Agent: "opus"},
 			"built-in": {Agent: "opencode"},
+			"extra": {Agent: "claude", Agents: map[string]config.AgentSettings{
+				"claude": {ImportConfigExtra: []string{"~/.claude/skills/go"}},
+			}},
 		},
 	}
 	builtinOpenCode, _ := agent.Lookup("opencode")
@@ -1818,6 +1821,7 @@ func TestResolveAllowlists(t *testing.T) {
 		{"none", []string{}, nil},
 		{"derived", []string{"user.*"}, []agent.ConfigFile{{Path: ".claude/CLAUDE.md"}}},
 		{"built-in", []string{"user.*"}, builtinOpenCode.ConfigFiles},
+		{"extra", []string{"user.*"}, []agent.ConfigFile{{Path: ".claude/CLAUDE.md"}, {Path: ".claude/skills", Include: []string{"go"}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

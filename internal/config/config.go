@@ -386,6 +386,10 @@ type AgentSettings struct {
 	// harness's configuration files. Unset copies the built-in list; an empty
 	// list, kept when the configuration is written back, copies nothing.
 	ImportConfig []string `toml:"import_config"`
+	// ImportConfigExtra are entries in the form of ImportConfig that
+	// import_agent_config copies in addition to ImportConfig, or to the
+	// built-in list when ImportConfig is unset.
+	ImportConfigExtra []string `toml:"import_config_extra,omitempty"`
 	// Profile selects where the harness keeps its state. Unset keeps it per
 	// workspace; a custom agent does not inherit it from its From.
 	Profile *Profile `toml:"profile,omitempty"`
@@ -1806,7 +1810,7 @@ func validateAgent(name string, agents, inherited map[string]AgentSettings, extr
 		if err := validateAgentMounts(s.Mounts, extraCfgPaths...); err != nil {
 			return fmt.Errorf("agents.%s: %w", key, err)
 		}
-		if _, err := h.WithImportConfig(s.ImportConfig); err != nil {
+		if _, err := h.WithImportConfig(s.ImportConfig, s.ImportConfigExtra); err != nil {
 			return fmt.Errorf("agents.%s: %w", key, err)
 		}
 	}

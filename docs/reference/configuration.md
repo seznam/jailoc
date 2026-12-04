@@ -941,6 +941,7 @@ Settings per agent live in `[defaults.agents.<name>]` and `[workspaces.<ws>.agen
 | `args` | string[] | `[]` | Arguments appended to every session command line, after `default_args`. |
 | `mounts` | string[] | `[]` | Mounts added while the agent is selected. See [Agent mounts](#agent-mounts). |
 | `import_config` | string[] | (built-in) | Host configuration that [`import_agent_config`](#import_agent_config) copies, written `~/...`. Unset: the built-in list of the agent. |
+| `import_config_extra` | string[] | `[]` | Entries copied in addition to `import_config`, or to the built-in list when `import_config` is unset. |
 | `profile` | `false` or string | (unset) | Where the agent's persistent home directories live. See [Agent profiles](#agent-profiles). |
 
 Field notes:
@@ -952,6 +953,7 @@ Field notes:
 - A change to `default_args` or `args` applies to sessions started afterwards (new, resumed or continued). A running attached session keeps its arguments. Neither needs `jailoc restart` or `jailoc reload`.
 - `mounts`: same syntax and validation as [`mounts`](#mounts). An empty host (`":/home/agent/.agents"`) removes a mount added by the agent or an earlier table.
 - `import_config`: each entry names a path of the agent's built-in list, such as `~/.claude/skills`, or a path inside one, such as `~/.config/opencode/skills`. A directory brings everything inside it. `*`, `?` and `[...]` match within one path element: `~/.claude/*.md`. An entry outside the built-in list, such as `~/.ssh/id_ed25519`, is rejected. A set list replaces the built-in one; `[]` copies nothing.
+- `import_config_extra`: entries as in `import_config`, such as `~/.config/opencode/dcp.jsonc` for a plugin's configuration. Like `import_config`, a workspace list replaces the `[defaults]` list.
 - `profile` values: unset means per workspace; `false` means per workspace, emptied on every VM start; a name selects the shared profile `~/.local/share/jailoc/profiles/<name>`.
 
 ```toml
@@ -1174,6 +1176,26 @@ The files of the variables other than `include.path` and `includeIf.<condition>.
 - values of the path variables above that lie under the host home directory become `~/...`;
 - `includeIf "gitdir:~/..."` and `includeIf "gitdir/i:~/..."` conditions use the host home directory, which workspace paths keep inside the VM.
 
+<a id="named-files"></a>
+
+**Named files.** jailoc also copies the files that the copied configuration names, so instructions, prompts and hook scripts kept outside the list reach the VM:
+
+| Agent | Names files in |
+|-------|----------------|
+| `opencode`, `opencode2`, `opencode1` | `instructions` entries of `opencode.json` and `opencode.jsonc`, globs with `**` included; `{file:...}` in `prompt` and `template` values |
+| `opencode1`, `omo` | `file://` URIs in `prompt` and `prompt_append` values of `~/.omo/omo.jsonc` and `~/.omo/omo.json` |
+| `claude` | `@path` imports in `CLAUDE.md` and `~/.claude/rules`, up to four imports deep; paths in the `hooks` and `fileSuggestion` commands of `settings.json` |
+| `copilot` | paths in the `bash`, `powershell` and `command` values of the hook files in `~/.copilot/hooks` |
+| `agy` | `@path` imports in `GEMINI.md` that stay in `~/.gemini`, up to five imports deep |
+| `pi` | none |
+
+- A path is written `~/...`, `$HOME/...` (commands), absolute, or relative to the file that names it. URLs, paths in code spans and code blocks, and Claude Code imports inside HTML comments are skipped.
+- Only regular files under the home directory are copied, each to the same path under `/home/agent`. The agent resolves a path written `~/...` or relative to its file in the VM; an absolute host path, such as `/Users/me/notes.md`, does not exist there.
+- jailoc never copies `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.docker`, `~/.kube`, `~/.config/gh`, `~/.git-credentials`, `~/.config/git/credentials`, `~/.netrc`, `~/.claude.json`, `~/.claude/.credentials.json`, `~/.local/share/opencode/auth.json` or `~/.pi/agent/auth.json`, or a link to them; it prints a warning instead.
+- Other keys are not followed, such as `apiKey` or `"{file:~/.secrets/key}"` outside a prompt, `apiKeyHelper` and `statusLine` of Claude Code, and the `settings.json` of `pi`.
+- A file is followed only when the agent configuration that names it is copied; `import_config` leaves out both.
+- jailoc prints the files it copies this way at each start, grouped by the file that names them, and copies at most 256 of them.
+
 **Overriding.** Each copy is a default snapshot: a [`snapshots`](#snapshots) entry with the same destination replaces it, an entry with an empty host removes it, and a directory snapshot that contains its destination replaces it.
 
 #### Copied Git variables
@@ -1207,14 +1229,15 @@ When `true`, jailoc adds read-only snapshots of the selected agent's host config
 |-------|------------|
 | `opencode`, `opencode2` | the [OpenCode entries](#opencode-entries) of `~/.config/opencode` |
 | `opencode1` | the [OpenCode entries](#opencode-entries) of `~/.config/opencode`; `~/.omo/omo.jsonc`, `~/.omo/omo.json` |
-| `claude` | `~/.claude/CLAUDE.md`, `~/.claude/RTK.md`, `~/.claude/settings.json`, `~/.claude/agents`, `~/.claude/commands`, `~/.claude/hooks`, `~/.claude/skills`, `~/.claude/output-styles` |
-| `copilot` | `~/.copilot/copilot-instructions.md`, `~/.copilot/agents`, `~/.copilot/hooks`, `~/.copilot/skills`, `~/.copilot/mcp-config.json` |
+| `claude` | `~/.claude/CLAUDE.md`, `~/.claude/RTK.md`, `~/.claude/settings.json`, `~/.claude/agents`, `~/.claude/commands`, `~/.claude/hooks`, `~/.claude/skills`, `~/.claude/output-styles`, `~/.claude/rules` |
+| `copilot` | `~/.copilot/copilot-instructions.md`, `~/.copilot/instructions`, `~/.copilot/agents`, `~/.copilot/hooks`, `~/.copilot/skills`, `~/.copilot/mcp-config.json` |
 | `agy` | `~/.gemini/GEMINI.md` |
 | `omo` | `~/.omo/omo.jsonc`, `~/.omo/omo.json` |
 | `pi` | `~/.pi/agent/AGENTS.md`, `~/.pi/agent/SYSTEM.md`, `~/.pi/agent/APPEND_SYSTEM.md`, `~/.pi/agent/models.json`, `~/.pi/agent/keybindings.json`, `~/.pi/agent/mcp.json`, `~/.pi/agent/extensions`, `~/.pi/agent/skills`, `~/.pi/agent/prompts`, `~/.pi/agent/themes` |
 
 - Missing sources are skipped. A directory is copied with everything inside it, except as noted for OpenCode.
-- The agent's [`import_config`](#agents) narrows the list to the entries it names.
+- The agent's [`import_config`](#agents) narrows the list to the entries it names, and its `import_config_extra` adds entries to it.
+- Files that the copied configuration names are copied too, see [Named files](#named-files).
 - Logins, sessions and the agents' own `config.json` and `settings.json` of `copilot`, and `settings.json` and `auth.json` of `pi`, stay in the persistent state directory.
 - The OpenCode copy gets the `.gitignore` OpenCode would write (unless the host directory has one).
 - The OpenCode 2 copy includes `service.json` with `{"disabled":true}` so CLI commands run without `--standalone` (such as `opencode debug config`) use a private server instead of failing on the read-only directory.
@@ -1235,7 +1258,7 @@ When `true`, jailoc adds read-only snapshots of the selected agent's host config
 
 ### Secret check
 
-At `jailoc up`, `jailoc reload`, `jailoc restart` and every command that starts the VM, jailoc checks the copies that [`git_config`](#git_config) and [`import_agent_config`](#import_agent_config) make, so a host file that changes during the start cannot bypass the check. When it finds a secret, the command fails and jailoc deletes the copies before the VM sees them. The error lists each finding as `file:line` with what was found, never the value, followed by the ways to fix it.
+At `jailoc up`, `jailoc reload`, `jailoc restart` and every command that starts the VM, jailoc checks the copies that [`git_config`](#git_config) and [`import_agent_config`](#import_agent_config) make, including the [named files](#named-files), so a host file that changes during the start cannot bypass the check. When it finds a secret, the command fails and jailoc deletes the copies before the VM sees them. The error lists each finding as `file:line` with what was found, never the value, followed by the ways to fix it. A finding in a named file also tells which file names it.
 
 | Finding | Files |
 |---------|-------|
@@ -1252,7 +1275,7 @@ At `jailoc up`, `jailoc reload`, `jailoc restart` and every command that starts 
 To fix a finding, use one of the following:
 
 - Keep the secret out of the file: define it as a [secret](#secrets), such as `[workspaces.<ws>.secrets.env.API_KEY]` with `from_env`, `from_file` or `from_command`, and reference it from the file, such as `"apiKey": "{env:API_KEY}"` in OpenCode.
-- Leave the file out with the agent's `import_config`, or the variable with `git_config_keys`.
+- Leave the file out with the agent's `import_config`, or the variable with `git_config_keys`. For a named file, remove the reference from the file that names it.
 - Copy the file anyway with a [`snapshots`](#snapshots) entry for its path, such as `snapshots = ["~/.config/opencode/opencode.json:~/.config/opencode/opencode.json"]`, when the value is not a secret.
 - Turn the copy off with `import_agent_config = false` or `git_config = false`.
 

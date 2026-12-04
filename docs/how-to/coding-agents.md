@@ -101,6 +101,15 @@ import_config = ["~/.config/opencode/AGENTS.md", "~/.config/opencode/skills"]
 import_config = ["~/.claude/*.md", "~/.claude/skills"]
 ```
 
+To copy a file the list leaves out, such as a plugin's configuration, add it with `import_config_extra`, which keeps the rest of the list:
+
+```toml
+[defaults.agents.opencode]
+import_config_extra = ["~/.config/opencode/dcp.jsonc"]
+```
+
+Files that the copied configuration names are copied without an entry: OpenCode `instructions` and `{file:...}` prompts, Claude Code and Antigravity CLI `@path` imports, OmO `file://` prompts and the scripts of Claude Code and Copilot CLI hooks. `jailoc up` prints them. Write those paths as `~/...` or relative to the file, so the agent finds them in the VM. [Named files](../reference/configuration.md#named-files) lists what jailoc follows.
+
 Leave out one copy with an empty-host snapshot, or all of them with `import_agent_config`:
 
 ```toml
@@ -124,7 +133,7 @@ from_command = ["pass", "show", "anthropic"]
 { "provider": { "anthropic": { "options": { "apiKey": "{env:ANTHROPIC_API_KEY}" } } } }
 ```
 
-Instead, you can leave the file out with `import_config`, or copy it anyway with a [`snapshots`](../reference/configuration.md#snapshots) entry, which jailoc does not check, when the value is not a secret. [Secret check](../reference/configuration.md#secret-check) lists what counts as a secret.
+When jailoc copies the file because another file names it, the finding says which, and you can remove the reference there. Instead, you can leave the file out with `import_config`, or copy it anyway with a [`snapshots`](../reference/configuration.md#snapshots) entry, which jailoc does not check, when the value is not a secret. [Secret check](../reference/configuration.md#secret-check) lists what counts as a secret.
 
 ## Let the agent change the host configuration
 

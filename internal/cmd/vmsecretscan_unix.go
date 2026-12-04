@@ -56,6 +56,9 @@ type secretFinding struct {
 	// section and key name the Git variable on the line of a Git
 	// configuration finding.
 	section, key string
+	// via is the agent configuration file that names the file, when the
+	// agent configuration does not copy it itself.
+	via string
 }
 
 // scanStaged checks the staged copies of the Git and agent configuration
@@ -79,6 +82,9 @@ func scanStaged(ws *workspace.Resolved, fsys fs.FS, snapshots []snapshot, dsts [
 		f, err := scanTree(fsys, dsts[i], s, replaced)
 		if err != nil {
 			return fmt.Errorf("workspace %q: check %s for secrets: %w", ws.Name, s.Host, err)
+		}
+		for j := range f {
+			f[j].via = s.via
 		}
 		findings = append(findings, f...)
 	}
@@ -379,13 +385,17 @@ var tokenRules = []tokenRule{
 func secretsFoundError(ws *workspace.Resolved, home string, findings []secretFinding) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "workspace %q: the host configuration that jailoc copies into the VM holds what looks like secrets, so jailoc did not copy it:\n", ws.Name)
-	agentFound, gitFound := false, false
+	agentFound, gitFound, viaFound := false, false, false
 	for _, f := range findings {
 		loc := displayHome(f.file, home)
 		if f.line > 0 {
 			loc += ":" + strconv.Itoa(f.line)
 		}
 		fmt.Fprintf(&b, "  %s: %s\n", loc, f.what)
+		if f.via != "" {
+			fmt.Fprintf(&b, "    (copied because %s names it)\n", displayHome(f.via, home))
+			viaFound = true
+		}
 		agentFound = agentFound || !f.git
 		gitFound = gitFound || f.git
 	}
@@ -400,6 +410,10 @@ func secretsFoundError(ws *workspace.Resolved, home string, findings []secretFin
 		if keep := importConfigWithout(ws, home, findings); len(keep) > 0 {
 			fmt.Fprintf(&b, "  - Leave the files out: list the configuration to copy with import_config; without them it is\n")
 			fmt.Fprintf(&b, "        [%s.agents.%s]\n        import_config = %s\n", table, name, tomlList(keep))
+		}
+		if viaFound {
+			fmt.Fprintf(&b, "  - Stop naming a file: remove the reference from the file that names it, such as an instructions\n")
+			fmt.Fprintf(&b, "    entry, a {file:...} prompt, an @path import or a hook command, or leave that file out with import_config.\n")
 		}
 		fmt.Fprintf(&b, "  - Stop importing the agent configuration: set import_agent_config = false in [%s].\n", table)
 		if file := firstAgentFinding(findings, home); file != "" {

@@ -198,6 +198,10 @@ type Harness struct {
 	// ConfigFiles are the agent's host configuration files that jailoc
 	// copies read-only into the guest (import_agent_config).
 	ConfigFiles []ConfigFile
+	// References are the configuration files, among ConfigFiles, that name
+	// other files the agent reads or runs; import_agent_config copies those
+	// too.
+	References []Reference
 	// TUIPlugin is how the agent loads the jailoc TUI plugin.
 	TUIPlugin TUIPlugin
 	// ConfigDir is the guest path of the agent's configuration directory and
@@ -233,6 +237,19 @@ var sharedMounts = []string{"~/.agents:/home/agent/.agents:ro"}
 var omoConfig = []ConfigFile{
 	{Path: ".omo/omo.jsonc"},
 	{Path: ".omo/omo.json"},
+}
+
+// omoReferences are the files of omoConfig with file:// prompts.
+var omoReferences = []Reference{
+	{Path: ".omo/omo.jsonc", Kind: OmOPromptFiles},
+	{Path: ".omo/omo.json", Kind: OmOPromptFiles},
+}
+
+// openCodeReferences are the OpenCode configuration files whose
+// instructions and {file:} prompts name other files.
+var openCodeReferences = []Reference{
+	{Path: ".config/opencode/opencode.json", Kind: OpenCodeInstructions},
+	{Path: ".config/opencode/opencode.jsonc", Kind: OpenCodeInstructions},
 }
 
 // openCodeConfigInclude are the entries of the OpenCode configuration
@@ -397,6 +414,7 @@ var harnesses = []Harness{
 			{Name: "opencode1-omo", Path: "/home/agent/.omo"},
 		},
 		ConfigFiles:       openCode1Config,
+		References:        append(slices.Clone(openCodeReferences), omoReferences...),
 		TUIPlugin:         OpenCode1TUI,
 		ConfigDir:         openCodeConfigDir,
 		ConfigGitignore:   openCodeConfigGitignore,
@@ -427,6 +445,7 @@ var harnesses = []Harness{
 			{Name: "opencode2-state", Path: "/home/agent/.local/state/opencode"},
 		},
 		ConfigFiles:       openCode2Config,
+		References:        openCodeReferences,
 		TUIPlugin:         OpenCode2TUI,
 		ConfigDir:         openCodeConfigDir,
 		ConfigGitignore:   openCodeConfigGitignore,
@@ -465,6 +484,12 @@ var harnesses = []Harness{
 			{Path: ".claude/hooks"},
 			{Path: ".claude/skills"},
 			{Path: ".claude/output-styles"},
+			{Path: ".claude/rules"},
+		},
+		References: []Reference{
+			{Path: ".claude/CLAUDE.md", Kind: ClaudeImports},
+			{Path: ".claude/rules", Kind: ClaudeImports},
+			{Path: ".claude/settings.json", Kind: ClaudeCommands},
 		},
 		TUIPlugin: ClaudeStatusLine,
 		Endpoints: []string{"api.anthropic.com", "claude.ai", "console.anthropic.com", "platform.claude.com"},
@@ -485,13 +510,15 @@ var harnesses = []Harness{
 		// storeTokenPlaintext in settings.json.
 		ConfigFiles: []ConfigFile{
 			{Path: ".copilot/copilot-instructions.md"},
+			{Path: ".copilot/instructions"},
 			{Path: ".copilot/agents"},
 			{Path: ".copilot/hooks"},
 			{Path: ".copilot/skills"},
 			{Path: ".copilot/mcp-config.json"},
 		},
-		TUIPlugin: CopilotStatusLine,
-		Endpoints: []string{"api.github.com", "github.com", "api.githubcopilot.com", "*.githubcopilot.com", "copilot-proxy.githubusercontent.com"},
+		References: []Reference{{Path: ".copilot/hooks", Kind: CopilotHookCommands}},
+		TUIPlugin:  CopilotStatusLine,
+		Endpoints:  []string{"api.github.com", "github.com", "api.githubcopilot.com", "*.githubcopilot.com", "copilot-proxy.githubusercontent.com"},
 	},
 	{
 		Name:        "omo",
@@ -513,6 +540,7 @@ var harnesses = []Harness{
 		// virtio-fs shares.
 		TmpfsDirs:         []string{"/home/agent/.omo/agent/rpc"},
 		ConfigFiles:       omoConfig,
+		References:        omoReferences,
 		TUIPlugin:         PiExtension,
 		Endpoints:         providerEndpoints(llmProviders),
 		ExplicitEndpoints: true,
@@ -578,6 +606,7 @@ var harnesses = []Harness{
 		// the global instructions are copied from the host.
 		State:       []StateDir{{Name: "antigravity", Path: "/home/agent/.gemini"}},
 		ConfigFiles: []ConfigFile{{Path: ".gemini/GEMINI.md"}},
+		References:  []Reference{{Path: ".gemini/GEMINI.md", Kind: GeminiImports}},
 		TUIPlugin:   AgyStatusLine,
 		Endpoints:   []string{"generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "accounts.google.com"},
 	},
