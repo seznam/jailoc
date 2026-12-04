@@ -361,7 +361,7 @@ func TestCABundleMaterializationPrecedesGeneratedWrites(t *testing.T) {
 		file       string
 		laterCalls []string
 	}{
-		{file: "vmflow_unix.go", laterCalls: []string{"writeAgentFiles", "vmShares"}},
+		{file: "vmflow_unix.go", laterCalls: []string{"writeAgentFiles"}},
 		{file: "vmreload_unix.go", laterCalls: []string{"writeAgentFiles", "vmReloadShares"}},
 	}
 

@@ -97,6 +97,20 @@ func runUpVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved) (e
 	if err := validateSecretSources(ws); err != nil {
 		return fmt.Errorf("validate secrets for workspace %q: %w", ws.Name, err)
 	}
+	shares, err := vmShares(ws)
+	if err != nil {
+		return err
+	}
+	// Before the build reads its inputs; repeated under the admission lock
+	// at boot. The start lock is held until the VM runs or the start fails;
+	// the detached supervisor inherits it and keeps it until it is ready.
+	startLock, err := admitVM(ctx, cfg, ws, shares)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = startLock.Close() }()
+	// Written under the start lock: a purge holds it too, so it cannot
+	// delete these files between their creation and the boot that needs them.
 	// Snapshotted once: the guest copy, image builds, the builder VM and
 	// the recorded spec all see the same bundle.
 	buildCA, err := prepareCABundle(ws)
@@ -110,18 +124,6 @@ func runUpVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved) (e
 	if err := writeAgentFiles(ws, cacheDir); err != nil {
 		return err
 	}
-	shares, err := vmShares(ws)
-	if err != nil {
-		return err
-	}
-	// Before the build reads its inputs; repeated under the admission lock
-	// at boot. The start lock is held until the VM runs or the start fails;
-	// the detached supervisor inherits it and keeps it until it is ready.
-	startLock, err := admitVM(ctx, cfg, ws, shares)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = startLock.Close() }()
 	if err := claimProfile(ws); err != nil {
 		return fmt.Errorf("workspace %q: %w", ws.Name, err)
 	}
@@ -1087,7 +1089,8 @@ func shellJoin(args []string) string {
 }
 
 // downVM stops the workspace VM; purge also deletes its state, persistent
-// home directories and isolated builder.
+// home directories, isolated builder and the files jailoc generated for it in
+// the cache and configuration directories.
 func downVM(ctx context.Context, ws *workspace.Resolved, purge bool) error {
 	stateDir := vmStateDir(ws.Name)
 	if purge {
@@ -1130,7 +1133,10 @@ func downVM(ctx context.Context, ws *workspace.Resolved, purge bool) error {
 		purgeErr := purgeWorkspaceSecretCache(ctx, ws)
 		purgeWorkspaceAgentStateVersions(stateDir)
 		if err := vm.RemoveTree(stateDir); err != nil {
-			return errors.Join(purgeErr, fmt.Errorf("delete vm state: %w", err))
+			return errors.Join(purgeErr, fmt.Errorf("delete vm state: %w", err), purgeWorkspaceHostFiles(ws.Name))
+		}
+		if err := purgeWorkspaceHostFiles(ws.Name); err != nil {
+			return errors.Join(purgeErr, err)
 		}
 		if purgeErr != nil {
 			return purgeErr
@@ -1142,6 +1148,25 @@ func downVM(ctx context.Context, ws *workspace.Resolved, purge bool) error {
 	_, _ = color.New(color.FgGreen).Printf("Workspace %s stopped\n", ws.Name)
 	pruneBackgroundProxy()
 	return nil
+}
+
+// purgeWorkspaceHostFiles deletes the per-workspace directories jailoc wrote
+// outside the VM state: the generated TUI files in the cache directory and
+// the materialized CA bundle next to the active configuration file. The
+// workspace's entry in the configuration file and the secret cache lock and
+// generation files beside the VM state stay; the generation guards against
+// commands started before the purge repopulating the secret cache.
+func purgeWorkspaceHostFiles(name string) error {
+	var errs []error
+	for _, dir := range []string{
+		workspaceCacheDir(name),
+		filepath.Join(config.ConfigDir(), "workspaces", name),
+	} {
+		if err := vm.RemoveTree(dir); err != nil {
+			errs = append(errs, fmt.Errorf("delete workspace files: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // checkBuilderGone fails while the isolated builder of workspace name in

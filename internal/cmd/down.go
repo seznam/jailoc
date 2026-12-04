@@ -35,7 +35,7 @@ func runDownCtx(ctx context.Context, args []string) error {
 var downPurge bool
 
 func init() {
-	downCmd.Flags().BoolVar(&downPurge, "purge", false, "also delete VM state, persistent home directories and the isolated builder")
+	downCmd.Flags().BoolVar(&downPurge, "purge", false, "also delete VM state, persistent home directories, the isolated builder and generated per-workspace files")
 	addAllFlag(downCmd, "stop all configured workspaces")
 	rootCmd.AddCommand(downCmd)
 }
