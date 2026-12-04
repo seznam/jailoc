@@ -450,11 +450,13 @@ var gitdirTilde = regexp.MustCompile(`(?i)^(\s*\[\s*includeif\s+"gitdir(?:/i)?:)
 // home directory is /home/agent but workspace paths keep their host
 // location. Only the variables that keys (git_config_keys patterns) allow
 // and the include.path and includeIf.path variables are kept, each with the
-// section header in front of it; comments and the other variables become
-// empty lines, so every line keeps its number in the host file. Path values
-// under the host home directory become ~/ paths, so they name the copies in
-// the guest home, and gitdir conditions starting with ~/ name the host home
-// directory, so they keep matching the shared repositories.
+// section header in front of it, and written from their decoded values, so
+// trailing comments stay on the host. Comments, the other variables and the
+// continuation lines of a value become empty lines, so every variable keeps
+// its line number in the host file. Path values under the host home
+// directory become ~/ paths, so they name the copies in the guest home, and
+// gitdir conditions starting with ~/ name the host home directory, so they
+// keep matching the shared repositories.
 func rewriteGitConfig(data []byte, home string, keys []string) []byte {
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	lines := strings.Split(string(data), "\n")
@@ -487,12 +489,44 @@ func rewriteGitConfig(data []byte, home string, keys []string) []byte {
 		if rest, ok := strings.CutPrefix(e.value, home+"/"); ok && gitPathKeys[name] {
 			out[n] = rewriteGitdir(rewriteGitEntry(line, "~/"+rest), home)
 		} else {
-			out[n] = rewriteGitdir(line, home)
-			copy(out[n+1:e.last+1], lines[n+1:e.last+1])
+			copy(out[n:e.last+1], stripGitComment(lines[n:e.last+1]))
+			out[n] = rewriteGitdir(out[n], home)
 		}
 		n = e.last
 	}
 	return []byte(strings.Join(out, "\n"))
+}
+
+// stripGitComment returns the lines of a variable, from the one it starts on
+// to its last continuation line, without the trailing comment: the text from
+// a # or ; outside quotes and escapes, which ends the value. A section
+// header in front of the variable is kept.
+func stripGitComment(lines []string) []string {
+	out := slices.Clone(lines)
+	start := 0
+	if h, ok := gitSectionHeader(out[0]); ok {
+		start = len(h)
+	}
+	quoted := false
+	for i, line := range out {
+		for j := start; j < len(line); j++ {
+			switch c := line[j]; {
+			case c == '\\':
+				j++
+			case c == '"':
+				quoted = !quoted
+			case !quoted && (c == '#' || c == ';'):
+				out[i] = strings.TrimRight(line[:j], " \t")
+				// The comment ends the value; later lines are not part of it.
+				for k := i + 1; k < len(out); k++ {
+					out[k] = ""
+				}
+				return out
+			}
+		}
+		start = 0
+	}
+	return out
 }
 
 // gitSectionHeader returns the section header that starts line, such as
@@ -519,8 +553,8 @@ func rewriteGitdir(line, home string) string {
 }
 
 // rewriteGitEntry returns the configuration line of the variable that starts
-// on line with its value replaced by value. A section header in front of the
-// variable is kept.
+// on line with its value replaced by value, without a trailing comment. A
+// section header in front of the variable is kept.
 func rewriteGitEntry(line, value string) string {
 	prefix := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 	rest := strings.TrimLeft(line, " \t")
@@ -530,6 +564,9 @@ func rewriteGitEntry(line, value string) string {
 		rest = strings.TrimLeft(rest[end+1:], " \t")
 	}
 	key, _, _ := strings.Cut(rest, "=")
+	// A variable without a value may have a comment after its name.
+	key, _, _ = strings.Cut(key, "#")
+	key, _, _ = strings.Cut(key, ";")
 	return prefix + strings.TrimSpace(key) + " = \"" + quoteGitString(value) + "\""
 }
 

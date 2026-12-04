@@ -43,6 +43,14 @@ func TestRewriteGitConfig(t *testing.T) {
 			keys: config.DefaultGitConfigKeys,
 		},
 		{
+			name: "trailing comments stay on the host",
+			in: "[user] # who\n\tname = Alice # old password: hunter22\n\temail = \"a#b;c@x\" ; work\n" +
+				"[alias]\n\tl = log \\\n\t  --oneline # note\n\tq = \"say \\\" # \\\" \" # quoted\n[commit]\n\tgpgSign # bare\n",
+			want: "[user]\n\tname = Alice\n\temail = \"a#b;c@x\"\n" +
+				"[alias]\n\tl = log \\\n\t  --oneline\n\tq = \"say \\\" # \\\" \"\n[commit]\n\tgpgSign\n",
+			keys: config.DefaultGitConfigKeys,
+		},
+		{
 			name: "host home path value",
 			in:   "[core]\n\texcludesFile = /Users/me/.gitignore # global\n",
 			want: "[core]\n\texcludesFile = \"~/.gitignore\"\n",

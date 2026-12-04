@@ -1170,7 +1170,7 @@ The files of the variables other than `include.path` and `includeIf.<condition>.
 
 **Rewrites.** Configuration files are copied with these rewrites:
 
-- variables that `git_config_keys` does not allow, comments and section headers without a copied variable are removed;
+- variables that `git_config_keys` does not allow, comments, including those after a copied variable, and section headers without a copied variable are removed;
 - values of the path variables above that lie under the host home directory become `~/...`;
 - `includeIf "gitdir:~/..."` and `includeIf "gitdir/i:~/..."` conditions use the host home directory, which workspace paths keep inside the VM.
 

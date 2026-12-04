@@ -3,7 +3,6 @@
 package cmd
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
@@ -147,6 +146,7 @@ func scanData(name string, data []byte, kind scanKind) []secretFinding {
 			out = append(out, secretFinding{file: name, line: line, what: what, git: git})
 		}
 	}
+	lineAt := lineIndex(data)
 	var entries []gitConfigEntry
 	var strs []jsonString
 	switch {
@@ -159,13 +159,13 @@ func scanData(name string, data []byte, kind scanKind) []secretFinding {
 		}
 	case kind == agentSecretScan && isJSONFile(name):
 		var keys []jsonSecret
-		keys, strs = jsonSecrets(data)
+		keys, strs = jsonSecrets(data, lineAt)
 		for _, f := range keys {
 			add(f.line, fmt.Sprintf("the key %s has a literal secret value", f.key))
 		}
 	}
 	matchTokens(data, func(at int, rule string) {
-		add(1+bytes.Count(data[:at], []byte("\n")), "holds a "+rule)
+		add(lineAt(at), "holds a "+rule)
 	})
 	for _, e := range entries {
 		matchTokens([]byte(e.value), func(_ int, rule string) {
@@ -210,6 +210,21 @@ func isJSONFile(name string) bool {
 	return false
 }
 
+// lineIndex returns the function that gives the line, counted from 1, of an
+// offset in data, by binary search over the newline offsets.
+func lineIndex(data []byte) func(offset int) int {
+	var newlines []int
+	for i, c := range data {
+		if c == '\n' {
+			newlines = append(newlines, i)
+		}
+	}
+	return func(offset int) int {
+		n, _ := slices.BinarySearch(newlines, offset)
+		return 1 + n
+	}
+}
+
 // jsonSecret is a secret-named key with a literal value in a JSON file.
 type jsonSecret struct {
 	key  string
@@ -231,14 +246,14 @@ type jsonString struct {
 // elements, for the token formats, which escapes such as \/ or \u005f would
 // hide in the raw text. A document that does not parse has none; its lines
 // are still checked for token formats.
-func jsonSecrets(data []byte) ([]jsonSecret, []jsonString) {
+func jsonSecrets(data []byte, lineAt func(offset int) int) ([]jsonSecret, []jsonString) {
 	v, err := hujson.Parse(data)
 	if err != nil {
 		return nil, nil
 	}
 	var keys []jsonSecret
 	var strs []jsonString
-	line := func(v *hujson.Value) int { return 1 + bytes.Count(data[:v.StartOffset], []byte("\n")) }
+	line := func(v *hujson.Value) int { return lineAt(v.StartOffset) }
 	var walk func(v *hujson.Value, at string, values bool)
 	walk = func(v *hujson.Value, at string, values bool) {
 		switch t := v.Value.(type) {
