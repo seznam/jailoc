@@ -388,8 +388,9 @@ type AgentSettings struct {
 	ImportConfig []string `toml:"import_config"`
 	// ImportConfigExtra are entries in the form of ImportConfig that
 	// import_agent_config copies in addition to ImportConfig, or to the
-	// built-in list when ImportConfig is unset.
-	ImportConfigExtra []string `toml:"import_config_extra,omitempty"`
+	// built-in list when ImportConfig is unset. An empty list, kept when the
+	// configuration is written back, overrides the list of a broader table.
+	ImportConfigExtra []string `toml:"import_config_extra"`
 	// Profile selects where the harness keeps its state. Unset keeps it per
 	// workspace; a custom agent does not inherit it from its From.
 	Profile *Profile `toml:"profile,omitempty"`

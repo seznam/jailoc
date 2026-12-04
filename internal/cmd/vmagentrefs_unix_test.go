@@ -39,8 +39,8 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 	t.Parallel()
 	openCode := map[string]string{
 		".config/opencode/opencode.jsonc": `{
-  // instructions: globs, ~/, relative to the configuration directory, URLs
-  "instructions": ["~/.config/opencode/rules/*.md", "more/**/*.md", "https://example.com/x.md", "~/.ssh/config", "~/notes/missing.md"],
+  // instructions: globs, ~/, project-relative (left to shares), absolute, URLs
+  "instructions": ["~/.config/opencode/rules/*.md", "more/**/*.md", "/opt/rules/x.md", "https://example.com/x.md", "~/.ssh/config", "~/notes/missing.md"],
   "agent": {"build": {"prompt": "{file:./prompts/build.txt}"}},
   "command": {"review": {"template": "Review {file:~/prompts/review.md} now"}},
   "provider": {"x": {"options": {"apiKey": "{file:~/.secrets/key}"}}},
@@ -56,13 +56,14 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 	}
 	omo := map[string]string{
 		".omo/omo.jsonc": `{
-  "agents": {"oracle": {"prompt_append": "file://~/omo/extra%20notes.md", "model": "file://~/omo/not-a-prompt.md"}},
+  "agents": {"oracle": {"prompt_append": "file://~/.config/oh-my-openagent/extra%20notes.md", "prompt": "file://~/omo/outside.md", "model": "file://~/omo/not-a-prompt.md"}},
   "categories": {"quick": {"prompt_append": "file://./cat.md"}},
 }`,
-		".omo/cat.md":             "cat",
-		"omo/extra notes.md":      "extra",
-		"omo/not-a-prompt.md":     "not followed",
-		".config/opencode/x.json": "{}",
+		".omo/cat.md":                            "cat",
+		".config/oh-my-openagent/extra notes.md": "extra",
+		"omo/outside.md":                         "outside the OmO roots",
+		"omo/not-a-prompt.md":                    "not followed",
+		".config/opencode/x.json":                "{}",
 	}
 	tests := []struct {
 		name  string
@@ -78,48 +79,51 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 			agent: "opencode2",
 			files: openCode,
 			want: map[string]string{
-				".config/opencode/rules/a.md":         ".config/opencode/opencode.jsonc",
-				".config/opencode/more/sub/deep/b.md": ".config/opencode/opencode.jsonc",
-				".config/opencode/prompts/build.txt":  ".config/opencode/opencode.jsonc",
-				"prompts/review.md":                   ".config/opencode/opencode.jsonc",
+				".config/opencode/rules/a.md":        ".config/opencode/opencode.jsonc",
+				".config/opencode/prompts/build.txt": ".config/opencode/opencode.jsonc",
+				"prompts/review.md":                  ".config/opencode/opencode.jsonc",
 			},
-			wantWarn: []string{"not copying ~/.ssh/config, which ~/.config/opencode/opencode.jsonc names"},
+			wantWarn: []string{"not copying ~/.ssh/config, which ~/.config/opencode/opencode.jsonc names", "not copying /opt/rules/x.md, which ~/.config/opencode/opencode.jsonc names by absolute path"},
 		},
 		{
 			name:  "OmO file prompts",
 			agent: "omo",
 			files: omo,
 			want: map[string]string{
-				".omo/cat.md":        ".omo/omo.jsonc",
-				"omo/extra notes.md": ".omo/omo.jsonc",
+				".omo/cat.md":                            ".omo/omo.jsonc",
+				".config/oh-my-openagent/extra notes.md": ".omo/omo.jsonc",
 			},
+			wantWarn: []string{"not copying ~/omo/outside.md, which ~/.omo/omo.jsonc names: OmO reads prompt files only from"},
 		},
 		{
 			name:  "OpenCode 1 with OmO",
 			agent: "opencode1",
 			files: mergeFiles(openCode, omo),
 			want: map[string]string{
-				".config/opencode/rules/a.md":         ".config/opencode/opencode.jsonc",
-				".config/opencode/more/sub/deep/b.md": ".config/opencode/opencode.jsonc",
-				".config/opencode/prompts/build.txt":  ".config/opencode/opencode.jsonc",
-				"prompts/review.md":                   ".config/opencode/opencode.jsonc",
-				".omo/cat.md":                         ".omo/omo.jsonc",
-				"omo/extra notes.md":                  ".omo/omo.jsonc",
+				".config/opencode/rules/a.md":            ".config/opencode/opencode.jsonc",
+				".config/opencode/prompts/build.txt":     ".config/opencode/opencode.jsonc",
+				"prompts/review.md":                      ".config/opencode/opencode.jsonc",
+				".omo/cat.md":                            ".omo/omo.jsonc",
+				".config/oh-my-openagent/extra notes.md": ".omo/omo.jsonc",
 			},
-			wantWarn: []string{"not copying ~/.ssh/config"},
+			wantWarn: []string{"not copying ~/.ssh/config", "not copying ~/omo/outside.md"},
 		},
 		{
 			name:  "Claude Code imports, rules and hook commands",
 			agent: "claude",
 			files: map[string]string{
-				".claude/CLAUDE.md": "See @RTK.md and @~/docs/x.md.\n" +
+				".claude/CLAUDE.md": "See @RTK.md and @~/docs/x.md. Also @~/docs/my\\ notes.md\n" +
 					"Not `@~/docs/span.md`, <!-- @~/docs/comment.md -->, user@example.com or @copilot.\n" +
 					"```\n@~/docs/fence.md\n```\n" +
 					"@~/chain/1.md\n",
 				".claude/RTK.md":            "@~/docs/from-rtk.md",
 				".claude/rules/go.md":       "@../shared/style.md",
-				".claude/settings.json":     `{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "bash ~/bin/hook.sh --check"}]}]}, "fileSuggestion": {"command": "$HOME/bin/suggest.sh"}, "apiKeyHelper": "~/bin/key.sh", "statusLine": {"command": "~/bin/status.sh"}}`,
+				".claude/settings.json":     `{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "bash ~/bin/hook.sh --check"}, {"type": "command", "command": "~/bin/run.sh"}, {"type": "command", "command": "~/bin/exec.sh", "args": ["~/bin/arg.sh"]}]}]}, "fileSuggestion": {"type": "command", "command": "$HOME/bin/suggest.sh"}, "apiKeyHelper": "~/bin/key.sh", "statusLine": {"command": "~/bin/status.sh"}}`,
 				"docs/x.md":                 "x",
+				"docs/my notes.md":          "escaped space",
+				"bin/run.sh":                "run",
+				"bin/exec.sh":               "exec",
+				"bin/arg.sh":                "not followed",
 				"docs/from-rtk.md":          "rtk",
 				"docs/span.md":              "not imported",
 				"docs/comment.md":           "not imported",
@@ -138,15 +142,17 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 			},
 			want: map[string]string{
 				"docs/x.md":               ".claude/CLAUDE.md",
+				"docs/my notes.md":        ".claude/CLAUDE.md",
 				"docs/from-rtk.md":        ".claude/RTK.md",
 				".claude/shared/style.md": ".claude/rules/go.md",
 				"chain/1.md":              ".claude/CLAUDE.md",
 				"chain/2.md":              "chain/1.md",
 				"chain/3.md":              "chain/2.md",
 				"chain/4.md":              "chain/3.md",
-				"bin/hook.sh":             ".claude/settings.json",
+				"bin/run.sh":              ".claude/settings.json",
 				"bin/suggest.sh":          ".claude/settings.json",
 			},
+			wantWarn: []string{`not copying the files that the command "bash ~/bin/hook.sh --check" in ~/.claude/settings.json runs`},
 		},
 		{
 			name:  "Copilot hook commands",
@@ -157,18 +163,17 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 				"scripts/pre.ps1":            "ps1",
 			},
 			want: map[string]string{
-				"scripts/pre.sh":  ".copilot/hooks/checks.json",
-				"scripts/pre.ps1": ".copilot/hooks/checks.json",
+				"scripts/pre.sh": ".copilot/hooks/checks.json",
 			},
 		},
 		{
-			name:  "Antigravity CLI imports stay in ~/.gemini",
+			name:  "Antigravity CLI includes",
 			agent: "agy",
 			files: map[string]string{
-				".gemini/GEMINI.md":      "@./extra.md @../outside.md @~/tilde.md @sub/more.md",
+				".gemini/GEMINI.md":      "@[a](./extra.md) @[b](~/tilde.md) @[c](sub/more.md) @plain.md",
 				".gemini/extra.md":       "extra",
 				".gemini/sub/more.md":    "more",
-				"outside.md":             "outside",
+				"plain.md":               "not inlined",
 				"tilde.md":               "tilde",
 				".gemini/settings.json":  "{}",
 				".gemini/oauth_creds.js": "{}",
@@ -176,6 +181,7 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 			want: map[string]string{
 				".gemini/extra.md":    ".gemini/GEMINI.md",
 				".gemini/sub/more.md": ".gemini/GEMINI.md",
+				"tilde.md":            ".gemini/GEMINI.md",
 			},
 		},
 		{
@@ -195,7 +201,7 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 				t.Fatalf("unknown agent %s", tt.agent)
 			}
 			var warnings []string
-			refs := agentReferenceSnapshots(h, home, nil, map[string]bool{}, func(format string, args ...any) {
+			refs := agentReferenceSnapshots(h, home, nil, nil, map[string]bool{}, func(format string, args ...any) {
 				warnings = append(warnings, fmt.Sprintf(format, args...))
 			})
 			got := map[string]string{}
@@ -259,7 +265,7 @@ func TestAgentReferenceSnapshotsLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	var warnings []string
-	refs := agentReferenceSnapshots(narrowed, home, []vm.Share{{GuestPath: guestHome + "/shared"}}, map[string]bool{guestHome + "/taken.md": true}, func(format string, args ...any) {
+	refs := agentReferenceSnapshots(narrowed, home, []vm.Share{{GuestPath: guestHome + "/shared"}}, nil, map[string]bool{guestHome + "/taken.md": true}, func(format string, args ...any) {
 		warnings = append(warnings, fmt.Sprintf(format, args...))
 	})
 	var got []string
@@ -271,6 +277,39 @@ func TestAgentReferenceSnapshotsLimits(t *testing.T) {
 	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "not copying ~/link.md") {
 		t.Errorf("warnings = %q, want one about the link to a credential", warnings)
+	}
+}
+
+// TestAgentReferenceSnapshotsConfigured checks that a file replaced by a
+// configured snapshot is neither read nor copied, and that a file reached
+// again by a shorter chain of imports is followed further.
+func TestAgentReferenceSnapshotsConfigured(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeHome(t, home, map[string]string{
+		".claude/CLAUDE.md":     "@~/d/1.md @~/d/3.md @~/mine.md",
+		".claude/settings.json": `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "~/c.sh"}]}]}}`,
+		"d/1.md":                "@2.md",
+		"d/2.md":                "@3.md",
+		"d/3.md":                "@4.md",
+		"d/4.md":                "@5.md",
+		"d/5.md":                "5",
+		"mine.md":               "mine",
+		"c.sh":                  "c",
+	})
+	claude, _ := agent.Lookup("claude")
+	configured := []string{guestHome + "/.claude/settings.json", guestHome + "/mine.md"}
+	refs := agentReferenceSnapshots(claude, home, nil, configured, map[string]bool{}, func(format string, args ...any) {
+		t.Errorf("unexpected warning: "+format, args...)
+	})
+	var got []string
+	for _, s := range refs {
+		got = append(got, strings.TrimPrefix(s.Container, guestHome+"/"))
+	}
+	slices.Sort(got)
+	want := []string{"d/1.md", "d/2.md", "d/3.md", "d/4.md", "d/5.md"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("copied = %v, want %v", got, want)
 	}
 }
 

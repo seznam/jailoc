@@ -1182,18 +1182,23 @@ The files of the variables other than `include.path` and `includeIf.<condition>.
 
 | Agent | Names files in |
 |-------|----------------|
-| `opencode`, `opencode2`, `opencode1` | `instructions` entries of `opencode.json` and `opencode.jsonc`, globs with `**` included; `{file:...}` in `prompt` and `template` values |
-| `opencode1`, `omo` | `file://` URIs in `prompt` and `prompt_append` values of `~/.omo/omo.jsonc` and `~/.omo/omo.json` |
-| `claude` | `@path` imports in `CLAUDE.md` and `~/.claude/rules`, up to four imports deep; paths in the `hooks` and `fileSuggestion` commands of `settings.json` |
-| `copilot` | paths in the `bash`, `powershell` and `command` values of the hook files in `~/.copilot/hooks` |
-| `agy` | `@path` imports in `GEMINI.md` that stay in `~/.gemini`, up to five imports deep |
+| `opencode`, `opencode2`, `opencode1` | `instructions` entries of `opencode.json` and `opencode.jsonc` written `~/...`; `{file:...}` in `agent.<id>.prompt`, `agents.<id>.system`, `agents.<id>.prompt`, `mode.<id>.prompt` and `command.<id>.template` |
+| `opencode1`, `omo` | `file://` URIs in `agents.<id>.prompt`, `agents.<id>.prompt_append` and `categories.<id>.prompt_append` of `~/.omo/omo.jsonc` and `~/.omo/omo.json` that lie in `~/.omo`, `~/.config/opencode`, `~/.config/oh-my-openagent` or `~/.opencode` |
+| `claude` | `@path` imports in `CLAUDE.md` and the `*.md` files of `~/.claude/rules`, up to four imports deep; `command` hooks and `fileSuggestion` of `settings.json` |
+| `copilot` | the `bash` value, else the `command` value, of `command` hooks in the `*.json` files directly in `~/.copilot/hooks` |
+| `agy` | `@[label](path)` includes in `GEMINI.md`, up to four includes deep |
 | `pi` | none |
 
-- A path is written `~/...`, `$HOME/...` (commands), absolute, or relative to the file that names it. URLs, paths in code spans and code blocks, and Claude Code imports inside HTML comments are skipped.
-- Only regular files under the home directory are copied, each to the same path under `/home/agent`. The agent resolves a path written `~/...` or relative to its file in the VM; an absolute host path, such as `/Users/me/notes.md`, does not exist there.
+- A path is written `~/...` or relative to the file that names it; Claude Code imports escape spaces with `\`. URLs, quoted Claude Code imports, paths in code spans and code blocks, and Claude Code imports inside HTML comments are skipped. A plain `@file` in `GEMINI.md` is not an include.
+- A relative OpenCode `instructions` entry names project files, which OpenCode looks up from the working directory and which reach the VM through [`paths`](#paths); jailoc does not copy it.
+- An absolute path is not copied: the VM has no such path unless it lies in a workspace path. jailoc prints a warning that suggests `~/...` or a workspace path.
+- `instructions` entries match `*`, `?`, `[...]` and `**`. Braces and extended patterns produce a warning and copy nothing. `opencode1` matches wildcards only in the file name, as OpenCode 1 does.
+- A hook is followed only when its whole command is a script path, such as `~/bin/hook.sh` or `$HOME/bin/hook.sh`. A command with arguments, shell syntax or the `exec` form is not followed; a command that mentions `~/` or `$HOME` produces a warning.
+- Skill directories named by the OpenCode `skills` setting are not followed; copy them with [`snapshots`](#snapshots) or share them with [`paths`](#paths).
+- Only regular files under the home directory are copied, each to the same path under `/home/agent`. The copy reads the file without following links, so a file replaced by a link after the check is not copied.
 - jailoc never copies `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.docker`, `~/.kube`, `~/.config/gh`, `~/.git-credentials`, `~/.config/git/credentials`, `~/.netrc`, `~/.claude.json`, `~/.claude/.credentials.json`, `~/.local/share/opencode/auth.json` or `~/.pi/agent/auth.json`, or a link to them; it prints a warning instead.
 - Other keys are not followed, such as `apiKey` or `"{file:~/.secrets/key}"` outside a prompt, `apiKeyHelper` and `statusLine` of Claude Code, and the `settings.json` of `pi`.
-- A file is followed only when the agent configuration that names it is copied; `import_config` leaves out both.
+- A file is followed only when the agent configuration that names it is copied; `import_config` leaves out both, and a configured [`snapshots`](#snapshots) entry that replaces a configuration file stops jailoc from reading it.
 - jailoc prints the files it copies this way at each start, grouped by the file that names them, and copies at most 256 of them.
 
 **Overriding.** Each copy is a default snapshot: a [`snapshots`](#snapshots) entry with the same destination replaces it, an entry with an empty host removes it, and a directory snapshot that contains its destination replaces it.

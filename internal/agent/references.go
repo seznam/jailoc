@@ -21,28 +21,35 @@ type Reference struct {
 type ReferenceKind int
 
 const (
-	// OpenCodeInstructions: the instructions entries of an OpenCode
-	// configuration file, paths or globs written ~/..., absolute or
-	// relative to the configuration directory, and the {file:...}
-	// substitutions in prompt and template values.
-	OpenCodeInstructions ReferenceKind = iota + 1
-	// OmOPromptFiles: file:// URIs in the prompt and prompt_append values of
-	// an OmO configuration file, written ~/..., absolute or relative to its
-	// directory.
+	// OpenCode1Config and OpenCode2Config: OpenCode configuration files of
+	// version 1 and 2. Their instructions entries written ~/... (paths or
+	// globs; version 1 matches wildcards only in the file name), and the
+	// {file:...} substitutions in agent prompts and command templates,
+	// written ~/... or relative to the configuration directory. Relative
+	// instructions entries name files in the project, which the workspace
+	// shares.
+	OpenCode1Config ReferenceKind = iota + 1
+	OpenCode2Config
+	// OmOPromptFiles: file:// URIs in the agent prompt and prompt_append and
+	// category prompt_append values of an OmO configuration file, written
+	// ~/... or relative to its directory, within the directories from which
+	// OmO reads them.
 	OmOPromptFiles
-	// ClaudeImports: @path imports in Claude Code memory files outside code
-	// spans and blocks, written ~/..., absolute or relative to the
-	// importing file, followed up to four hops deep.
+	// ClaudeImports: @path imports in Claude Code memory and rule files
+	// (Markdown files of a directory) outside code spans and blocks,
+	// written ~/... or relative to the importing file, followed up to four
+	// hops deep.
 	ClaudeImports
-	// GeminiImports: @path imports in GEMINI.md outside code spans and
-	// blocks, relative to the importing file or absolute, within the
-	// directory of the first file, followed up to five hops deep.
-	GeminiImports
-	// ClaudeCommands: the paths in the hook and file suggestion commands of
-	// Claude Code settings.
+	// AntigravityIncludes: @[label](path) includes in Antigravity rule files
+	// outside code spans and blocks, written ~/... or relative to the
+	// including file.
+	AntigravityIncludes
+	// ClaudeCommands: hook and file suggestion commands of Claude Code
+	// settings that are a script written ~/... alone.
 	ClaudeCommands
-	// CopilotHookCommands: the paths in the bash, powershell and command
-	// values of GitHub Copilot CLI hook files.
+	// CopilotHookCommands: bash or command hook commands of the GitHub
+	// Copilot CLI hook files directly in a directory that are a script
+	// written ~/... alone.
 	CopilotHookCommands
 )
 

@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/fatih/color"
@@ -49,6 +51,10 @@ type snapshot struct {
 	// via is the host path of the agent configuration file that names the
 	// snapshot's file (see agentReferenceSnapshots), or "".
 	via string
+	// regular marks a file that agent configuration names: staging copies it
+	// only while it is still a regular file and does not follow a symbolic
+	// link that replaced it.
+	regular bool
 }
 
 // vmSnapshots returns the workspace snapshots: the Git configuration
@@ -70,13 +76,24 @@ func vmSnapshots(ws *workspace.Resolved, shares []vm.Share) ([]snapshot, error) 
 			defaults = append(defaults, snapshot{Mount: mountOf(src, guestKnownHosts)})
 		}
 	}
+	// A configured snapshot replaces the default with the same destination even
+	// when it names the same source.
+	explicit := make(map[string]bool, len(ws.Snapshots))
+	for _, spec := range ws.Snapshots {
+		if m, err := config.ParseMount(spec); err == nil {
+			explicit[filepath.Clean(m.Container)] = true
+		}
+	}
 	if ws.ImportAgentConfig && homeErr == nil {
 		defaults = append(defaults, agentConfigSnapshots(ws.Agent, home, shares)...)
 		taken := make(map[string]bool, len(defaults))
 		for _, d := range defaults {
 			taken[d.Container] = true
 		}
-		refs := agentReferenceSnapshots(ws.Agent, home, shares, taken, func(format string, args ...any) {
+		// Configured snapshots replace agent configuration, so jailoc follows
+		// references only in the files it still copies.
+		configured := slices.Sorted(maps.Keys(explicit))
+		refs := agentReferenceSnapshots(ws.Agent, home, shares, configured, taken, func(format string, args ...any) {
 			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "warning: workspace %q: import_agent_config: "+format+"\n", append([]any{ws.Name}, args...)...)
 		})
 		printReferences(ws.Name, home, refs)
@@ -91,14 +108,6 @@ func vmSnapshots(ws *workspace.Resolved, shares []vm.Share) ([]snapshot, error) 
 	merged, err := config.MergeMounts(specs, ws.Snapshots)
 	if err != nil {
 		return nil, fmt.Errorf("workspace %q: merge snapshots: %w", ws.Name, err)
-	}
-	// A configured snapshot replaces the default with the same destination even
-	// when it names the same source.
-	explicit := make(map[string]bool, len(ws.Snapshots))
-	for _, spec := range ws.Snapshots {
-		if m, err := config.ParseMount(spec); err == nil {
-			explicit[filepath.Clean(m.Container)] = true
-		}
 	}
 	snapshots := make([]snapshot, 0, len(merged))
 	var configured []string
@@ -332,6 +341,9 @@ func stageChildSnapshot(root *os.Root, parentDst, rel string, c snapshot) error 
 // stageSnapshot writes the generated content of c, or copies its source, to
 // dst inside root.
 func stageSnapshot(root *os.Root, c snapshot, dst string) error {
+	if c.regular {
+		return copyReferenced(root, c.Host, dst)
+	}
 	if c.data == nil {
 		return copyTree(root, c.Host, dst, c.include, c.exclude, c.extra)
 	}
@@ -466,6 +478,34 @@ func copyRegular(root *os.Root, src, dst string, perm fs.FileMode) error {
 	}
 	defer func() { _ = in.Close() }()
 	out, err := root.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm|0o400)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+// copyReferenced copies the host file src, which agent configuration names,
+// to dst inside root. It fails when src is no longer a regular file, without
+// following a symbolic link or blocking on a pipe that replaced it after
+// agentReferenceSnapshots checked it.
+func copyReferenced(root *os.Root, src, dst string) error {
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: checked file under the home directory
+	if err != nil {
+		return fmt.Errorf("open %s: %w", src, err)
+	}
+	defer func() { _ = in.Close() }()
+	info, err := in.Stat()
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", src, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is no longer a regular file", src)
+	}
+	out, err := root.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm()|0o400)
 	if err != nil {
 		return err
 	}

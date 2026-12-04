@@ -108,7 +108,7 @@ To copy a file the list leaves out, such as a plugin's configuration, add it wit
 import_config_extra = ["~/.config/opencode/dcp.jsonc"]
 ```
 
-Files that the copied configuration names are copied without an entry: OpenCode `instructions` and `{file:...}` prompts, Claude Code and Antigravity CLI `@path` imports, OmO `file://` prompts and the scripts of Claude Code and Copilot CLI hooks. `jailoc up` prints them. Write those paths as `~/...` or relative to the file, so the agent finds them in the VM. [Named files](../reference/configuration.md#named-files) lists what jailoc follows.
+Files that the copied configuration names are copied without an entry: OpenCode `instructions` written `~/...` and `{file:...}` prompts, Claude Code `@path` imports, Antigravity CLI `@[label](path)` includes, OmO `file://` prompts and the hook scripts of Claude Code and Copilot CLI when the command is the script path alone. `jailoc up` prints them and warns about the paths it does not follow, such as absolute paths. Write those paths as `~/...` or relative to the file, so the agent finds them in the VM. Skill directories listed in OpenCode `skills` are not followed: copy them with `snapshots` or share them with `paths`. [Named files](../reference/configuration.md#named-files) lists what jailoc follows.
 
 Leave out one copy with an empty-host snapshot, or all of them with `import_agent_config`:
 

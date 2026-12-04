@@ -245,11 +245,14 @@ var omoReferences = []Reference{
 	{Path: ".omo/omo.json", Kind: OmOPromptFiles},
 }
 
-// openCodeReferences are the OpenCode configuration files whose
-// instructions and {file:} prompts name other files.
-var openCodeReferences = []Reference{
-	{Path: ".config/opencode/opencode.json", Kind: OpenCodeInstructions},
-	{Path: ".config/opencode/opencode.jsonc", Kind: OpenCodeInstructions},
+// openCodeReferences returns the OpenCode configuration files, of kind
+// OpenCode1Config or OpenCode2Config, whose instructions and {file:}
+// prompts name other files.
+func openCodeReferences(kind ReferenceKind) []Reference {
+	return []Reference{
+		{Path: ".config/opencode/opencode.json", Kind: kind},
+		{Path: ".config/opencode/opencode.jsonc", Kind: kind},
+	}
 }
 
 // openCodeConfigInclude are the entries of the OpenCode configuration
@@ -414,7 +417,7 @@ var harnesses = []Harness{
 			{Name: "opencode1-omo", Path: "/home/agent/.omo"},
 		},
 		ConfigFiles:       openCode1Config,
-		References:        append(slices.Clone(openCodeReferences), omoReferences...),
+		References:        append(openCodeReferences(OpenCode1Config), omoReferences...),
 		TUIPlugin:         OpenCode1TUI,
 		ConfigDir:         openCodeConfigDir,
 		ConfigGitignore:   openCodeConfigGitignore,
@@ -445,7 +448,7 @@ var harnesses = []Harness{
 			{Name: "opencode2-state", Path: "/home/agent/.local/state/opencode"},
 		},
 		ConfigFiles:       openCode2Config,
-		References:        openCodeReferences,
+		References:        openCodeReferences(OpenCode2Config),
 		TUIPlugin:         OpenCode2TUI,
 		ConfigDir:         openCodeConfigDir,
 		ConfigGitignore:   openCodeConfigGitignore,
@@ -606,7 +609,7 @@ var harnesses = []Harness{
 		// the global instructions are copied from the host.
 		State:       []StateDir{{Name: "antigravity", Path: "/home/agent/.gemini"}},
 		ConfigFiles: []ConfigFile{{Path: ".gemini/GEMINI.md"}},
-		References:  []Reference{{Path: ".gemini/GEMINI.md", Kind: GeminiImports}},
+		References:  []Reference{{Path: ".gemini/GEMINI.md", Kind: AntigravityIncludes}},
 		TUIPlugin:   AgyStatusLine,
 		Endpoints:   []string{"generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "accounts.google.com"},
 	},

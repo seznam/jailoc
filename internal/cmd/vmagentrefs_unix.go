@@ -28,6 +28,10 @@ const maxReferencedFiles = 256
 // maxGlobVisits caps the directory entries that one instructions glob visits.
 const maxGlobVisits = 10000
 
+// maxImportHops is how deep jailoc follows imports in imported files: Claude
+// Code follows four hops.
+const maxImportHops = 4
+
 // referenceDenied are paths under the home directory, and the directories
 // whose files, that a reference never copies: credentials of SSH, GnuPG,
 // cloud and container tools, Git and the agents.
@@ -38,16 +42,24 @@ var referenceDenied = []string{
 	".local/share/opencode/auth.json", ".pi/agent/auth.json",
 }
 
+// omoPromptRoots are the directories, relative to the home directory, from
+// which OmO reads file:// prompts of its user configuration.
+var omoPromptRoots = []string{".omo", ".config/opencode", ".config/oh-my-openagent", ".opencode"}
+
 // referenceCollector gathers the files that the agent configuration names.
 type referenceCollector struct {
 	h        agent.Harness
 	home     string
 	realHome string
 	shares   []vm.Share
+	// configured are the guest paths of the snapshots the workspace
+	// configures; the guest gets them instead of the host configuration.
+	configured []string
 	// taken are the guest destinations already copied.
 	taken map[string]bool
-	// read are the files whose references were read.
-	read map[string]bool
+	// read maps the files whose references were read to the fewest import
+	// hops they were read at.
+	read map[string]int
 	out  []snapshot
 	warn func(format string, args ...any)
 	full bool
@@ -57,15 +69,17 @@ type referenceCollector struct {
 // configuration of h names in its References (see agent.ReferenceKind):
 // regular files in the home directory, outside referenceDenied, copied to
 // the same place in the guest home and checked for secrets like the rest of
-// the agent configuration. Destinations in taken, already copied, and those
-// that overlap a share are left out. via of each snapshot is the file that
-// names it.
-func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, taken map[string]bool, warn func(format string, args ...any)) []snapshot {
+// the agent configuration. References are read only from files that the
+// guest gets from the host configuration, not from those that configured,
+// the guest paths of the workspace snapshots, replace. Destinations in taken,
+// already copied, and those that overlap a share or a configured snapshot
+// are left out. via of each snapshot is the file that names it.
+func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, configured []string, taken map[string]bool, warn func(format string, args ...any)) []snapshot {
 	realHome, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		realHome = home
 	}
-	c := &referenceCollector{h: h, home: home, realHome: realHome, shares: shares, taken: taken, read: map[string]bool{}, warn: warn}
+	c := &referenceCollector{h: h, home: home, realHome: realHome, shares: shares, configured: configured, taken: taken, read: map[string]int{}, warn: warn}
 	for _, r := range h.References {
 		src := filepath.Join(home, filepath.FromSlash(r.Path))
 		info, err := os.Stat(src) //nolint:gosec // G703: agent configuration in the user's home
@@ -73,8 +87,8 @@ func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, ta
 			continue
 		}
 		if !info.IsDir() {
-			if h.Copies(r.Path) {
-				c.readRefs(src, r.Kind, src, 0)
+			if c.copied(r.Path) {
+				c.readRefs(src, r.Kind, 0)
 			}
 			continue
 		}
@@ -83,8 +97,12 @@ func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, ta
 				return err
 			}
 			rel, err := filepath.Rel(home, p)
-			if err == nil && d.Type().IsRegular() && h.Copies(filepath.ToSlash(rel)) {
-				c.readRefs(p, r.Kind, p, 0)
+			if err != nil || !d.Type().IsRegular() {
+				return nil //nolint:nilerr // p lies below src, which lies in home
+			}
+			inDir, _ := filepath.Rel(src, p)
+			if referenceFile(r.Kind, filepath.ToSlash(inDir)) && c.copied(filepath.ToSlash(rel)) {
+				c.readRefs(p, r.Kind, 0)
 			}
 			return nil
 		})
@@ -93,6 +111,31 @@ func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, ta
 		}
 	}
 	return c.out
+}
+
+// referenceFile reports whether the agent reads rel, a file in a reference
+// directory of kind: Claude Code rules are Markdown files at any depth,
+// GitHub Copilot CLI hook files the JSON files directly in the directory.
+func referenceFile(kind agent.ReferenceKind, rel string) bool {
+	switch kind {
+	case agent.ClaudeImports:
+		return strings.HasSuffix(rel, ".md")
+	case agent.CopilotHookCommands:
+		return !strings.Contains(rel, "/") && strings.HasSuffix(rel, ".json")
+	default:
+		return true
+	}
+}
+
+// copied reports whether the guest gets rel, relative to the home
+// directory, from the host configuration that import_agent_config copies.
+func (c *referenceCollector) copied(rel string) bool {
+	return c.h.Copies(rel) && !c.configuredAt(guestHome+"/"+rel)
+}
+
+// configuredAt reports whether a configured snapshot overlaps dest.
+func (c *referenceCollector) configuredAt(dest string) bool {
+	return slices.ContainsFunc(c.configured, func(p string) bool { return overlaps(dest, p) })
 }
 
 // printReferences tells which files the agent configuration names that
@@ -112,13 +155,12 @@ func printReferences(wsName, home string, refs []snapshot) {
 }
 
 // readRefs adds the files that p, a configuration file of kind, names.
-// root is the file the imports of p started from and depth the number of
-// imports from it to p.
-func (c *referenceCollector) readRefs(p string, kind agent.ReferenceKind, root string, depth int) {
-	if c.read[p] {
+// hops is the number of imports from a configuration file to p.
+func (c *referenceCollector) readRefs(p string, kind agent.ReferenceKind, hops int) {
+	if seen, ok := c.read[p]; ok && seen <= hops {
 		return
 	}
-	c.read[p] = true
+	c.read[p] = hops
 	data, err := readLimited(p)
 	if err != nil {
 		c.warn("cannot read %s for the files it names: %v", displayHome(p, c.home), err)
@@ -126,17 +168,23 @@ func (c *referenceCollector) readRefs(p string, kind agent.ReferenceKind, root s
 	}
 	dir := filepath.Dir(p)
 	switch kind {
-	case agent.OpenCodeInstructions:
+	case agent.OpenCode1Config, agent.OpenCode2Config:
 		instructions, files, err := openCodeReferences(data)
 		if err != nil {
 			c.warn("cannot read %s for the files it names: %v", displayHome(p, c.home), err)
 			return
 		}
 		for _, e := range instructions {
-			c.addGlob(c.resolve(e, dir, true), p)
+			// OpenCode looks for relative entries in the project, which
+			// the workspace shares.
+			if target, ok := c.target(e, dir, p, false); ok {
+				c.addGlob(target, p, kind == agent.OpenCode1Config)
+			}
 		}
 		for _, f := range files {
-			c.add(c.resolve(f, dir, true), p)
+			if target, ok := c.target(f, dir, p, true); ok {
+				c.add(target, p)
+			}
 		}
 	case agent.OmOPromptFiles:
 		files, err := omoReferences(data)
@@ -145,31 +193,44 @@ func (c *referenceCollector) readRefs(p string, kind agent.ReferenceKind, root s
 			return
 		}
 		for _, f := range files {
-			c.add(c.resolve(f, dir, true), p)
-		}
-	case agent.ClaudeImports, agent.GeminiImports:
-		gemini := kind == agent.GeminiImports
-		maxDepth := 4
-		if gemini {
-			maxDepth = 5
-		}
-		for _, imp := range markdownImports(data, gemini) {
-			target := c.resolve(imp, dir, !gemini)
-			if gemini && !within(target, filepath.Dir(root)) {
+			target, ok := c.target(f, dir, p, true)
+			if !ok {
 				continue
 			}
-			if c.add(target, p) && depth+1 < maxDepth {
-				c.readRefs(target, kind, root, depth+1)
+			if !slices.ContainsFunc(omoPromptRoots, func(r string) bool { return within(target, filepath.Join(c.home, r)) }) {
+				c.warn("not copying %s, which %s names: OmO reads prompt files only from ~/%s", displayHome(target, c.home), displayHome(p, c.home), strings.Join(omoPromptRoots, ", ~/"))
+				continue
+			}
+			c.add(target, p)
+		}
+	case agent.ClaudeImports, agent.AntigravityIncludes:
+		imports := claudeImports(data)
+		if kind == agent.AntigravityIncludes {
+			imports = antigravityIncludes(data)
+		}
+		for _, imp := range imports {
+			target, ok := c.target(imp, dir, p, true)
+			if !ok {
+				continue
+			}
+			if _, err := os.Lstat(target); err != nil && kind == agent.ClaudeImports {
+				// "See @notes.md." ends the sentence, not the path.
+				if trimmed := strings.TrimRight(imp, ".,;:!?)]}>"); trimmed != imp && trimmed != "" {
+					target, ok = c.target(trimmed, dir, p, true)
+				}
+			}
+			if ok && c.add(target, p) && hops+1 < maxImportHops {
+				c.readRefs(target, kind, hops+1)
 			}
 		}
 	case agent.ClaudeCommands, agent.CopilotHookCommands:
-		files, err := commandReferences(data, kind)
+		commands, err := hookCommands(data, kind)
 		if err != nil {
 			c.warn("cannot read %s for the files it names: %v", displayHome(p, c.home), err)
 			return
 		}
-		for _, f := range files {
-			c.add(c.resolve(f, dir, true), p)
+		for _, cmd := range commands {
+			c.addCommand(cmd, p)
 		}
 	}
 }
@@ -185,19 +246,25 @@ func readLimited(p string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxScanSize))
 }
 
-// resolve returns the host path of the reference ref in a file in dir:
-// ~/... in the home directory when tilde is set, $HOME/... and ${HOME}/...
-// likewise, an absolute path as is, anything else relative to dir.
-func (c *referenceCollector) resolve(ref, dir string, tilde bool) string {
-	for _, prefix := range []string{"~/", "$HOME/", "${HOME}/"} {
-		if rest, ok := strings.CutPrefix(ref, prefix); ok && (tilde || prefix != "~/") {
-			return filepath.Join(c.home, filepath.FromSlash(rest))
-		}
+// target returns the host path of ref, a reference in via, a file in dir:
+// ~/... in the home directory, anything else relative to dir when relative
+// is set. An absolute path is not copied: the guest home is /home/agent, so
+// the guest has the path only when a share holds it; otherwise the user is
+// told to write it ~/....
+func (c *referenceCollector) target(ref, dir, via string, relative bool) (string, bool) {
+	if rest, ok := strings.CutPrefix(ref, "~/"); ok {
+		return filepath.Join(c.home, filepath.FromSlash(rest)), true
 	}
 	if filepath.IsAbs(ref) {
-		return filepath.Clean(ref)
+		if !slices.ContainsFunc(c.shares, func(s vm.Share) bool { return s.GuestPath != "" && within(ref, s.GuestPath) }) {
+			c.warn("not copying %s, which %s names by absolute path: the VM has no such path, so write it ~/... to have jailoc copy it, or share its directory with paths", ref, displayHome(via, c.home))
+		}
+		return "", false
 	}
-	return filepath.Join(dir, filepath.FromSlash(ref))
+	if !relative {
+		return "", false
+	}
+	return filepath.Join(dir, filepath.FromSlash(ref)), true
 }
 
 // add copies target, a file that via names, and reports whether the guest
@@ -211,7 +278,7 @@ func (c *referenceCollector) add(target, via string) bool {
 		return false
 	}
 	rel = filepath.ToSlash(rel)
-	if c.h.Copies(rel) {
+	if c.copied(rel) {
 		return true
 	}
 	real, err := filepath.EvalSymlinks(target)
@@ -231,7 +298,7 @@ func (c *referenceCollector) add(target, via string) bool {
 	if c.taken[dest] {
 		return true
 	}
-	if overlaps(dest, guest.Dir) || slices.ContainsFunc(c.shares, func(s vm.Share) bool {
+	if overlaps(dest, guest.Dir) || c.configuredAt(dest) || slices.ContainsFunc(c.shares, func(s vm.Share) bool {
 		return s.GuestPath != "" && overlaps(dest, s.GuestPath)
 	}) {
 		return false
@@ -239,13 +306,14 @@ func (c *referenceCollector) add(target, via string) bool {
 	if len(c.out) >= maxReferencedFiles {
 		if !c.full {
 			c.full = true
-			c.warn("not copying more than %d files that the agent configuration names; list the ones it needs with import_config_extra or snapshots", maxReferencedFiles)
+			c.warn("not copying more than %d files that the agent configuration names; copy the ones it needs with snapshots", maxReferencedFiles)
 		}
 		return false
 	}
 	c.taken[dest] = true
-	s := snapshot{Mount: mountOf(target, dest), scan: agentSecretScan, via: via}
-	c.out = append(c.out, s)
+	// The resolved path is copied, and staging copies it only while it is
+	// still a regular file, so a link swapped in later cannot redirect it.
+	c.out = append(c.out, snapshot{Mount: mountOf(real, dest), scan: agentSecretScan, via: via, regular: true})
 	return true
 }
 
@@ -259,15 +327,31 @@ func denied(rel string) bool {
 
 // addGlob copies the files that pattern, an OpenCode instructions entry
 // resolved to an absolute path, matches; via names it. Elements are
-// path.Match patterns, and ** matches any number of directories. The walk
-// stays in the home directory, does not follow symbolic links and stops
-// after maxGlobVisits entries.
-func (c *referenceCollector) addGlob(pattern, via string) {
+// path.Match patterns, and ** matches any number of directories; OpenCode 1
+// (v1) matches wildcards only in the file name. Brace and extended glob
+// patterns are not expanded. The walk stays in the home directory, does not
+// follow symbolic links and stops after maxGlobVisits entries.
+func (c *referenceCollector) addGlob(pattern, via string, v1 bool) {
 	elems := strings.Split(filepath.ToSlash(pattern), "/")
 	i := slices.IndexFunc(elems, func(e string) bool { return strings.ContainsAny(e, "*?[") })
+	if unsupportedGlob(pattern) {
+		c.warn("not copying what %s names with %s: jailoc matches only *, ?, [...] and ** in instructions, so list the files one by one or with those wildcards", displayHome(via, c.home), displayHome(pattern, c.home))
+		return
+	}
 	if i < 0 {
 		c.add(pattern, via)
 		return
+	}
+	if v1 && i < len(elems)-1 {
+		c.warn("not copying what %s names with %s: OpenCode 1 matches wildcards only in the file name", displayHome(via, c.home), displayHome(pattern, c.home))
+		return
+	}
+	pats := elems[i:]
+	for _, p := range pats {
+		if _, err := path.Match(p, ""); err != nil {
+			c.warn("not copying what %s names with %s: %v", displayHome(via, c.home), displayHome(pattern, c.home), err)
+			return
+		}
 	}
 	base := filepath.FromSlash(strings.Join(elems[:i], "/"))
 	if base == "" {
@@ -276,7 +360,6 @@ func (c *referenceCollector) addGlob(pattern, via string) {
 	if !within(base, c.home) {
 		return
 	}
-	pats := elems[i:]
 	visits := 0
 	err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -310,20 +393,42 @@ func (c *referenceCollector) addGlob(pattern, via string) {
 	}
 }
 
+// unsupportedGlob reports whether pattern uses brace or extended glob syntax,
+// which OpenCode expands and jailoc does not.
+func unsupportedGlob(pattern string) bool {
+	if strings.Contains(pattern, "{") && strings.Contains(pattern, "}") {
+		return true
+	}
+	for _, op := range []string{"!(", "@(", "+(", "*(", "?("} {
+		if strings.Contains(pattern, op) {
+			return true
+		}
+	}
+	return false
+}
+
 // globMatch reports whether the path elements names match pats, where **
-// matches any number of elements.
+// matches any number of elements. It takes at most len(pats)*len(names)
+// steps.
 func globMatch(pats, names []string) bool {
-	if len(pats) == 0 {
-		return len(names) == 0
+	// match[j] reports whether pats[i:] matches names[j:], computed from the
+	// last pattern back.
+	match := make([]bool, len(names)+1)
+	match[len(names)] = true
+	for i := len(pats) - 1; i >= 0; i-- {
+		next := make([]bool, len(names)+1)
+		for j := len(names); j >= 0; j-- {
+			switch {
+			case pats[i] == "**":
+				next[j] = match[j] || (j < len(names) && next[j+1])
+			case j < len(names):
+				ok, _ := path.Match(pats[i], names[j])
+				next[j] = ok && match[j+1]
+			}
+		}
+		match = next
 	}
-	if pats[0] == "**" {
-		return globMatch(pats[1:], names) || (len(names) > 0 && globMatch(pats, names[1:]))
-	}
-	if len(names) == 0 {
-		return false
-	}
-	ok, _ := path.Match(pats[0], names[0])
-	return ok && globMatch(pats[1:], names[1:])
+	return match[0]
 }
 
 // globPrefix reports whether a path below the directory with the elements
@@ -346,108 +451,227 @@ func globPrefix(pats, names []string) bool {
 // fileSubstitution is an OpenCode {file:path} substitution.
 var fileSubstitution = regexp.MustCompile(`\{file:([^}]+)\}`)
 
+// openCodePromptFields are where OpenCode configuration holds prompts that
+// read a file with {file:...}: the agent prompt of OpenCode 1
+// (agent.<id>.prompt, also for modes), the agent system prompt of OpenCode 2
+// (agents.<id>.system) and command templates. Other values, such as an
+// apiKey read from a file, are not followed.
+var openCodePromptFields = [][]string{
+	{"agent", "*", "prompt"},
+	{"agents", "*", "system"},
+	{"agents", "*", "prompt"},
+	{"mode", "*", "prompt"},
+	{"command", "*", "template"},
+}
+
 // openCodeReferences returns the instructions entries of an OpenCode
 // configuration file that are not URLs, and the paths of the {file:...}
-// substitutions in its prompt and template values. Other values, such as
-// an apiKey read from a file, are not followed.
+// substitutions in its openCodePromptFields.
 func openCodeReferences(data []byte) (instructions, files []string, err error) {
 	v, err := hujson.Parse(data)
 	if err != nil {
 		return nil, nil, err
 	}
-	obj, ok := v.Value.(*hujson.Object)
-	if !ok {
-		return nil, nil, nil
-	}
-	for _, m := range obj.Members {
-		if memberName(m) != "instructions" {
-			continue
-		}
-		arr, ok := m.Value.Value.(*hujson.Array)
-		if !ok {
-			continue
-		}
-		for _, e := range arr.Elements {
-			if s, ok := stringValue(e); ok && s != "" && !strings.Contains(s, "://") {
-				instructions = append(instructions, s)
-			}
+	for _, s := range fieldStrings(v, "instructions") {
+		if s != "" && !strings.Contains(s, "://") {
+			instructions = append(instructions, s)
 		}
 	}
-	walkJSONStrings(v, func(name, s string) {
-		if name == "prompt" || name == "template" {
+	for _, field := range openCodePromptFields {
+		for _, s := range fieldStrings(v, field...) {
 			for _, m := range fileSubstitution.FindAllStringSubmatch(s, -1) {
 				files = append(files, strings.TrimSpace(m[1]))
 			}
 		}
-	})
+	}
 	return instructions, files, nil
 }
 
-// omoReferences returns the paths of the file:// URIs in the prompt and
-// prompt_append values of an OmO configuration file.
+// omoPromptFields are where OmO configuration takes file:// prompts.
+var omoPromptFields = [][]string{
+	{"agents", "*", "prompt"},
+	{"agents", "*", "prompt_append"},
+	{"categories", "*", "prompt_append"},
+}
+
+// omoReferences returns the paths of the file:// URIs in the omoPromptFields
+// of an OmO configuration file.
 func omoReferences(data []byte) ([]string, error) {
 	v, err := hujson.Parse(data)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	walkJSONStrings(v, func(name, s string) {
-		rest, ok := strings.CutPrefix(s, "file://")
-		if (name != "prompt" && name != "prompt_append") || !ok {
-			return
+	for _, field := range omoPromptFields {
+		for _, s := range fieldStrings(v, field...) {
+			rest, ok := strings.CutPrefix(s, "file://")
+			if !ok {
+				continue
+			}
+			if p, err := url.PathUnescape(rest); err == nil && p != "" {
+				out = append(out, p)
+			}
 		}
-		if p, err := url.PathUnescape(rest); err == nil && p != "" {
-			out = append(out, p)
-		}
-	})
+	}
 	return out, nil
 }
 
-// commandReferences returns the paths in the commands of Claude Code
-// settings (the command values under hooks and of fileSuggestion) or of a
-// GitHub Copilot CLI hook file (the bash, powershell and command values
-// under hooks): every word of a command written ~/..., $HOME/..., ${HOME}/...
-// or as an absolute path. Credential helpers such as apiKeyHelper are not
-// followed.
-func commandReferences(data []byte, kind agent.ReferenceKind) ([]string, error) {
+// hookCommand is a command that agent settings run.
+type hookCommand struct {
+	// command is the shell command, or the program of an exec form command.
+	command string
+	// exec is set for an exec form command, which runs without a shell.
+	exec bool
+}
+
+// hookCommands returns the commands of Claude Code settings (command hooks
+// and the file suggestion command) or of a GitHub Copilot CLI hook file
+// (command hooks: bash, else command; exec form exec). Credential helpers
+// such as apiKeyHelper are not followed.
+func hookCommands(data []byte, kind agent.ReferenceKind) ([]hookCommand, error) {
 	v, err := hujson.Parse(data)
 	if err != nil {
 		return nil, err
 	}
-	obj, ok := v.Value.(*hujson.Object)
-	if !ok {
-		return nil, nil
+	var out []hookCommand
+	if kind == agent.ClaudeCommands {
+		for _, h := range fieldValues(v, "hooks", "*", "*", "hooks", "*") {
+			if cmd, ok := claudeCommand(h); ok {
+				out = append(out, cmd)
+			}
+		}
+		for _, h := range fieldValues(v, "fileSuggestion") {
+			if cmd, ok := claudeCommand(h); ok {
+				out = append(out, cmd)
+			}
+		}
+		return out, nil
 	}
-	keys := []string{"command"}
-	if kind == agent.CopilotHookCommands {
-		keys = []string{"bash", "powershell", "command"}
-	}
-	var out []string
-	for _, m := range obj.Members {
-		top := memberName(m)
-		if top != "hooks" && (kind != agent.ClaudeCommands || top != "fileSuggestion") {
+	for _, h := range fieldValues(v, "hooks", "*", "*") {
+		if t, ok := fieldString(h, "type"); ok && t != "command" {
 			continue
 		}
-		walkJSONStrings(m.Value, func(name, s string) {
-			if slices.Contains(keys, name) {
-				out = append(out, commandPaths(s)...)
+		if exe, ok := fieldString(h, "exec"); ok {
+			out = append(out, hookCommand{command: exe, exec: true})
+			continue
+		}
+		for _, key := range []string{"bash", "command"} {
+			if s, ok := fieldString(h, key); ok {
+				out = append(out, hookCommand{command: s})
+				break
 			}
-		})
+		}
 	}
 	return out, nil
 }
 
-// commandPaths returns the words of the shell command s that name a file
-// in the home directory or by absolute path.
-func commandPaths(s string) []string {
-	var out []string
-	for _, w := range strings.Fields(s) {
-		w = strings.Trim(w, `"';&|()`)
-		if strings.HasPrefix(w, "~/") || strings.HasPrefix(w, "$HOME/") || strings.HasPrefix(w, "${HOME}/") || strings.HasPrefix(w, "/") {
-			out = append(out, w)
+// claudeCommand returns the command of a Claude Code command handler: the
+// shell form command alone, or the exec form command with args.
+func claudeCommand(h hujson.Value) (hookCommand, bool) {
+	if t, _ := fieldString(h, "type"); t != "command" {
+		return hookCommand{}, false
+	}
+	s, ok := fieldString(h, "command")
+	if !ok {
+		return hookCommand{}, false
+	}
+	return hookCommand{command: s, exec: len(fieldValues(h, "args")) > 0}, true
+}
+
+// shellSpecial are the characters that make a shell word more than a path.
+const shellSpecial = " \t\n\"'\\$`;&|<>(){}*?[]#"
+
+// addCommand copies the script that cmd, a command in via, runs when the
+// command is the script alone: a shell command written ~/..., $HOME/... or
+// ${HOME}/... without arguments or shell syntax. Commands that also pass
+// arguments or run an interpreter are not guessed at; the user is told to
+// copy their scripts with snapshots.
+func (c *referenceCollector) addCommand(cmd hookCommand, via string) {
+	s := strings.TrimSpace(cmd.command)
+	if cmd.exec {
+		// An exec form command runs without a shell, so only an absolute
+		// path names a file, which the VM does not have.
+		if filepath.IsAbs(s) {
+			c.target(s, "", via, false)
+		}
+		return
+	}
+	for _, prefix := range []string{"~/", "$HOME/", "${HOME}/"} {
+		rest, ok := strings.CutPrefix(s, prefix)
+		if !ok {
+			continue
+		}
+		if rest != "" && !strings.ContainsAny(rest, shellSpecial) {
+			c.add(filepath.Join(c.home, filepath.FromSlash(rest)), via)
+			return
+		}
+		break
+	}
+	if filepath.IsAbs(s) && !strings.ContainsAny(s, shellSpecial) {
+		c.target(s, "", via, false)
+		return
+	}
+	for w := range strings.FieldsSeq(s) {
+		w = strings.Trim(w, `"'`)
+		if strings.HasPrefix(w, "~/") || strings.HasPrefix(w, "$HOME/") || strings.HasPrefix(w, "${HOME}/") {
+			c.warn("not copying the files that the command %q in %s runs: jailoc copies a script only when the command is its path alone, so copy them with snapshots", s, displayHome(via, c.home))
+			return
+		}
+	}
+}
+
+// fieldValues returns the values under v at keys, where "*" stands for every
+// member of an object or element of an array.
+func fieldValues(v hujson.Value, keys ...string) []hujson.Value {
+	if len(keys) == 0 {
+		return []hujson.Value{v}
+	}
+	var out []hujson.Value
+	switch t := v.Value.(type) {
+	case *hujson.Object:
+		for _, m := range t.Members {
+			if keys[0] == "*" || memberName(m) == keys[0] {
+				out = append(out, fieldValues(m.Value, keys[1:]...)...)
+			}
+		}
+	case *hujson.Array:
+		if keys[0] == "*" {
+			for _, e := range t.Elements {
+				out = append(out, fieldValues(e, keys[1:]...)...)
+			}
 		}
 	}
 	return out
+}
+
+// fieldStrings returns the strings under v at keys (see fieldValues),
+// including the elements of a string array there.
+func fieldStrings(v hujson.Value, keys ...string) []string {
+	var out []string
+	for _, f := range fieldValues(v, keys...) {
+		if s, ok := stringValue(f); ok {
+			out = append(out, s)
+			continue
+		}
+		if arr, ok := f.Value.(*hujson.Array); ok {
+			for _, e := range arr.Elements {
+				if s, ok := stringValue(e); ok {
+					out = append(out, s)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// fieldString returns the string member key of the object v.
+func fieldString(v hujson.Value, key string) (string, bool) {
+	for _, f := range fieldValues(v, key) {
+		if s, ok := stringValue(f); ok {
+			return s, true
+		}
+	}
+	return "", false
 }
 
 // memberName returns the decoded name of an object member.
@@ -465,48 +689,63 @@ func stringValue(v hujson.Value) (string, bool) {
 	return lit.String(), true
 }
 
-// walkJSONStrings calls fn with every string value under v and the name of
-// the object member that holds it, or of the member that holds its array.
-func walkJSONStrings(v hujson.Value, fn func(name, s string)) {
-	var walk func(v hujson.Value, name string)
-	walk = func(v hujson.Value, name string) {
-		switch t := v.Value.(type) {
-		case *hujson.Object:
-			for _, m := range t.Members {
-				walk(m.Value, memberName(m))
-			}
-		case *hujson.Array:
-			for _, e := range t.Elements {
-				walk(e, name)
-			}
-		default:
-			if s, ok := stringValue(v); ok {
-				fn(name, s)
-			}
-		}
-	}
-	walk(v, "")
-}
-
 var (
 	// htmlComment is an HTML comment, which Claude Code drops before it
 	// reads imports.
 	htmlComment = regexp.MustCompile(`(?s)<!--.*?-->`)
 	// codeSpan is an inline code span.
 	codeSpan = regexp.MustCompile("`[^`\n]*`")
-	// markdownImport is an @path import at the start of a line or after
-	// white space.
-	markdownImport = regexp.MustCompile(`(?:^|\s)@(\S+)`)
+	// antigravityInclude is an Antigravity rule include, @[label](path).
+	antigravityInclude = regexp.MustCompile(`@\[[^\]\n]*\]\(([^)\s]+)\)`)
 )
 
-// markdownImports returns the @path imports of a Claude Code memory file,
-// or of a GEMINI.md file when gemini is set, outside code blocks and code
-// spans. Gemini CLI takes only paths that start with ., / or a letter.
-func markdownImports(data []byte, gemini bool) []string {
-	text := string(data)
-	if !gemini {
-		text = htmlComment.ReplaceAllString(text, "")
+// claudeImports returns the @path imports of a Claude Code memory file
+// outside HTML comments, code blocks and code spans: an @ at the start of a
+// line or after white space, up to the next white space that no backslash
+// escapes. Quoted paths are not imports.
+func claudeImports(data []byte) []string {
+	var out []string
+	for _, line := range markdownLines(htmlComment.ReplaceAllString(string(data), "")) {
+		for i := 0; i < len(line); i++ {
+			if line[i] != '@' || (i > 0 && !isSpace(line[i-1])) {
+				continue
+			}
+			var b strings.Builder
+			j := i + 1
+			for ; j < len(line) && !isSpace(line[j]); j++ {
+				if line[j] == '\\' && j+1 < len(line) {
+					j++
+				}
+				b.WriteByte(line[j])
+			}
+			i = j
+			p := b.String()
+			if p == "" || strings.ContainsAny(p[:1], `"'@`) || strings.Contains(p, "://") {
+				continue
+			}
+			out = append(out, p)
+		}
 	}
+	return out
+}
+
+// antigravityIncludes returns the paths of the @[label](path) includes of an
+// Antigravity rule file outside code blocks and code spans.
+func antigravityIncludes(data []byte) []string {
+	var out []string
+	for _, line := range markdownLines(string(data)) {
+		for _, m := range antigravityInclude.FindAllStringSubmatch(line, -1) {
+			if !strings.Contains(m[1], "://") {
+				out = append(out, m[1])
+			}
+		}
+	}
+	return out
+}
+
+// markdownLines returns the lines of text outside fenced code blocks, with
+// code spans blanked.
+func markdownLines(text string) []string {
 	var out []string
 	fence := ""
 	for line := range strings.SplitSeq(text, "\n") {
@@ -520,19 +759,8 @@ func markdownImports(data []byte, gemini bool) []string {
 			}
 			continue
 		}
-		if fence != "" {
-			continue
-		}
-		line = codeSpan.ReplaceAllString(line, " ")
-		for _, m := range markdownImport.FindAllStringSubmatch(line, -1) {
-			p := strings.TrimRight(m[1], ".,;:!?)]}>")
-			if p == "" || strings.ContainsAny(p[:1], `"'@`) || strings.Contains(p, "://") {
-				continue
-			}
-			if gemini && p[0] != '.' && p[0] != '/' && !isASCIILetter(p[0]) {
-				continue
-			}
-			out = append(out, p)
+		if fence == "" {
+			out = append(out, codeSpan.ReplaceAllString(line, " "))
 		}
 	}
 	return out
@@ -550,6 +778,6 @@ func fenceMarker(line string) string {
 	return ""
 }
 
-func isASCIILetter(b byte) bool {
-	return ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z')
+func isSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r'
 }
