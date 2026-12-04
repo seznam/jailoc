@@ -23,13 +23,16 @@ func TestOOMKills(t *testing.T) {
 	}
 	tests := []struct {
 		name    string
+		before  []string
 		console []string
 		want    []string
 	}{
 		{
 			name: "kills since the session start",
-			console: []string{
+			before: []string{
 				line(start.Add(-2*time.Hour), "pid=10 process=old anon_rss_mib=100 oom_score_adj=0"),
+			},
+			console: []string{
 				`time=2026-11-24T12:00:01Z level=INFO msg="ssh connection" user=agent`,
 				line(start.Add(time.Minute), "pid=271 process=gopls anon_rss_mib=1536 oom_score_adj=0"),
 				line(start.Add(2*time.Minute), `pid=300 process="node (v8)" anon_rss_mib=3072 oom_score_adj=-500`),
@@ -39,7 +42,7 @@ func TestOOMKills(t *testing.T) {
 		{
 			name: "guest clock behind the host",
 			console: []string{
-				line(start.Add(-20*time.Second).In(time.FixedZone("CET", 3600)), "pid=271 process=gopls anon_rss_mib=1536 oom_score_adj=0"),
+				line(start.Add(-10*time.Minute).In(time.FixedZone("CET", 3600)), "pid=271 process=gopls anon_rss_mib=1536 oom_score_adj=0"),
 			},
 			want: []string{"gopls (pid 271, 1536 MiB)"},
 		},
@@ -73,10 +76,21 @@ func TestOOMKills(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, []byte(strings.Join(tt.console, "\n")+"\n"), 0o600); err != nil {
+			if err := os.WriteFile(path, []byte(strings.Join(tt.before, "\n")+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if got := oomKills(stateDir, start); !reflect.DeepEqual(got, tt.want) {
+			snapshot := consoleSnapshot(stateDir)
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString(strings.Join(tt.console, "\n") + "\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if got := oomKills(stateDir, snapshot); !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("oomKills() = %q, want %q", got, tt.want)
 			}
 		})
@@ -85,11 +99,107 @@ func TestOOMKills(t *testing.T) {
 
 func TestOOMKillsWithoutConsoleLog(t *testing.T) {
 	t.Parallel()
-	if got := oomKills(t.TempDir(), time.Now()); got != nil {
+	if got := oomKills(t.TempDir(), nil); got != nil {
 		t.Fatalf("oomKills() = %q, want none", got)
 	}
 }
 
+func TestOOMKillsAcrossRotation(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	path := vm.ConsoleLogPath(stateDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := `time=2026-11-24T12:00:00Z level=WARN msg="out of memory: kernel killed a process" pid=1 process=old anon_rss_mib=1` + "\n"
+	fresh := `time=2026-11-24T11:00:00Z level=WARN msg="out of memory: kernel killed a process" pid=2 process=new anon_rss_mib=2` + "\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".1", []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := consoleSnapshot(stateDir)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".1", path+".2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(fresh), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"new (pid 2, 2 MiB)", "new (pid 2, 2 MiB)"}
+	if got := oomKills(stateDir, snapshot); !reflect.DeepEqual(got, want) {
+		t.Fatalf("oomKills() = %q, want %q", got, want)
+	}
+}
+
+func TestOOMKillsTailLimit(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	path := vm.ConsoleLogPath(stateDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `time=2026-11-24T12:00:00Z level=WARN msg="out of memory: kernel killed a process" pid=1 process=old anon_rss_mib=1` + "\n"
+	last := `time=2026-11-24T12:00:00Z level=WARN msg="out of memory: kernel killed a process" pid=2 process=new anon_rss_mib=2` + "\n"
+	if err := os.WriteFile(path, []byte(line+strings.Repeat("x", oomConsoleTail)+"\n"+last), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"new (pid 2, 2 MiB)"}
+	if got := oomKills(stateDir, nil); !reflect.DeepEqual(got, want) {
+		t.Fatalf("oomKills() = %q, want %q", got, want)
+	}
+}
+
+func TestSessionOOMKillsWaitsForLaterKill(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	path := vm.ConsoleLogPath(stateDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := consoleSnapshot(stateDir)
+	earlier := `time=2026-11-24T12:00:00Z level=WARN msg="out of memory: kernel killed a process" pid=1 process=gopls anon_rss_mib=1` + "\n"
+	later := `time=2026-11-24T12:00:01Z level=WARN msg="out of memory: kernel killed a process" pid=2 process=opencode anon_rss_mib=2` + "\n"
+	if err := os.WriteFile(path, []byte(earlier), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			done <- err
+			return
+		}
+		_, err = f.WriteString(later)
+		closeErr := f.Close()
+		if err == nil {
+			err = closeErr
+		}
+		done <- err
+	}()
+	got := sessionOOMKills(stateDir, snapshot, true)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"gopls (pid 1, 1 MiB)", "opencode (pid 2, 2 MiB)"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("sessionOOMKills() = %q, want %q", got, want)
+	}
+}
 func TestFormatAgentExitErrorOOM(t *testing.T) {
 	t.Parallel()
 	opencode1, _ := agent.Lookup("opencode1")

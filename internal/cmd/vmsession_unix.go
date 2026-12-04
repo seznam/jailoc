@@ -213,6 +213,7 @@ const (
 // detaches and leaves the agent running.
 func runSessionVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved, opts vmSessionOptions) error {
 	start := time.Now()
+	consoleStart := consoleSnapshot(vmStateDir(ws.Name))
 	if st, err := runningVM(vmStateDir(ws.Name)); err != nil {
 		return err
 	} else if st == nil {
@@ -304,7 +305,7 @@ func runSessionVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolve
 	switch outcome {
 	case outcomeExited:
 		if code != 0 {
-			return formatAgentExitError(ws, code, diagnose, sessionOOMKills(vmStateDir(ws.Name), start, code < 0))
+			return formatAgentExitError(ws, code, diagnose, sessionOOMKills(vmStateDir(ws.Name), consoleStart, code < 0))
 		}
 		return nil
 	case outcomeDetached:
@@ -318,7 +319,7 @@ func runSessionVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolve
 		return fmt.Errorf("session in workspace %q: %s", ws.Name, msg)
 	}
 	err = lostSessionError(ws, id, opts.dir)
-	if kills := oomKills(vmStateDir(ws.Name), start); len(kills) > 0 {
+	if kills := oomKills(vmStateDir(ws.Name), consoleStart); len(kills) > 0 {
 		return fmt.Errorf("%w; %s", err, oomNote(ws.Name, kills))
 	}
 	return err

@@ -4,6 +4,8 @@ package cmd
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,34 +18,76 @@ const (
 	// oomConsoleTail bounds how much of the guest console is scanned for OOM
 	// kills.
 	oomConsoleTail = 64 << 10
-	// oomClockSlack is how far before the session start an OOM kill still
-	// counts: the guest clock lags the host's for up to half a minute after
-	// the host sleeps.
-	oomClockSlack = time.Minute
 	// oomLogWait bounds the wait for the OOM kill of an agent killed by a
 	// signal: the guest's copy of the kernel report can reach the console log
 	// after the exit status reaches jailoc.
 	oomLogWait = time.Second
-	// oomLogPoll is how often the console log is read during oomLogWait.
-	oomLogPoll = 100 * time.Millisecond
 )
 
 // oomKillLine matches the line jailoc-guest logs to the console for each
 // kernel OOM kill (startOOMLog in internal/guest).
 var oomKillLine = regexp.MustCompile(`time=(\S+) level=WARN msg="out of memory: kernel killed a process" pid=(\d+) process=("(?:[^"\\]|\\.)*"|\S+) anon_rss_mib=(\d+)`)
 
-// oomKills describes the latest OOM kills the guest console log in stateDir
-// records since since, at most failureCauseLines of them.
-func oomKills(stateDir string, since time.Time) []string {
-	console, _ := readLogsTail(vm.ConsoleLogPaths(stateDir), oomConsoleTail)
-	since = since.Add(-oomClockSlack)
+// consoleSnapshot records the existing log files and their sizes at session
+// start. File identity preserves the boundary when the console log rotates.
+func consoleSnapshot(stateDir string) []os.FileInfo {
+	var files []os.FileInfo
+	for _, path := range vm.ConsoleLogPaths(stateDir) {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			files = append(files, info)
+		}
+	}
+	return files
+}
+
+// oomKills describes the latest OOM kills appended since the snapshot.
+func oomKills(stateDir string, snapshot []os.FileInfo) []string {
+	paths := vm.ConsoleLogPaths(stateDir)
+	var chunks []string
+	remaining := int64(oomConsoleTail)
+	truncated := false
+	for i := len(paths) - 1; i >= 0 && remaining > 0; i-- {
+		f, err := os.Open(paths[i]) //nolint:gosec // G304: jailoc-owned state path
+		if err != nil {
+			continue
+		}
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			_ = f.Close()
+			continue
+		}
+		var offset int64
+		for _, old := range snapshot {
+			if os.SameFile(info, old) && info.Size() >= old.Size() {
+				offset = old.Size()
+				break
+			}
+		}
+		size := info.Size() - offset
+		if size > remaining {
+			offset += size - remaining
+			size = remaining
+			truncated = true
+		}
+		data, err := io.ReadAll(io.NewSectionReader(f, offset, size))
+		_ = f.Close()
+		if err == nil {
+			chunks = append(chunks, string(data))
+			remaining -= int64(len(data))
+		}
+	}
+	var b strings.Builder
+	for i := len(chunks) - 1; i >= 0; i-- {
+		b.WriteString(chunks[i])
+	}
+	console := b.String()
+	if truncated {
+		_, console, _ = strings.Cut(console, "\n")
+	}
 	var kills []string
 	for line := range strings.SplitSeq(console, "\n") {
 		m := oomKillLine.FindStringSubmatch(line)
 		if m == nil {
-			continue
-		}
-		if at, err := time.Parse(time.RFC3339Nano, m[1]); err != nil || at.Before(since) {
 			continue
 		}
 		process := m[3]
@@ -56,16 +100,12 @@ func oomKills(stateDir string, since time.Time) []string {
 }
 
 // sessionOOMKills is oomKills for a session that ended. When the agent was
-// killed by a signal it waits up to oomLogWait for the guest's report.
-func sessionOOMKills(stateDir string, since time.Time, signaled bool) []string {
-	deadline := time.Now().Add(oomLogWait)
-	for {
-		kills := oomKills(stateDir, since)
-		if len(kills) > 0 || !signaled || time.Now().After(deadline) {
-			return kills
-		}
-		time.Sleep(oomLogPoll)
+// killed by a signal it waits oomLogWait for the guest's report.
+func sessionOOMKills(stateDir string, snapshot []os.FileInfo, signaled bool) []string {
+	if signaled {
+		time.Sleep(oomLogWait)
 	}
+	return oomKills(stateDir, snapshot)
 }
 
 // oomNote explains the OOM kills of a session in an error message.
