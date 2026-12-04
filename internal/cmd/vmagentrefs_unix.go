@@ -313,7 +313,7 @@ func (c *referenceCollector) add(target, via string) bool {
 	c.taken[dest] = true
 	// The resolved path is copied, and staging copies it only while it is
 	// still a regular file, so a link swapped in later cannot redirect it.
-	c.out = append(c.out, snapshot{Mount: mountOf(real, dest), scan: agentSecretScan, via: via, regular: true})
+	c.out = append(c.out, snapshot{Mount: mountOf(filepath.Join(c.home, realRel), dest), scan: agentSecretScan, via: via, regular: true})
 	return true
 }
 
@@ -623,25 +623,26 @@ func (c *referenceCollector) addCommand(cmd hookCommand, via string) {
 // fieldValues returns the values under v at keys, where "*" stands for every
 // member of an object or element of an array.
 func fieldValues(v hujson.Value, keys ...string) []hujson.Value {
-	if len(keys) == 0 {
-		return []hujson.Value{v}
-	}
-	var out []hujson.Value
-	switch t := v.Value.(type) {
-	case *hujson.Object:
-		for _, m := range t.Members {
-			if keys[0] == "*" || memberName(m) == keys[0] {
-				out = append(out, fieldValues(m.Value, keys[1:]...)...)
+	vals := []hujson.Value{v}
+	for _, key := range keys {
+		var next []hujson.Value
+		for _, v := range vals {
+			switch t := v.Value.(type) {
+			case *hujson.Object:
+				for _, m := range t.Members {
+					if key == "*" || memberName(m) == key {
+						next = append(next, m.Value)
+					}
+				}
+			case *hujson.Array:
+				if key == "*" {
+					next = append(next, t.Elements...)
+				}
 			}
 		}
-	case *hujson.Array:
-		if keys[0] == "*" {
-			for _, e := range t.Elements {
-				out = append(out, fieldValues(e, keys[1:]...)...)
-			}
-		}
+		vals = next
 	}
-	return out
+	return vals
 }
 
 // fieldStrings returns the strings under v at keys (see fieldValues),
