@@ -131,10 +131,16 @@ func referenceFile(kind agent.ReferenceKind, rel string) bool {
 
 // copied reports whether the guest gets rel, relative to the home
 // directory, from the host configuration that import_agent_config copies:
-// not when a configured snapshot or a share replaces it.
+// not when a configured snapshot replaces it, and not when a share overlaps
+// the configuration entry that holds it, which keeps the whole entry out of
+// the VM.
 func (c *referenceCollector) copied(rel string) bool {
-	dest := guestHome + "/" + rel
-	return c.h.Copies(rel) && !c.configuredAt(dest) && !c.shared(dest)
+	if !c.h.Copies(rel) || c.configuredAt(guestHome+"/"+rel) {
+		return false
+	}
+	return !slices.ContainsFunc(c.h.ConfigFiles, func(cf agent.ConfigFile) bool {
+		return (rel == cf.Path || strings.HasPrefix(rel, cf.Path+"/")) && c.shared(guestHome+"/"+cf.Path)
+	})
 }
 
 // shared reports whether dest lies in jailoc's guest directory or overlaps
@@ -704,8 +710,6 @@ var (
 	// htmlComment is an HTML comment, which Claude Code drops before it
 	// reads imports.
 	htmlComment = regexp.MustCompile(`(?s)<!--.*?-->`)
-	// codeSpan is an inline code span.
-	codeSpan = regexp.MustCompile("`[^`\n]*`")
 	// antigravityInclude is an Antigravity rule include, @[label](path).
 	antigravityInclude = regexp.MustCompile(`@\[[^\]\n]*\]\(([^)\s]+)\)`)
 )
@@ -771,10 +775,55 @@ func markdownLines(text string) []string {
 			continue
 		}
 		if fence == "" {
-			out = append(out, codeSpan.ReplaceAllString(line, " "))
+			out = append(out, blankCodeSpans(line))
 		}
 	}
 	return out
+}
+
+// blankCodeSpans replaces the code spans of line with a space each. A span
+// opens with a run of backticks and closes with the next run of the same
+// length; a run without one is literal text.
+func blankCodeSpans(line string) string {
+	var b strings.Builder
+	for i := 0; i < len(line); {
+		if line[i] != '`' {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+		n := backtickRun(line, i)
+		end := -1
+		for j := i + n; j < len(line); {
+			if line[j] != '`' {
+				j++
+				continue
+			}
+			m := backtickRun(line, j)
+			if m == n {
+				end = j + m
+				break
+			}
+			j += m
+		}
+		if end < 0 {
+			b.WriteString(line[i : i+n])
+			i += n
+			continue
+		}
+		b.WriteByte(' ')
+		i = end
+	}
+	return b.String()
+}
+
+// backtickRun returns the length of the run of backticks at line[i:].
+func backtickRun(line string, i int) int {
+	n := 0
+	for i+n < len(line) && line[i+n] == '`' {
+		n++
+	}
+	return n
 }
 
 // fenceMarker returns the run of backticks or tildes that opens or closes a

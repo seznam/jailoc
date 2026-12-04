@@ -113,7 +113,7 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 			agent: "claude",
 			files: map[string]string{
 				".claude/CLAUDE.md": "See @RTK.md and @~/docs/x.md. Also @~/docs/my\\ notes.md\n" +
-					"Not `@~/docs/span.md`, <!-- @~/docs/comment.md -->, user@example.com or @copilot.\n" +
+					"Not `@~/docs/span.md`, ``@~/docs/double.md``, <!-- @~/docs/comment.md -->, user@example.com or @copilot.\n" +
 					"```\n@~/docs/fence.md\n```\n" +
 					"@~/chain/1.md\n",
 				".claude/RTK.md":            "@~/docs/from-rtk.md",
@@ -126,6 +126,7 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 				"bin/arg.sh":                "not followed",
 				"docs/from-rtk.md":          "rtk",
 				"docs/span.md":              "not imported",
+				"docs/double.md":            "not imported",
 				"docs/comment.md":           "not imported",
 				"docs/fence.md":             "not imported",
 				".claude/shared/style.md":   "style",
@@ -170,7 +171,9 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 			name:  "Antigravity CLI includes",
 			agent: "agy",
 			files: map[string]string{
-				".gemini/GEMINI.md":      "@[a](./extra.md) @[b](~/tilde.md) @[c](sub/more.md) @plain.md",
+				".gemini/GEMINI.md":      "@[a](./extra.md) @[b](~/tilde.md) @[c](sub/more.md) @plain.md ``@[d](~/double.md)`` ``@[e](~/open.md)`",
+				"double.md":              "in a code span",
+				"open.md":                "after an unclosed run",
 				".gemini/extra.md":       "extra",
 				".gemini/sub/more.md":    "more",
 				"plain.md":               "not inlined",
@@ -182,6 +185,7 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 				".gemini/extra.md":    ".gemini/GEMINI.md",
 				".gemini/sub/more.md": ".gemini/GEMINI.md",
 				"tilde.md":            ".gemini/GEMINI.md",
+				"open.md":             ".gemini/GEMINI.md",
 			},
 		},
 		{
@@ -361,6 +365,28 @@ func TestAgentReferenceSnapshotsCredentialIdentity(t *testing.T) {
 	})
 	if len(shared) != 0 {
 		t.Errorf("with ~/.claude shared, copied = %+v, want nothing", shared)
+	}
+}
+
+// TestAgentReferenceSnapshotsSharedInsideEntry checks that a share inside a
+// configuration entry, which keeps the whole entry out of the VM, also stops
+// jailoc from following what the entry names.
+func TestAgentReferenceSnapshotsSharedInsideEntry(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeHome(t, home, map[string]string{
+		".config/opencode/opencode.json":      `{"instructions": ["~/notes/rules.md"]}`,
+		".config/opencode/skills/go/SKILL.md": "skill",
+		"notes/rules.md":                      "rules",
+	})
+	openCode, _ := agent.Lookup("opencode2")
+	warn := func(format string, args ...any) { t.Errorf("unexpected warning: "+format, args...) }
+	if refs := agentReferenceSnapshots(openCode, home, nil, nil, map[string]bool{}, warn); len(refs) != 1 {
+		t.Fatalf("without a share, copied = %+v, want ~/notes/rules.md", refs)
+	}
+	shares := []vm.Share{{GuestPath: guestHome + "/.config/opencode/skills"}}
+	if refs := agentReferenceSnapshots(openCode, home, shares, nil, map[string]bool{}, warn); len(refs) != 0 {
+		t.Errorf("with ~/.config/opencode/skills shared, copied = %+v, want nothing", refs)
 	}
 }
 
