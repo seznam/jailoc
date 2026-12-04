@@ -152,7 +152,7 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 				"bin/run.sh":              ".claude/settings.json",
 				"bin/suggest.sh":          ".claude/settings.json",
 			},
-			wantWarn: []string{`not copying the files that the command "bash ~/bin/hook.sh --check" in ~/.claude/settings.json runs`},
+			wantWarn: []string{`not copying the files that a hook command in ~/.claude/settings.json runs`},
 		},
 		{
 			name:  "Copilot hook commands",
@@ -310,6 +310,97 @@ func TestAgentReferenceSnapshotsConfigured(t *testing.T) {
 	want := []string{"d/1.md", "d/2.md", "d/3.md", "d/4.md", "d/5.md"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("copied = %v, want %v", got, want)
+	}
+}
+
+// TestAgentReferenceSnapshotsCredentialIdentity checks that links to
+// credentials are recognized by file identity, that a reference directory
+// reached through a symbolic link is walked, and that configuration shared
+// into the VM is not read.
+func TestAgentReferenceSnapshotsCredentialIdentity(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeHome(t, home, map[string]string{
+		".claude/CLAUDE.md":    "@~/dotfiles/netrc @~/hard.md @~/ok.md",
+		"dotfiles/netrc":       "machine example.com",
+		"dotfiles/rules/go.md": "@~/rule.md",
+		"ok.md":                "ok",
+		"rule.md":              "rule",
+		".ssh/id_ed25519":      "key",
+	})
+	if err := os.Symlink(filepath.Join(home, "dotfiles", "netrc"), filepath.Join(home, ".netrc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(home, ".ssh", "id_ed25519"), filepath.Join(home, "hard.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "dotfiles", "rules"), filepath.Join(home, ".claude", "rules")); err != nil {
+		t.Fatal(err)
+	}
+	claude, _ := agent.Lookup("claude")
+	var warnings []string
+	refs := agentReferenceSnapshots(claude, home, nil, nil, map[string]bool{}, func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	})
+	var got []string
+	for _, s := range refs {
+		got = append(got, strings.TrimPrefix(s.Container, guestHome+"/"))
+	}
+	slices.Sort(got)
+	if want := []string{"ok.md", "rule.md"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("copied = %v, want %v", got, want)
+	}
+	for _, want := range []string{"not copying ~/dotfiles/netrc", "not copying ~/hard.md"} {
+		if !slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, want) }) {
+			t.Errorf("warnings = %q, want one containing %q", warnings, want)
+		}
+	}
+
+	shared := agentReferenceSnapshots(claude, home, []vm.Share{{GuestPath: guestHome + "/.claude"}}, nil, map[string]bool{}, func(format string, args ...any) {
+		t.Errorf("unexpected warning: "+format, args...)
+	})
+	if len(shared) != 0 {
+		t.Errorf("with ~/.claude shared, copied = %+v, want nothing", shared)
+	}
+}
+
+// TestCopyReferencedIdentity checks that staging refuses a file that is no
+// longer the one that was checked.
+func TestCopyReferencedIdentity(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeHome(t, dir, map[string]string{"a.md": "a", "b.md": "b"})
+	info, err := os.Stat(filepath.Join(dir, "a.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	if err := copyReferenced(root, filepath.Join(dir, "a.md"), "a.md", info); err != nil {
+		t.Errorf("copy of the checked file: %v", err)
+	}
+	err = copyReferenced(root, filepath.Join(dir, "b.md"), "b.md", info)
+	if err == nil || !strings.Contains(err.Error(), "is no longer the file that the agent configuration names") {
+		t.Errorf("copy of another file: %v, want an identity error", err)
+	}
+}
+
+// TestImportConfigWithoutReferrer checks that the import_config hint leaves
+// out the file that names a file with a secret.
+func TestImportConfigWithoutReferrer(t *testing.T) {
+	t.Parallel()
+	home := "/home/u"
+	claude, _ := agent.Lookup("claude")
+	ws := &workspace.Resolved{Name: "w", Agent: claude}
+	got := importConfigWithout(ws, home, []secretFinding{{file: home + "/notes/x.md", via: home + "/.claude/CLAUDE.md"}})
+	if slices.Contains(got, "~/.claude/CLAUDE.md") {
+		t.Errorf("import_config hint = %v, want it without ~/.claude/CLAUDE.md", got)
+	}
+	if !slices.Contains(got, "~/.claude/settings.json") {
+		t.Errorf("import_config hint = %v, want the other entries", got)
 	}
 }
 

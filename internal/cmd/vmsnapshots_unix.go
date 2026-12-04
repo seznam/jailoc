@@ -52,9 +52,10 @@ type snapshot struct {
 	// snapshot's file (see agentReferenceSnapshots), or "".
 	via string
 	// regular marks a file that agent configuration names: staging copies it
-	// only while it is still a regular file and does not follow a symbolic
-	// link that replaced it.
+	// only while it is still the regular file info describes and does not
+	// follow a symbolic link that replaced it.
 	regular bool
+	info    fs.FileInfo
 }
 
 // vmSnapshots returns the workspace snapshots: the Git configuration
@@ -342,7 +343,7 @@ func stageChildSnapshot(root *os.Root, parentDst, rel string, c snapshot) error 
 // dst inside root.
 func stageSnapshot(root *os.Root, c snapshot, dst string) error {
 	if c.regular {
-		return copyReferenced(root, c.Host, dst)
+		return copyReferenced(root, c.Host, dst, c.info)
 	}
 	if c.data == nil {
 		return copyTree(root, c.Host, dst, c.include, c.exclude, c.extra)
@@ -489,10 +490,10 @@ func copyRegular(root *os.Root, src, dst string, perm fs.FileMode) error {
 }
 
 // copyReferenced copies the host file src, which agent configuration names,
-// to dst inside root. It fails when src is no longer a regular file, without
-// following a symbolic link or blocking on a pipe that replaced it after
-// agentReferenceSnapshots checked it.
-func copyReferenced(root *os.Root, src, dst string) error {
+// to dst inside root. It fails when src is no longer the regular file want
+// that agentReferenceSnapshots checked, without following a symbolic link
+// or blocking on a pipe that replaced it or a directory above it.
+func copyReferenced(root *os.Root, src, dst string, want fs.FileInfo) error {
 	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: checked file under the home directory
 	if err != nil {
 		return fmt.Errorf("open %s: %w", src, err)
@@ -502,8 +503,8 @@ func copyReferenced(root *os.Root, src, dst string) error {
 	if err != nil {
 		return fmt.Errorf("stat %s: %w", src, err)
 	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is no longer a regular file", src)
+	if !info.Mode().IsRegular() || want == nil || !os.SameFile(info, want) {
+		return fmt.Errorf("%s is no longer the file that the agent configuration names", src)
 	}
 	out, err := root.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm()|0o400)
 	if err != nil {

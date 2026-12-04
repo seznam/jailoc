@@ -68,28 +68,35 @@ var gitPathKeys = map[string]bool{
 // files git_config copies only when they are gitPublicFiles.
 var gitCredentialDirs = []string{".ssh", ".gnupg", ".aws"}
 
-// protected is an existing directory of gitCredentialDirs or a file in one,
-// with the name of the directory.
+// protected is an existing credentials directory or a file in one, or a
+// credentials file, with the name of the directory or file.
 type protected struct {
 	dir  string
 	info fs.FileInfo
 }
 
+// credentials holds the identities of credentials directories and files
+// under the home directory, so a copy can be checked against them whatever
+// path names it.
+type credentials struct {
+	dirs       []protected // credentials directories
+	files      []protected // credentials files and the files in the directories
+	incomplete string      // credentials directory that exceeded maxProtectedEntries
+}
+
 // gitConfigCopier collects the git_config snapshots.
 type gitConfigCopier struct {
-	home       string
-	xdg        string
-	keys       []string // git_config_keys patterns
-	warn       func(format string, args ...any)
-	out        []snapshot
-	refs       []func()           // references yet to be followed
-	seen       map[[2]string]bool // host paths with their requested guest paths
-	dests      map[string]claim   // guest paths
-	dirs       []protected        // credentials directories
-	files      []protected        // files in the credentials directories
-	stores     []fs.FileInfo      // Git credential stores
-	incomplete string             // credentials directory that exceeded maxProtectedEntries
-	count      int
+	home  string
+	xdg   string
+	keys  []string // git_config_keys patterns
+	warn  func(format string, args ...any)
+	out   []snapshot
+	refs  []func()           // references yet to be followed
+	seen  map[[2]string]bool // host paths with their requested guest paths
+	dests map[string]claim   // guest paths
+	credentials
+	stores []fs.FileInfo // Git credential stores
+	count  int
 }
 
 // claim is the host file copied to a guest path.
@@ -114,7 +121,7 @@ func gitConfigSnapshots(home, xdg string, keys []string, warn func(format string
 	}
 	c := &gitConfigCopier{home: home, xdg: xdg, keys: keys, warn: warn, seen: map[[2]string]bool{}, dests: map[string]claim{}}
 	for _, name := range gitCredentialDirs {
-		c.protect(name)
+		c.protect(home, name)
 	}
 	for _, p := range []string{
 		filepath.Join(home, ".git-credentials"),
@@ -144,13 +151,13 @@ func gitConfigSnapshots(home, xdg string, keys []string, warn func(format string
 // directory cannot stall the start of a workspace.
 var maxProtectedEntries = 1 << 16
 
-// protect records the credentials directory name under the home directory,
-// the directories it links to and the files in all of them. Recording the
+// protect records the credentials directory or file name under home, the
+// directories it links to and the files in all of them. Recording the
 // files, and the files their links point to, catches hard links to them
 // elsewhere. Entries that cannot be read are skipped; the directory check
 // still covers the paths under them.
-func (c *gitConfigCopier) protect(name string) {
-	queue := []string{filepath.Join(c.home, name)}
+func (c *credentials) protect(home, name string) {
+	queue := []string{filepath.Join(home, name)}
 	entries := 0
 	for len(queue) > 0 {
 		if entries >= maxProtectedEntries {
@@ -164,7 +171,11 @@ func (c *gitConfigCopier) protect(name string) {
 		if err != nil {
 			continue
 		}
-		info, err := os.Stat(root) //nolint:gosec // G703: credentials directory path
+		info, err := os.Stat(root) //nolint:gosec // G703: credentials path
+		if err == nil && info.Mode().IsRegular() {
+			c.files = append(c.files, protected{dir: name, info: info})
+			continue
+		}
 		if err != nil || !info.IsDir() || slices.ContainsFunc(c.dirs, func(d protected) bool { return os.SameFile(d.info, info) }) {
 			continue
 		}
@@ -316,27 +327,32 @@ func (c *gitConfigCopier) load(key, src, dest string, public bool) (string, []by
 
 // credential returns why the file src, which resolves to resolved and is
 // described by info, must not be copied: it is a Git credential store,
-// reported as store, it is or links to a file in a credentials directory, or
-// src or resolved lies in one. Files and directories are compared by
-// identity, so symbolic links, hard links and the letter case of names
-// cannot hide them.
+// reported as store, or holds reports it.
 func (c *gitConfigCopier) credential(src, resolved string, info fs.FileInfo) (where string, store bool) {
 	for _, s := range c.stores {
 		if os.SameFile(s, info) {
 			return "a Git credential store", true
 		}
 	}
+	return c.holds([]string{src, resolved}, info), false
+}
+
+// holds returns why the file described by info and named by paths must not
+// be copied: it is or links to a protected file, or one of paths lies in a
+// protected directory. Files and directories are compared by identity, so
+// symbolic links, hard links and the letter case of names cannot hide them.
+func (c *credentials) holds(paths []string, info fs.FileInfo) string {
 	for _, f := range c.files {
 		if os.SameFile(f.info, info) {
-			return "in ~/" + f.dir, false
+			return "in ~/" + f.dir
 		}
 	}
-	for _, p := range []string{src, resolved} {
+	for _, p := range paths {
 		for d := filepath.Dir(p); ; d = filepath.Dir(d) {
-			if di, err := os.Stat(d); err == nil { //nolint:gosec // G703: Git configuration path
+			if di, err := os.Stat(d); err == nil { //nolint:gosec // G703: path checked for credentials
 				for _, cd := range c.dirs {
 					if os.SameFile(cd.info, di) {
-						return "in ~/" + cd.dir, false
+						return "in ~/" + cd.dir
 					}
 				}
 			}
@@ -346,9 +362,9 @@ func (c *gitConfigCopier) credential(src, resolved string, info fs.FileInfo) (wh
 		}
 	}
 	if c.incomplete != "" {
-		return fmt.Sprintf("not checked because ~/%s has more than %d entries", c.incomplete, maxProtectedEntries), false
+		return fmt.Sprintf("not checked because ~/%s has more than %d entries", c.incomplete, maxProtectedEntries)
 	}
-	return "", false
+	return ""
 }
 
 // readSame reads the regular file path if it is the file info describes and

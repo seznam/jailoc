@@ -823,6 +823,9 @@ func workspaceSpec(ctx context.Context, ws *workspace.Resolved, rt vmRuntimeFile
 		g.Env = append(g.Env, ws.Agent.TUIPlugin.Env()+"="+filepath.Join(guestCacheDir, "tui-container.json"))
 	case agent.OpenCode2TUI:
 		content, err := cliConfigContent(ws)
+		if err == nil && len(scanData("cli.json", []byte(content), agentSecretScan)) > 0 {
+			err = errors.New("the plugins list of cli.json or tui.json holds what looks like a secret")
+		}
 		if err != nil {
 			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: not loading the jailoc TUI plugin: %v\n", err)
 		} else {

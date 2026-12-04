@@ -63,6 +63,9 @@ type referenceCollector struct {
 	out  []snapshot
 	warn func(format string, args ...any)
 	full bool
+	// creds are the identities of the files in referenceDenied, so a link to
+	// one under another name is not copied either.
+	creds credentials
 }
 
 // agentReferenceSnapshots returns snapshots of the files that the copied
@@ -80,6 +83,9 @@ func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, co
 		realHome = home
 	}
 	c := &referenceCollector{h: h, home: home, realHome: realHome, shares: shares, configured: configured, taken: taken, read: map[string]int{}, warn: warn}
+	for _, name := range referenceDenied {
+		c.creds.protect(home, name)
+	}
 	for _, r := range h.References {
 		src := filepath.Join(home, filepath.FromSlash(r.Path))
 		info, err := os.Stat(src) //nolint:gosec // G703: agent configuration in the user's home
@@ -92,17 +98,13 @@ func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, co
 			}
 			continue
 		}
-		err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
+		// walkSnapshot resolves a linked directory, as the agent does.
+		err = walkSnapshot(src, nil, nil, func(_, inDir string, d fs.DirEntry) error {
+			if !d.Type().IsRegular() {
+				return nil
 			}
-			rel, err := filepath.Rel(home, p)
-			if err != nil || !d.Type().IsRegular() {
-				return nil //nolint:nilerr // p lies below src, which lies in home
-			}
-			inDir, _ := filepath.Rel(src, p)
-			if referenceFile(r.Kind, filepath.ToSlash(inDir)) && c.copied(filepath.ToSlash(rel)) {
-				c.readRefs(p, r.Kind, 0)
+			if referenceFile(r.Kind, inDir) && c.copied(path.Join(r.Path, inDir)) {
+				c.readRefs(filepath.Join(src, filepath.FromSlash(inDir)), r.Kind, 0)
 			}
 			return nil
 		})
@@ -128,9 +130,19 @@ func referenceFile(kind agent.ReferenceKind, rel string) bool {
 }
 
 // copied reports whether the guest gets rel, relative to the home
-// directory, from the host configuration that import_agent_config copies.
+// directory, from the host configuration that import_agent_config copies:
+// not when a configured snapshot or a share replaces it.
 func (c *referenceCollector) copied(rel string) bool {
-	return c.h.Copies(rel) && !c.configuredAt(guestHome+"/"+rel)
+	dest := guestHome + "/" + rel
+	return c.h.Copies(rel) && !c.configuredAt(dest) && !c.shared(dest)
+}
+
+// shared reports whether dest lies in jailoc's guest directory or overlaps
+// a share.
+func (c *referenceCollector) shared(dest string) bool {
+	return overlaps(dest, guest.Dir) || slices.ContainsFunc(c.shares, func(s vm.Share) bool {
+		return s.GuestPath != "" && overlaps(dest, s.GuestPath)
+	})
 }
 
 // configuredAt reports whether a configured snapshot overlaps dest.
@@ -290,7 +302,7 @@ func (c *referenceCollector) add(target, via string) bool {
 		return false
 	}
 	realRel, err := filepath.Rel(c.realHome, real)
-	if denied(rel) || err != nil || !within(real, c.realHome) || denied(filepath.ToSlash(realRel)) {
+	if denied(rel) || err != nil || !within(real, c.realHome) || denied(filepath.ToSlash(realRel)) || c.creds.holds([]string{target, real}, info) != "" {
 		c.warn("not copying %s, which %s names: it is outside the home directory or holds credentials", displayHome(target, c.home), displayHome(via, c.home))
 		return false
 	}
@@ -298,9 +310,7 @@ func (c *referenceCollector) add(target, via string) bool {
 	if c.taken[dest] {
 		return true
 	}
-	if overlaps(dest, guest.Dir) || c.configuredAt(dest) || slices.ContainsFunc(c.shares, func(s vm.Share) bool {
-		return s.GuestPath != "" && overlaps(dest, s.GuestPath)
-	}) {
+	if c.configuredAt(dest) || c.shared(dest) {
 		return false
 	}
 	if len(c.out) >= maxReferencedFiles {
@@ -313,7 +323,7 @@ func (c *referenceCollector) add(target, via string) bool {
 	c.taken[dest] = true
 	// The resolved path is copied, and staging copies it only while it is
 	// still a regular file, so a link swapped in later cannot redirect it.
-	c.out = append(c.out, snapshot{Mount: mountOf(filepath.Join(c.home, realRel), dest), scan: agentSecretScan, via: via, regular: true})
+	c.out = append(c.out, snapshot{Mount: mountOf(filepath.Join(c.home, realRel), dest), scan: agentSecretScan, via: via, regular: true, info: info})
 	return true
 }
 
@@ -614,7 +624,7 @@ func (c *referenceCollector) addCommand(cmd hookCommand, via string) {
 	for w := range strings.FieldsSeq(s) {
 		w = strings.Trim(w, `"'`)
 		if strings.HasPrefix(w, "~/") || strings.HasPrefix(w, "$HOME/") || strings.HasPrefix(w, "${HOME}/") {
-			c.warn("not copying the files that the command %q in %s runs: jailoc copies a script only when the command is its path alone, so copy them with snapshots", s, displayHome(via, c.home))
+			c.warn("not copying the files that a hook command in %s runs: jailoc copies a script only when the command is its path alone, so copy them with snapshots", displayHome(via, c.home))
 			return
 		}
 	}

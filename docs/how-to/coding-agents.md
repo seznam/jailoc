@@ -126,7 +126,7 @@ jailoc checks the copied configuration for secrets, such as a literal API key in
 
 ```toml
 [workspaces.my-project.secrets.env.ANTHROPIC_API_KEY]
-from_command = ["pass", "show", "anthropic"]
+from_command = "pass show anthropic"
 ```
 
 ```json

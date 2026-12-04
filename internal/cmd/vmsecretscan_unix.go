@@ -404,7 +404,7 @@ func secretsFoundError(ws *workspace.Resolved, home string, findings []secretFin
 		name := ws.Agent.Name
 		fmt.Fprintf(&b, "\nFix each agent configuration file above (import_agent_config) in one of these ways:\n")
 		fmt.Fprintf(&b, "  - Keep the secret out of the file: store it as a jailoc secret, for example\n")
-		fmt.Fprintf(&b, "        [%s.secrets.env.API_KEY]\n        from_env = \"API_KEY\"   # or from_file = \"~/.secrets/api-key\", from_command = [\"pass\", \"show\", \"api-key\"]\n", table)
+		fmt.Fprintf(&b, "        [%s.secrets.env.API_KEY]\n        from_env = \"API_KEY\"   # or from_file = \"~/.secrets/api-key\", from_command = \"pass show api-key\"\n", table)
 		fmt.Fprintf(&b, "    and replace the value in the file with a reference the agent resolves from the environment,\n")
 		fmt.Fprintf(&b, "    such as \"{env:API_KEY}\" in OpenCode or the variable name where the agent accepts one.\n")
 		if keep := importConfigWithout(ws, home, findings); len(keep) > 0 {
@@ -441,7 +441,7 @@ func secretsFoundError(ws *workspace.Resolved, home string, findings []secretFin
 
 // importConfigWithout returns the import_config entries of the workspace
 // agent's configuration without the entries that hold a file with an agent
-// finding.
+// finding or the file that names it, which would copy it again.
 func importConfigWithout(ws *workspace.Resolved, home string, findings []secretFinding) []string {
 	var out []string
 	for _, cf := range ws.Agent.ConfigFiles {
@@ -453,10 +453,13 @@ func importConfigWithout(ws *workspace.Resolved, home string, findings []secretF
 			}
 		}
 		for _, e := range entries {
-			if !slices.ContainsFunc(findings, func(f secretFinding) bool {
-				rel, ok := strings.CutPrefix(displayHome(f.file, home), "~/")
+			holds := func(file string) bool {
+				rel, ok := strings.CutPrefix(displayHome(file, home), "~/")
 				included, _ := agent.IncludeMatch([]string{e}, rel)
-				return !f.git && ok && included
+				return ok && included
+			}
+			if !slices.ContainsFunc(findings, func(f secretFinding) bool {
+				return !f.git && (holds(f.file) || f.via != "" && holds(f.via))
 			}) {
 				out = append(out, "~/"+e)
 			}
