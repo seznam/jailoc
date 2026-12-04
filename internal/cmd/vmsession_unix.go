@@ -305,7 +305,7 @@ func runSessionVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolve
 	switch outcome {
 	case outcomeExited:
 		if code != 0 {
-			return formatAgentExitError(ws, code, diagnose, sessionOOMKills(vmStateDir(ws.Name), consoleStart, code < 0))
+			return agentExitError(ws, code, diagnose, vmStateDir(ws.Name), consoleStart, time.After(oomLogWait))
 		}
 		return nil
 	case outcomeDetached:
@@ -373,6 +373,15 @@ func runningSessionDir(infos []session.Info, id string) (string, bool) {
 // back to the agent working in dir.
 func missingSessionError(ws *workspace.Resolved, id, dir string) error {
 	return fmt.Errorf("session %s does not run in workspace %q; sessions end when the VM stops. List the running ones with `%s`, or continue the agent's last conversation with `%s`", escapeVisible(id), ws.Name, jailocCommand(ws, "sessions"), jailocCommand(ws, "-c", dir))
+}
+
+// agentExitError reports a failed agent exit with the OOM kills the console
+// log in stateDir records since snapshot, read once settle fires: the
+// guest's copy of the kernel report can reach the log after the exit status
+// reaches jailoc.
+func agentExitError(ws *workspace.Resolved, code int, diagnose bool, stateDir string, snapshot []os.FileInfo, settle <-chan time.Time) error {
+	<-settle
+	return formatAgentExitError(ws, code, diagnose, oomKills(stateDir, snapshot))
 }
 
 // formatAgentExitError reports the agent's exit status code, -1 when a

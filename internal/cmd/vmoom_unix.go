@@ -18,9 +18,10 @@ const (
 	// oomConsoleTail bounds how much of the guest console is scanned for OOM
 	// kills.
 	oomConsoleTail = 64 << 10
-	// oomLogWait bounds the wait for the OOM kill of an agent killed by a
-	// signal: the guest's copy of the kernel report can reach the console log
-	// after the exit status reaches jailoc.
+	// oomLogWait is how long a failed agent exit waits before reading the OOM
+	// kills: the guest's copy of the kernel report, for the agent or for a
+	// process whose death made it fail, can reach the console log after the
+	// exit status reaches jailoc.
 	oomLogWait = time.Second
 )
 
@@ -97,15 +98,6 @@ func oomKills(stateDir string, snapshot []os.FileInfo) []string {
 		kills = append(kills, fmt.Sprintf("%s (pid %s, %s MiB)", escapeVisible(process), m[2], m[4]))
 	}
 	return lastN(kills, failureCauseLines)
-}
-
-// sessionOOMKills is oomKills for a session that ended. When the agent was
-// killed by a signal it waits oomLogWait for the guest's report.
-func sessionOOMKills(stateDir string, snapshot []os.FileInfo, signaled bool) []string {
-	if signaled {
-		time.Sleep(oomLogWait)
-	}
-	return oomKills(stateDir, snapshot)
 }
 
 // oomNote explains the OOM kills of a session in an error message.

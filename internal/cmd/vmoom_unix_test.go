@@ -163,43 +163,67 @@ func TestOOMKillsTailLimit(t *testing.T) {
 	}
 }
 
-func TestSessionOOMKillsWaitsForLaterKill(t *testing.T) {
+func TestAgentExitErrorWaitsForLateOOMReport(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	path := vm.ConsoleLogPath(stateDir)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	snapshot := consoleSnapshot(stateDir)
+	opencode1, _ := agent.Lookup("opencode1")
+	ws := &workspace.Resolved{Name: "szn", Agent: opencode1}
 	earlier := `time=2026-11-24T12:00:00Z level=WARN msg="out of memory: kernel killed a process" pid=1 process=gopls anon_rss_mib=1` + "\n"
-	later := `time=2026-11-24T12:00:01Z level=WARN msg="out of memory: kernel killed a process" pid=2 process=opencode anon_rss_mib=2` + "\n"
-	if err := os.WriteFile(path, []byte(earlier), 0o600); err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name string
+		code int
+		late string
+		want string
+	}{
+		{
+			name: "agent killed",
+			code: -1,
+			late: `time=2026-11-24T12:00:01Z level=WARN msg="out of memory: kernel killed a process" pid=2 process=opencode anon_rss_mib=2` + "\n",
+			want: "opencode was killed by a signal; the VM ran out of memory and the kernel killed gopls (pid 1, 1 MiB), opencode (pid 2, 2 MiB);",
+		},
+		{
+			name: "child killed, agent failed",
+			code: 1,
+			late: `time=2026-11-24T12:00:01Z level=WARN msg="out of memory: kernel killed a process" pid=3 process=node anon_rss_mib=3` + "\n",
+			want: "opencode exited with status 1; the VM ran out of memory and the kernel killed gopls (pid 1, 1 MiB), node (pid 3, 3 MiB);",
+		},
 	}
-	done := make(chan error, 1)
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0) //nolint:gosec // G304: test temp path
-		if err != nil {
-			done <- err
-			return
-		}
-		_, err = f.WriteString(later)
-		closeErr := f.Close()
-		if err == nil {
-			err = closeErr
-		}
-		done <- err
-	}()
-	got := sessionOOMKills(stateDir, snapshot, true)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"gopls (pid 1, 1 MiB)", "opencode (pid 2, 2 MiB)"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("sessionOOMKills() = %q, want %q", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := t.TempDir()
+			path := vm.ConsoleLogPath(stateDir)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			snapshot := consoleSnapshot(stateDir)
+			if err := os.WriteFile(path, []byte(earlier), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			settle := make(chan time.Time)
+			result := make(chan error, 1)
+			go func() { result <- agentExitError(ws, tt.code, true, stateDir, snapshot, settle) }()
+			// The report reaches the console log after the exit status.
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0) //nolint:gosec // G304: test temp path
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString(tt.late); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			settle <- time.Time{}
+			select {
+			case err := <-result:
+				assertContains(t, err.Error(), tt.want)
+			case <-time.After(10 * time.Second):
+				t.Fatal("agentExitError did not return after settle")
+			}
+		})
 	}
 }
+
 func TestFormatAgentExitErrorOOM(t *testing.T) {
 	t.Parallel()
 	opencode1, _ := agent.Lookup("opencode1")
