@@ -1,5 +1,29 @@
 # Changelog
 
+## [2.13.0](https://github.com/seznam/jailoc/compare/v2.12.0...v2.13.0) (2026-12-04)
+
+
+### Features
+
+* **build:** add test-mac-e2e task for VM tests on a Mac ([508175f](https://github.com/seznam/jailoc/commit/508175f6eebff491fd2e1e6588a7aca2152ee3e4))
+* **build:** add test-mac-e2e task for VM tests on a Mac ([df8727b](https://github.com/seznam/jailoc/commit/df8727b58b38efd28ceb9c945b9ebc9771537891))
+
+
+### Bug Fixes
+
+* **build:** quote e2e task paths for checkouts with spaces ([28e40c7](https://github.com/seznam/jailoc/commit/28e40c7104ce3a9d389b424070d3cc0df53fe0da))
+* **build:** strip the tarball directory when unpacking the e2e runtime ([f161dde](https://github.com/seznam/jailoc/commit/f161dde0b6cc05abb10e765379b0fa59b9f14f4f))
+* **cmd:** name the OOM kills when an agent session fails ([9fc150a](https://github.com/seznam/jailoc/commit/9fc150a5382ef230a15cf77fa2b29dbfaac40d7c))
+* **cmd:** name the OOM kills when an agent session fails ([3f4fa51](https://github.com/seznam/jailoc/commit/3f4fa514e2b7b21fec726389f9ee698fda67c425))
+* **cmd:** track session OOM reports across clock skew ([412d215](https://github.com/seznam/jailoc/commit/412d2152a06ffc412c57490e9247a32e2135662b))
+* **cmd:** wait for late OOM reports on every failed agent exit ([9f78d49](https://github.com/seznam/jailoc/commit/9f78d49962f372fec99f01200a7b1a6815b6b8a3))
+* **vm:** give fail-closed spawner subtests their own console log ([09994ec](https://github.com/seznam/jailoc/commit/09994ec37ba444b61148bbddae14a84dd75c5a7b))
+
+
+### Tests
+
+* **cmd:** mark console log test opens as test temp paths for gosec ([debd729](https://github.com/seznam/jailoc/commit/debd729939b7fefabb0bfea845c2facc9d396fff))
+
 ## [2.12.0](https://github.com/seznam/jailoc/compare/v2.11.1...v2.12.0) (2026-12-02)
 
 
