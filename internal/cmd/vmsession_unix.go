@@ -304,7 +304,7 @@ func runSessionVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolve
 	switch outcome {
 	case outcomeExited:
 		if code != 0 {
-			return formatAgentExitError(ws, code, diagnose)
+			return formatAgentExitError(ws, code, diagnose, sessionOOMKills(vmStateDir(ws.Name), start, code < 0))
 		}
 		return nil
 	case outcomeDetached:
@@ -317,7 +317,11 @@ func runSessionVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolve
 	if msg := strings.TrimSpace(stderr.String()); msg != "" {
 		return fmt.Errorf("session in workspace %q: %s", ws.Name, msg)
 	}
-	return lostSessionError(ws, id, opts.dir)
+	err = lostSessionError(ws, id, opts.dir)
+	if kills := oomKills(vmStateDir(ws.Name), start); len(kills) > 0 {
+		return fmt.Errorf("%w; %s", err, oomNote(ws.Name, kills))
+	}
+	return err
 }
 
 // jailocCommand returns the jailoc command line that runs args in the
@@ -370,11 +374,21 @@ func missingSessionError(ws *workspace.Resolved, id, dir string) error {
 	return fmt.Errorf("session %s does not run in workspace %q; sessions end when the VM stops. List the running ones with `%s`, or continue the agent's last conversation with `%s`", escapeVisible(id), ws.Name, jailocCommand(ws, "sessions"), jailocCommand(ws, "-c", dir))
 }
 
-func formatAgentExitError(ws *workspace.Resolved, code int, diagnose bool) error {
-	if diagnose && len(ws.Agent.Diagnose) > 0 {
-		return fmt.Errorf("%s exited with status %d; run `%s` for details", ws.Agent.Binary, code, jailocCommand(ws, append([]string{"exec", "--", ws.Agent.Binary}, ws.Agent.Diagnose...)...))
+// formatAgentExitError reports the agent's exit status code, -1 when a
+// signal killed it, with the OOM kills of the session (oomKills) as the
+// likely cause or else, when diagnose is set, how to see why it failed.
+func formatAgentExitError(ws *workspace.Resolved, code int, diagnose bool, oom []string) error {
+	status := fmt.Sprintf("%s exited with status %d", ws.Agent.Binary, code)
+	if code < 0 {
+		status = ws.Agent.Binary + " was killed by a signal"
 	}
-	return fmt.Errorf("%s exited with status %d", ws.Agent.Binary, code)
+	switch {
+	case len(oom) > 0:
+		return fmt.Errorf("%s; %s", status, oomNote(ws.Name, oom))
+	case diagnose && len(ws.Agent.Diagnose) > 0:
+		return fmt.Errorf("%s; run `%s` for details", status, jailocCommand(ws, append([]string{"exec", "--", ws.Agent.Binary}, ws.Agent.Diagnose...)...))
+	}
+	return errors.New(status)
 }
 
 // relaySession connects the local terminal to the session protocol on
