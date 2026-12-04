@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 
 	"github.com/seznam/jailoc/internal/agent"
 	"github.com/seznam/jailoc/internal/config"
@@ -55,11 +56,11 @@ func (n sessionNotify) start(status *startupStatus) (*notifier, *focusInput, *fo
 	var done func()
 	switch n.transport {
 	case notifyViaNative:
-		deliver = func(ctx context.Context, k notifyKind, current func() bool) error {
+		deliver = func(ctx context.Context, k notifyKind, label string, current func() bool) error {
 			if !current() {
 				return fmt.Errorf("%w: the terminal is focused again or the session ended", errNotifyDropped)
 			}
-			title, body := notifyMessage(n.workspace, k)
+			title, body := notifyMessage(n.workspace, k, label)
 			return runNativeNotify(ctx, n.command, nativeNotifyArgs(runtime.GOOS, title, body))
 		}
 	case notifyViaOSC:
@@ -74,8 +75,8 @@ func (n sessionNotify) start(status *startupStatus) (*notifier, *focusInput, *fo
 			}
 		}
 		tmux := os.Getenv("TMUX") != ""
-		deliver = func(_ context.Context, k notifyKind, current func() bool) error {
-			title, body := notifyMessage(n.workspace, k)
+		deliver = func(_ context.Context, k notifyKind, label string, current func() bool) error {
+			title, body := notifyMessage(n.workspace, k, label)
 			return status.tryWriteBetween(oscNotification(title, body, tmux), tty.write, current)
 		}
 	default:
@@ -90,4 +91,17 @@ func (n sessionNotify) start(status *startupStatus) (*notifier, *focusInput, *fo
 	}
 	focus := &sessionFocus{}
 	return newNotifier(n.transport, deliver, focus, done), &focusInput{focus: focus}, &focusOutput{focus: focus}
+}
+
+// sessionLabel returns the name of the session in the terminal title an
+// OpenCode TUI set, or "" for none. OpenCode titles the terminal
+// "OC | <session title>" in a session and "OpenCode" elsewhere.
+func sessionLabel(title string) string {
+	if label, ok := strings.CutPrefix(title, "OC | "); ok {
+		return strings.TrimSpace(label)
+	}
+	if title == "OpenCode" {
+		return ""
+	}
+	return title
 }

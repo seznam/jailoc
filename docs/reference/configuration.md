@@ -1533,8 +1533,9 @@ Notifications are sent only when all of these hold:
 
 Content and timing:
 
-- The title is `jailoc / <workspace>` and the body is either `The agent finished.` or `The agent needs your input.`; neither contains session content.
-- jailoc sends at most one notification every 3 seconds and queues each kind at most once.
+- The title is `jailoc / <workspace>` and the body is either `The agent finished.` or `The agent needs your input.`.
+- When the agent has set a terminal title (OSC 0 or 2), the body starts with `<session>: `. For OpenCode's `OC | <title>` the session is `<title>`; OpenCode's title without a session, `OpenCode`, adds nothing; any other title is used whole. jailoc removes control and format characters, collapses whitespace and cuts it to 80 characters; the agent chooses the rest of it.
+- jailoc sends at most one notification every 3 seconds and queues each kind at most once, with the latest session title.
 - A native notification command gets 5 seconds.
 - A terminal notification is written between two chunks of agent output and only when it does not wait: when the terminal is not reading, agent output is being written or it ends inside an escape sequence, the notification is dropped, not kept for later.
 - After the agent exits, queued notifications are sent for at most 2 seconds; detaching, a takeover from another terminal or a lost connection drops them.

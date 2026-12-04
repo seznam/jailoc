@@ -455,3 +455,55 @@ func TestFocusOutputIncompleteTmuxWrapperDoesNotReassert(t *testing.T) {
 		}
 	}
 }
+
+func TestTitleOutputTracksTitle(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("x", 600)
+	for _, tt := range []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{name: "OSC 0 with BEL", chunks: []string{"a\x1b]0;OC | Fix login\x07b"}, want: "OC | Fix login"},
+		{name: "OSC 2 with ST", chunks: []string{"\x1b]2;Fix login\x1b\\"}, want: "Fix login"},
+		{name: "split", chunks: []string{"\x1b", "]", "2;Fix", " lo", "gin\x1b", "\\"}, want: "Fix login"},
+		{name: "latest wins", chunks: []string{"\x1b]2;one\x07\x1b]2;two\x07"}, want: "two"},
+		{name: "empty resets", chunks: []string{"\x1b]2;one\x07\x1b]2;\x07"}, want: ""},
+		{name: "icon name ignored", chunks: []string{"\x1b]1;icon\x07"}, want: ""},
+		{name: "other OSC ignored", chunks: []string{"\x1b]777;notify;t;b\x07\x1b]52;c;eA==\x07"}, want: ""},
+		{name: "DCS ignored", chunks: []string{"\x1bP2;x\x1b\\"}, want: ""},
+		{name: "CAN cancels", chunks: []string{"\x1b]2;one\x07\x1b]2;two\x18\x07"}, want: "one"},
+		{name: "ESC restarts", chunks: []string{"\x1b]2;one\x1b]2;two\x07"}, want: "two"},
+		{name: "controls stripped", chunks: []string{"\x1b]2;a\tb\u200b\u202ec  \x07"}, want: "a bc"},
+		{name: "long capped", chunks: []string{"\x1b]2;" + long + "\x07"}, want: strings.Repeat("x", maxTitleRunes-3) + "..."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var o titleOutput
+			for _, c := range tt.chunks {
+				o.feed([]byte(c))
+			}
+			if o.title != tt.want {
+				t.Fatalf("title = %q, want %q", o.title, tt.want)
+			}
+		})
+	}
+}
+
+func TestSessionLabel(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct{ title, want string }{
+		{"", ""},
+		{"OpenCode", ""},
+		{"OC | Fix login", "Fix login"},
+		{"OC | ", ""},
+		{"vim", "vim"},
+	} {
+		if got := sessionLabel(tt.title); got != tt.want {
+			t.Fatalf("sessionLabel(%q) = %q, want %q", tt.title, got, tt.want)
+		}
+	}
+}
