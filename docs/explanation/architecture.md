@@ -100,7 +100,7 @@ A forked process inherits its parent's `oom_score_adj`, and only root may lower 
 
 #### OOM kills in the console log
 
-The kernel log lives in guest memory and is lost with the VM, so `jailoc-guest` copies every OOM kill to the console log as an `out of memory: kernel killed a process` line with the process, its PID, its anonymous memory and its `oom_score_adj`.
+The kernel log lives in guest memory and is lost with the VM, so `jailoc-guest` copies every OOM kill to the console log as an `out of memory: kernel killed a process` line with the process, its PID, its anonymous memory and its `oom_score_adj`. When an agent session fails or its connection drops, jailoc reads these lines on the host and names the kills since the session started in its error, so an agent killed for lack of memory does not end with a bare exit status.
 
 ## Files
 

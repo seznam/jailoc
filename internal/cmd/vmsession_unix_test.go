@@ -200,7 +200,7 @@ func TestRelaySessionDiagnoseAndFormatError(t *testing.T) {
 				t.Fatalf("relaySession() = outcome %v, code %d, diagnose %v; want %v, 1, %v", outcome, code, diagnose, outcomeExited, tt.wantDiagnose)
 			}
 			ws := &workspace.Resolved{Name: "szn", Agent: tt.agent}
-			err := formatAgentExitError(ws, code, diagnose)
+			err := formatAgentExitError(ws, code, diagnose, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErrSub) {
 				t.Fatalf("formatAgentExitError() = %v, want substring %q", err, tt.wantErrSub)
 			}
@@ -218,7 +218,7 @@ func TestFormatAgentExitErrorWithConfigFlag(t *testing.T) {
 
 	opencode1, _ := agent.Lookup("opencode1")
 	ws := &workspace.Resolved{Name: "szn", Agent: opencode1}
-	err := formatAgentExitError(ws, 1, true)
+	err := formatAgentExitError(ws, 1, true, nil)
 	want := "run `jailoc --config '/tmp/my config.toml' -w szn exec -- opencode --print-logs` for details"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("formatAgentExitError() = %v, want substring %q", err, want)
