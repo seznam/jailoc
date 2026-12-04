@@ -56,6 +56,14 @@ func TestScanData(t *testing.T) {
 			},
 		},
 		{
+			name: "tokens hidden by JSON escapes",
+			file: "opencode.json",
+			kind: agentSecretScan,
+			data: "{\n  \"url\": \"https:\\/\\/bot:p4ssw0rd9@example.com\\/mcp\",\n  \"command\": [\"x\", \"--token\",\n    \"" +
+				strings.Replace(fakeToken("ghp_", 36), "_", `\u005f`, 1) + "\"]\n}\n",
+			want: []string{"2: holds a password in a URL", "4: holds a GitHub token"},
+		},
+		{
 			name: "one finding per line",
 			file: "settings.json",
 			kind: agentSecretScan,

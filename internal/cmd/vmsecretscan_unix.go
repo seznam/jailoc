@@ -136,8 +136,9 @@ func scanFile(fsys fs.FS, p, name string, kind scanKind) ([]secretFinding, error
 // scanData checks the content of the file name, at most one finding per
 // line: Git credential variables or secret-named JSON keys first, then
 // token formats, in a Git configuration also in the decoded values, which
-// join continued lines. The lines of a Git configuration copy are those of
-// the host file; see rewriteGitConfig.
+// join continued lines, and in a JSON file in the decoded strings. The
+// lines of a Git configuration copy are those of the host file; see
+// rewriteGitConfig.
 func scanData(name string, data []byte, kind scanKind) []secretFinding {
 	var out []secretFinding
 	git := kind == gitSecretScan || kind == gitFileSecretScan
@@ -147,6 +148,7 @@ func scanData(name string, data []byte, kind scanKind) []secretFinding {
 		}
 	}
 	var entries []gitConfigEntry
+	var strs []jsonString
 	switch {
 	case kind == gitSecretScan:
 		entries = parseGitConfig(data)
@@ -156,7 +158,9 @@ func scanData(name string, data []byte, kind scanKind) []secretFinding {
 			}
 		}
 	case kind == agentSecretScan && isJSONFile(name):
-		for _, f := range jsonSecrets(data) {
+		var keys []jsonSecret
+		keys, strs = jsonSecrets(data)
+		for _, f := range keys {
 			add(f.line, fmt.Sprintf("the key %s has a literal secret value", f.key))
 		}
 	}
@@ -166,6 +170,11 @@ func scanData(name string, data []byte, kind scanKind) []secretFinding {
 	for _, e := range entries {
 		matchTokens([]byte(e.value), func(_ int, rule string) {
 			add(e.first+1, "holds a "+rule)
+		})
+	}
+	for _, s := range strs {
+		matchTokens([]byte(s.value), func(_ int, rule string) {
+			add(s.line, "holds a "+rule)
 		})
 	}
 	for i := range out {
@@ -207,21 +216,36 @@ type jsonSecret struct {
 	line int
 }
 
+// jsonString is a decoded string value of a JSON file, at the line where
+// it starts.
+type jsonString struct {
+	value string
+	line  int
+}
+
 // jsonSecrets returns the keys of a JSON or JSONC document whose string
 // values look like credentials rather than references such as {env:NAME}:
 // keys whose names mark secrets, and every key of a headers, env or
 // environment object, where agents keep HTTP headers and the environment of
-// MCP servers. A document that does not parse has none; its lines are still
-// checked for token formats.
-func jsonSecrets(data []byte) []jsonSecret {
+// MCP servers. It also returns every decoded string value, including array
+// elements, for the token formats, which escapes such as \/ or \u005f would
+// hide in the raw text. A document that does not parse has none; its lines
+// are still checked for token formats.
+func jsonSecrets(data []byte) ([]jsonSecret, []jsonString) {
 	v, err := hujson.Parse(data)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	var out []jsonSecret
+	var keys []jsonSecret
+	var strs []jsonString
+	line := func(v *hujson.Value) int { return 1 + bytes.Count(data[:v.StartOffset], []byte("\n")) }
 	var walk func(v *hujson.Value, at string, values bool)
 	walk = func(v *hujson.Value, at string, values bool) {
 		switch t := v.Value.(type) {
+		case hujson.Literal:
+			if t.Kind() == '"' {
+				strs = append(strs, jsonString{value: t.String(), line: line(v)})
+			}
 		case *hujson.Object:
 			for i := range t.Members {
 				m := &t.Members[i]
@@ -229,9 +253,8 @@ func jsonSecrets(data []byte) []jsonSecret {
 				key := strings.TrimPrefix(at+"."+name, ".")
 				if lit, ok := m.Value.Value.(hujson.Literal); ok && lit.Kind() == '"' {
 					if (secretKeyName(name) || values && !plainValue(lit.String())) && looksLikeSecret(stripAuthScheme(lit.String())) {
-						out = append(out, jsonSecret{key: key, line: 1 + bytes.Count(data[:m.Value.StartOffset], []byte("\n"))})
+						keys = append(keys, jsonSecret{key: key, line: line(&m.Value)})
 					}
-					continue
 				}
 				walk(&m.Value, key, slices.Contains(secretValueObjects, strings.ToLower(name)))
 			}
@@ -242,7 +265,7 @@ func jsonSecrets(data []byte) []jsonSecret {
 		}
 	}
 	walk(&v, "", false)
-	return out
+	return keys, strs
 }
 
 // secretValueObjects are the names of JSON objects whose values are checked
