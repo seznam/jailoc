@@ -80,7 +80,7 @@ func TestOOMKills(t *testing.T) {
 				t.Fatal(err)
 			}
 			snapshot := consoleSnapshot(stateDir)
-			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0) //nolint:gosec // G304: test temp path
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,7 +120,7 @@ func TestOOMKillsAcrossRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := consoleSnapshot(stateDir)
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0) //nolint:gosec // G304: test temp path
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestSessionOOMKillsWaitsForLaterKill(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0) //nolint:gosec // G304: test temp path
 		if err != nil {
 			done <- err
 			return
