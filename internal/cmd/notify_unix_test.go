@@ -84,14 +84,17 @@ func TestNotifyMessage(t *testing.T) {
 
 	for _, tt := range []struct {
 		kind     notifyKind
+		label    string
 		wantBody string
 	}{
-		{notifyCompleted, "The agent finished."},
-		{notifyInput, "The agent needs your input."},
+		{notifyCompleted, "", "The agent finished."},
+		{notifyInput, "", "The agent needs your input."},
+		{notifyCompleted, "Fix login", "Fix login: The agent finished."},
+		{notifyInput, "Fix login", "Fix login: The agent needs your input."},
 	} {
-		title, body := notifyMessage("web", tt.kind)
+		title, body := notifyMessage("web", tt.kind, tt.label)
 		if title != "jailoc / web" || body != tt.wantBody {
-			t.Fatalf("notifyMessage(%v) = %q, %q; want %q, %q", tt.kind, title, body, "jailoc / web", tt.wantBody)
+			t.Fatalf("notifyMessage(%v, %q) = %q, %q; want %q, %q", tt.kind, tt.label, title, body, "jailoc / web", tt.wantBody)
 		}
 	}
 }
@@ -109,15 +112,17 @@ func TestOSCNotification(t *testing.T) {
 
 // recorder records the notifications a notifier delivers.
 type recorder struct {
-	mu    sync.Mutex
-	kinds []notifyKind
-	at    []time.Time
+	mu     sync.Mutex
+	kinds  []notifyKind
+	labels []string
+	at     []time.Time
 }
 
-func (r *recorder) deliver(_ context.Context, k notifyKind, _ func() bool) error {
+func (r *recorder) deliver(_ context.Context, k notifyKind, label string, _ func() bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.kinds = append(r.kinds, k)
+	r.labels = append(r.labels, label)
 	r.at = append(r.at, time.Now())
 	return nil
 }
@@ -126,6 +131,12 @@ func (r *recorder) got() []notifyKind {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.kinds)
+}
+
+func (r *recorder) gotLabels() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.labels)
 }
 
 func awayFocus() *sessionFocus {
@@ -143,7 +154,7 @@ func TestNotifierDeliversOnlyWhileAway(t *testing.T) {
 			f := &sessionFocus{}
 			f.set(state)
 			n := newNotifier(notifyViaOSC, r.deliver, f, nil)
-			n.post(notifyCompleted)
+			n.post(notifyCompleted, "")
 			synctest.Wait()
 			n.stop()
 			want := []notifyKind(nil)
@@ -163,11 +174,11 @@ func TestNotifierRateLimitsAndDeduplicates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var r recorder
 		n := newNotifier(notifyViaOSC, r.deliver, awayFocus(), nil)
-		n.post(notifyCompleted)
+		n.post(notifyCompleted, "")
 		synctest.Wait()
-		n.post(notifyInput)
-		n.post(notifyInput)
-		n.post(notifyCompleted)
+		n.post(notifyInput, "")
+		n.post(notifyInput, "")
+		n.post(notifyCompleted, "")
 		synctest.Wait()
 		if got := r.got(); !slices.Equal(got, []notifyKind{notifyCompleted}) {
 			t.Fatalf("delivered %v before the interval, want only the first", got)
@@ -186,6 +197,25 @@ func TestNotifierRateLimitsAndDeduplicates(t *testing.T) {
 	})
 }
 
+func TestNotifierQueuedTakesNewestLabel(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var r recorder
+		n := newNotifier(notifyViaOSC, r.deliver, awayFocus(), nil)
+		n.post(notifyCompleted, "a")
+		synctest.Wait()
+		n.post(notifyInput, "b")
+		n.post(notifyInput, "c")
+		time.Sleep(2 * notifyInterval)
+		synctest.Wait()
+		n.stop()
+		if got := r.gotLabels(); !slices.Equal(got, []string{"a", "c"}) {
+			t.Fatalf("delivered labels %q, want a, c", got)
+		}
+	})
+}
+
 func TestNotifierDropsQueuedAfterRefocus(t *testing.T) {
 	t.Parallel()
 
@@ -193,9 +223,9 @@ func TestNotifierDropsQueuedAfterRefocus(t *testing.T) {
 		var r recorder
 		f := awayFocus()
 		n := newNotifier(notifyViaOSC, r.deliver, f, nil)
-		n.post(notifyCompleted)
+		n.post(notifyCompleted, "")
 		synctest.Wait()
-		n.post(notifyInput)
+		n.post(notifyInput, "")
 		f.set(focusIn)
 		f.set(focusOut)
 		time.Sleep(2 * notifyInterval)
@@ -214,12 +244,12 @@ func TestNotifierDeliversFreshKindAfterRefocus(t *testing.T) {
 		var r recorder
 		f := awayFocus()
 		n := newNotifier(notifyViaOSC, r.deliver, f, nil)
-		n.post(notifyCompleted)
+		n.post(notifyCompleted, "")
 		synctest.Wait()
-		n.post(notifyInput) // queued while the interval runs; stale after the refocus
+		n.post(notifyInput, "") // queued while the interval runs; stale after the refocus
 		f.set(focusIn)
 		f.set(focusOut)
-		n.post(notifyInput) // fresh: must not be deduplicated against the stale one
+		n.post(notifyInput, "") // fresh: must not be deduplicated against the stale one
 		time.Sleep(2 * notifyInterval)
 		synctest.Wait()
 		n.stop()
@@ -236,14 +266,14 @@ func TestNotifierPostWhileDrainingKeepsQueued(t *testing.T) {
 		var r recorder
 		f := awayFocus()
 		n := newNotifier(notifyViaOSC, r.deliver, f, nil)
-		n.post(notifyCompleted)
+		n.post(notifyCompleted, "")
 		synctest.Wait()
-		n.post(notifyInput) // queued while the interval runs; stale after the refocus
+		n.post(notifyInput, "") // queued while the interval runs; stale after the refocus
 		f.set(focusIn)
 		f.set(focusOut)
 		go n.drain(2 * notifyInterval)
 		synctest.Wait() // drain has set closing; the run loop still waits for the interval
-		n.post(notifyInput)
+		n.post(notifyInput, "")
 		if queued, closing := n.pending(); !queued || !closing {
 			n.stop()
 			t.Fatalf("pending() = queued %v, closing %v after a post while draining, want both true", queued, closing)
@@ -262,19 +292,19 @@ func TestNotifierStopCancelsDelivery(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		canceled := make(chan error, 1)
-		deliver := func(ctx context.Context, _ notifyKind, _ func() bool) error {
+		deliver := func(ctx context.Context, _ notifyKind, _ string, _ func() bool) error {
 			<-ctx.Done()
 			canceled <- ctx.Err()
 			return ctx.Err()
 		}
 		n := newNotifier(notifyViaNative, deliver, awayFocus(), nil)
-		n.post(notifyCompleted)
+		n.post(notifyCompleted, "")
 		synctest.Wait()
 		n.stop()
 		if err := <-canceled; !errors.Is(err, context.Canceled) {
 			t.Fatalf("delivery context ended with %v, want context.Canceled", err)
 		}
-		n.post(notifyInput) // must not block or panic after stop
+		n.post(notifyInput, "") // must not block or panic after stop
 	})
 }
 
@@ -284,18 +314,18 @@ func TestNotifierDeliveryTimesOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var r recorder
 		calls := 0
-		deliver := func(ctx context.Context, k notifyKind, current func() bool) error {
+		deliver := func(ctx context.Context, k notifyKind, label string, current func() bool) error {
 			calls++
 			if calls == 1 {
 				<-ctx.Done()
 				return ctx.Err()
 			}
-			return r.deliver(ctx, k, current)
+			return r.deliver(ctx, k, label, current)
 		}
 		n := newNotifier(notifyViaNative, deliver, awayFocus(), nil)
-		n.post(notifyCompleted)
+		n.post(notifyCompleted, "")
 		synctest.Wait()
-		n.post(notifyInput)
+		n.post(notifyInput, "")
 		time.Sleep(notifyTimeout + notifyInterval)
 		synctest.Wait()
 		n.stop()
@@ -323,8 +353,8 @@ func TestNotifierDrain(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var r recorder
 				n := newNotifier(notifyViaOSC, r.deliver, awayFocus(), nil)
-				n.post(notifyCompleted)
-				n.post(notifyInput)
+				n.post(notifyCompleted, "")
+				n.post(notifyInput, "")
 				start := time.Now()
 				n.drain(tt.bound)
 				if took := time.Since(start); took != tt.wantTook {
@@ -333,7 +363,7 @@ func TestNotifierDrain(t *testing.T) {
 				if got := r.got(); !slices.Equal(got, tt.want) {
 					t.Fatalf("delivered %v, want %v", got, tt.want)
 				}
-				n.post(notifyCompleted)
+				n.post(notifyCompleted, "")
 			})
 		})
 	}
@@ -344,13 +374,13 @@ func TestNotifierStopIsBounded(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
-		deliver := func(context.Context, notifyKind, func() bool) error {
+		deliver := func(context.Context, notifyKind, string, func() bool) error {
 			<-release // ignores the cancellation
 			return nil
 		}
 		ended := make(chan struct{})
 		n := newNotifier(notifyViaNative, deliver, awayFocus(), func() { close(ended) })
-		n.post(notifyCompleted)
+		n.post(notifyCompleted, "")
 		synctest.Wait()
 		start := time.Now()
 		n.stop()
@@ -402,13 +432,13 @@ func TestNotifierRevalidatesFocusAtDelivery(t *testing.T) {
 				f := awayFocus()
 				got := make(chan bool, 1)
 				var n *notifier
-				deliver := func(_ context.Context, _ notifyKind, current func() bool) error {
+				deliver := func(_ context.Context, _ notifyKind, _ string, current func() bool) error {
 					tt.change(f, n.cancel)
 					got <- current()
 					return nil
 				}
 				n = newNotifier(notifyViaOSC, deliver, f, nil)
-				n.post(notifyInput)
+				n.post(notifyInput, "")
 				if g := <-got; g != tt.want {
 					t.Fatalf("current() at delivery = %v, want %v", g, tt.want)
 				}

@@ -6,6 +6,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -142,6 +145,99 @@ func matchNotifySequence(p []byte) (kind notifyKind, prefix bool) {
 		}
 	}
 	return 0, prefix
+}
+
+const (
+	maxTitleBytes = 512 // the most of an OSC string titleOutput keeps
+	maxTitleRunes = 80  // the longest title a notification shows
+)
+
+// titleOutput follows the terminal title that the agent sets with OSC 0 or
+// OSC 2 in its output, so that notifications can name the session. Escape
+// sequences may be split across chunks; at most maxTitleBytes of a string
+// are kept.
+type titleOutput struct {
+	state escState
+	osc   bool   // the current string is an OSC string
+	buf   []byte // the current OSC string so far
+	title string // the last title, cleaned with cleanTitle
+}
+
+// feed scans agent output p for title changes.
+func (o *titleOutput) feed(p []byte) {
+	for _, b := range p {
+		o.step(b)
+	}
+}
+
+func (o *titleOutput) step(b byte) {
+	switch o.state {
+	case escGround:
+		if b == 0x1b {
+			o.state = escStart
+		}
+	case escStart:
+		o.state = escGround
+		switch b {
+		case ']', 'P', 'X', '^', '_':
+			o.state, o.osc, o.buf = escString, b == ']', o.buf[:0]
+		case 0x1b:
+			o.state = escStart
+		}
+	case escString:
+		switch {
+		case b == 0x07:
+			o.end()
+		case b == 0x1b:
+			o.state = escStringEnd
+		case b == 0x18 || b == 0x1a: // CAN and SUB cancel the string
+			o.state = escGround
+		case o.osc && len(o.buf) < maxTitleBytes:
+			o.buf = append(o.buf, b)
+		}
+	case escStringEnd:
+		if b == '\\' {
+			o.end()
+			return
+		}
+		o.state = escStart
+		o.step(b)
+	}
+}
+
+// end handles the end of a string: OSC 0 sets the window title and icon
+// name, OSC 2 the window title alone.
+func (o *titleOutput) end() {
+	o.state = escGround
+	if !o.osc {
+		return
+	}
+	ps, text, ok := bytes.Cut(o.buf, []byte{';'})
+	if ok && (string(ps) == "0" || string(ps) == "2") {
+		o.title = cleanTitle(string(text))
+	}
+}
+
+// cleanTitle makes a terminal title fit for a notification: it drops invalid
+// UTF-8 and control and format characters, folds white space into single
+// spaces and shortens it to maxTitleRunes.
+func cleanTitle(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == utf8.RuneError:
+			return -1
+		case unicode.IsSpace(r):
+			return ' '
+		case unicode.In(r, unicode.Cc, unicode.Cf):
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) > maxTitleRunes {
+		s = string([]rune(s)[:maxTitleRunes-3]) + "..."
+	}
+	return s
 }
 
 // enableFocusReports turns on focus reporting (DEC mode 1004) in the user's
