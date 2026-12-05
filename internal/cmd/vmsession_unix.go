@@ -473,12 +473,9 @@ func relaySession(fd int, interactive bool, detachKeys []byte, starting, title s
 
 	osc := &notifyOSCFilter{}
 	var notes *notifier
-	// titles tracks the terminal title the agent sets; notifications name
-	// the session by it.
-	var titles *titleOutput
 	post := func(k notifyKind) {
 		if notes != nil {
-			notes.post(k, sessionLabel(titles.title))
+			notes.post(k, sessionLabel(osc.titles.title))
 		}
 	}
 	var focusIn *focusInput
@@ -486,7 +483,8 @@ func relaySession(fd int, interactive bool, detachKeys []byte, starting, title s
 	if raw && term.IsTerminal(int(os.Stdout.Fd())) { //nolint:gosec // G115: file descriptors fit in int
 		notes, focusIn, focusOut = notify.start(status)
 		if notes != nil {
-			titles = &titleOutput{}
+			// Notifications name the session by the terminal title the agent sets.
+			osc.titles = &titleOutput{}
 		}
 	}
 	var tail []byte
@@ -588,9 +586,6 @@ func relaySession(fd int, interactive bool, detachKeys []byte, starting, title s
 			}
 		case session.FrameData:
 			payload := f.Payload
-			if titles != nil {
-				titles.feed(payload)
-			}
 			if notify.plugin {
 				payload = osc.feed(payload, post)
 			}

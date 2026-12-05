@@ -87,15 +87,24 @@ var notifySequences = []struct {
 // differs; at most the length of the longest sequence is held.
 type notifyOSCFilter struct {
 	held []byte
+	// titles, when set, follows the terminal title in the same byte order, so
+	// emit sees the title in effect at each sequence whatever the chunks.
+	titles *titleOutput
 }
 
 // feed returns p without the notifySequences and calls emit for each one.
 func (f *notifyOSCFilter) feed(p []byte, emit func(notifyKind)) []byte {
 	if len(f.held) == 0 && bytes.IndexByte(p, 0x1b) < 0 {
+		if f.titles != nil {
+			f.titles.feed(p)
+		}
 		return p
 	}
 	out := make([]byte, 0, len(f.held)+len(p))
 	for _, b := range p {
+		if f.titles != nil {
+			f.titles.step(b)
+		}
 		if len(f.held) == 0 && b != 0x1b {
 			out = append(out, b)
 			continue

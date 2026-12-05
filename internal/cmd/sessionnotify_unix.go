@@ -95,9 +95,10 @@ func (n sessionNotify) start(status *startupStatus) (*notifier, *focusInput, *fo
 
 // sessionLabel returns the name of the session in the terminal title an
 // OpenCode TUI set, or "" for none. OpenCode titles the terminal
-// "OC | <session title>" in a session and "OpenCode" elsewhere.
+// "OC | <session title>" in a session and "OpenCode" elsewhere. cleanTitle
+// has already trimmed the title, so "OC | " arrives as "OC |".
 func sessionLabel(title string) string {
-	if label, ok := strings.CutPrefix(title, "OC | "); ok {
+	if label, ok := strings.CutPrefix(title, "OC |"); ok {
 		return strings.TrimSpace(label)
 	}
 	if title == "OpenCode" {

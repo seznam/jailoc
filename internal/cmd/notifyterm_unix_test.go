@@ -495,15 +495,36 @@ func TestTitleOutputTracksTitle(t *testing.T) {
 func TestSessionLabel(t *testing.T) {
 	t.Parallel()
 
+	// Titles go through the tracker, which cleans them as relaySession does.
 	for _, tt := range []struct{ title, want string }{
 		{"", ""},
 		{"OpenCode", ""},
 		{"OC | Fix login", "Fix login"},
+		{"OC |  Fix   login ", "Fix login"},
 		{"OC | ", ""},
 		{"vim", "vim"},
 	} {
-		if got := sessionLabel(tt.title); got != tt.want {
-			t.Fatalf("sessionLabel(%q) = %q, want %q", tt.title, got, tt.want)
+		var o titleOutput
+		o.feed([]byte("\x1b]0;" + tt.title + "\x07"))
+		if got := sessionLabel(o.title); got != tt.want {
+			t.Fatalf("sessionLabel(%q) = %q, want %q", o.title, got, tt.want)
+		}
+	}
+}
+
+func TestNotifyOSCFilterLabelsInStreamOrder(t *testing.T) {
+	t.Parallel()
+
+	// Each report takes the title set before it, however the output is split.
+	stream := "\x1b]0;OC | one\x07" + testNotifyCompleted + "\x1b]0;OC | two\x07" + testNotifyInput + "\x1b]0;OC | three\x07"
+	for i := range len(stream) + 1 {
+		f := notifyOSCFilter{titles: &titleOutput{}}
+		var labels []string
+		emit := func(notifyKind) { labels = append(labels, sessionLabel(f.titles.title)) }
+		f.feed([]byte(stream[:i]), emit)
+		f.feed([]byte(stream[i:]), emit)
+		if !slices.Equal(labels, []string{"one", "two"}) {
+			t.Fatalf("split at %d: labels = %q, want [one two]", i, labels)
 		}
 	}
 }
