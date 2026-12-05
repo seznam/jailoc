@@ -128,7 +128,7 @@ func TestScanData(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var got []string
-			for _, f := range scanData(tt.file, []byte(tt.data), tt.kind) {
+			for _, f := range scanData(tt.file, []byte(tt.data), tt.kind, isJSONFile(tt.file)) {
 				got = append(got, strconv.Itoa(f.line)+": "+f.what)
 				if f.git != (tt.kind != agentSecretScan) {
 					t.Errorf("finding %v: git = %t", f, f.git)

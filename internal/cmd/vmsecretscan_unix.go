@@ -97,7 +97,8 @@ func scanStaged(ws *workspace.Resolved, fsys fs.FS, snapshots []snapshot, dsts [
 
 // scanTree checks the regular files of the staged copy dst of the snapshot
 // s, reported by their host path, except those at or below the relative
-// paths in replaced.
+// paths in replaced. A file is JSON when its host or guest name says so: a
+// named file can be a symbolic link whose target has another name.
 func scanTree(fsys fs.FS, dst string, s snapshot, replaced []string) ([]secretFinding, error) {
 	var out []secretFinding
 	err := fs.WalkDir(fsys, dst, func(p string, d fs.DirEntry, err error) error {
@@ -114,15 +115,18 @@ func scanTree(fsys fs.FS, dst string, s snapshot, replaced []string) ([]secretFi
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		f, err := scanFile(fsys, p, filepath.Join(s.Host, filepath.FromSlash(rel)), s.scan)
+		name := filepath.Join(s.Host, filepath.FromSlash(rel))
+		json := isJSONFile(name) || isJSONFile(path.Join(s.Container, rel))
+		f, err := scanFile(fsys, p, name, json, s.scan)
 		out = append(out, f...)
 		return err
 	})
 	return out, err
 }
 
-// scanFile checks the regular file p in fsys, reported as name.
-func scanFile(fsys fs.FS, p, name string, kind scanKind) ([]secretFinding, error) {
+// scanFile checks the regular file p in fsys, reported as name, as JSON when
+// json is set.
+func scanFile(fsys fs.FS, p, name string, json bool, kind scanKind) ([]secretFinding, error) {
 	f, err := fsys.Open(p)
 	if err != nil {
 		return nil, err
@@ -135,16 +139,16 @@ func scanFile(fsys fs.FS, p, name string, kind scanKind) ([]secretFinding, error
 	if len(data) > maxScanSize {
 		return []secretFinding{{file: name, what: fmt.Sprintf("is larger than %d MiB, so jailoc cannot check it for secrets", maxScanSize>>20)}}, nil
 	}
-	return scanData(name, data, kind), nil
+	return scanData(name, data, kind, json), nil
 }
 
 // scanData checks the content of the file name, at most one finding per
 // line: Git credential variables or secret-named JSON keys first, then
 // token formats, in a Git configuration also in the decoded values, which
-// join continued lines, and in a JSON file in the decoded strings. The
-// lines of a Git configuration copy are those of the host file; see
-// rewriteGitConfig.
-func scanData(name string, data []byte, kind scanKind) []secretFinding {
+// join continued lines, and in JSON content, which json marks, in the
+// decoded strings. The lines of a Git configuration copy are those of the
+// host file; see rewriteGitConfig.
+func scanData(name string, data []byte, kind scanKind, json bool) []secretFinding {
 	var out []secretFinding
 	git := kind == gitSecretScan || kind == gitFileSecretScan
 	add := func(line int, what string) {
@@ -163,7 +167,7 @@ func scanData(name string, data []byte, kind scanKind) []secretFinding {
 				add(e.first+1, "holds a credential")
 			}
 		}
-	case kind == agentSecretScan && isJSONFile(name):
+	case kind == agentSecretScan && json:
 		var keys []jsonSecret
 		keys, strs = jsonSecrets(data, lineAt)
 		for _, f := range keys {

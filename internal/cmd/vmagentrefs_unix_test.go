@@ -459,6 +459,32 @@ func TestStageSnapshotsReferencedSecret(t *testing.T) {
 	}
 }
 
+// TestStageSnapshotsReferencedJSONLink checks that a named JSON file that is
+// a symbolic link to a file without a JSON name still gets the JSON checks.
+func TestStageSnapshotsReferencedJSONLink(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	writeHome(t, home, map[string]string{
+		".claude/CLAUDE.md": "@~/config.json\n",
+		"dotfiles/config":   `{"apiKey": "abc123def456ghi"}`,
+	})
+	if err := os.Symlink(filepath.Join(home, "dotfiles/config"), filepath.Join(home, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := workspace.Resolve(&config.Config{Workspaces: map[string]config.Workspace{"w": {Agent: "claude"}}}, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = stageWorkspaceSnapshots(t, ws)
+	if err == nil {
+		t.Fatal("stageSnapshots: no error, want the literal apiKey in the linked JSON file to block the start")
+	}
+	if want := "~/dotfiles/config:1: the key apiKey has a literal secret value"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %v\nwant %q", err, want)
+	}
+}
+
 // TestStageSnapshotsReferencedInsideConfig checks that a file the OpenCode
 // configuration names inside its directory, outside the built-in list,
 // lands in the staged copy of the directory.
