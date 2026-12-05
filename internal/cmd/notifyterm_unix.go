@@ -170,6 +170,13 @@ type titleOutput struct {
 	osc   bool   // the current string is an OSC string
 	buf   []byte // the current OSC string so far
 	title string // the last title, cleaned with cleanTitle
+
+	// A tmux passthrough wrapper is read as in focusOutput: its payload is
+	// scanned as if unwrapped.
+	matching bool  // the DCS string so far is a prefix of tmuxWrapperPrefix
+	prefix   uint8 // how much of tmuxWrapperPrefix the DCS string has matched
+	wrapped  bool  // inside a tmux wrapper
+	wrapEsc  bool  // an ESC of the wrapper payload is pending
 }
 
 // feed scans agent output p for title changes.
@@ -180,6 +187,31 @@ func (o *titleOutput) feed(p []byte) {
 }
 
 func (o *titleOutput) step(b byte) {
+	if o.wrapped {
+		o.wrapStep(b)
+		return
+	}
+	o.scan(b, true)
+}
+
+// wrapStep scans one byte of a tmux wrapper the way focusOutput.wrapStep does.
+func (o *titleOutput) wrapStep(b byte) {
+	switch {
+	case o.wrapEsc && b == '\\':
+		o.wrapped, o.wrapEsc, o.state = false, false, escGround
+		return
+	case o.wrapEsc:
+		o.wrapEsc = false
+	case b == 0x1b:
+		o.wrapEsc = true
+		return
+	}
+	o.scan(b, false)
+}
+
+// scan scans one byte of unwrapped output, or of a wrapper's payload when
+// detect is false. With detect it also finds the start of a tmux wrapper.
+func (o *titleOutput) scan(b byte, detect bool) {
 	switch o.state {
 	case escGround:
 		if b == 0x1b {
@@ -190,10 +222,20 @@ func (o *titleOutput) step(b byte) {
 		switch b {
 		case ']', 'P', 'X', '^', '_':
 			o.state, o.osc, o.buf = escString, b == ']', o.buf[:0]
+			o.matching, o.prefix = detect && b == 'P', 0
 		case 0x1b:
 			o.state = escStart
 		}
 	case escString:
+		if o.matching {
+			if b != tmuxWrapperPrefix[o.prefix] {
+				o.matching = false
+			} else if o.prefix++; int(o.prefix) == len(tmuxWrapperPrefix) {
+				o.matching = false
+				o.wrapped, o.wrapEsc, o.state = true, false, escGround
+				return
+			}
+		}
 		switch {
 		case b == 0x07:
 			o.end()
@@ -210,7 +252,7 @@ func (o *titleOutput) step(b byte) {
 			return
 		}
 		o.state = escStart
-		o.step(b)
+		o.scan(b, detect)
 	}
 }
 

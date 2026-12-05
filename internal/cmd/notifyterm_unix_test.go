@@ -492,6 +492,22 @@ func TestTitleOutputTracksTitle(t *testing.T) {
 	}
 }
 
+func TestTitleOutputTracksWrappedTitle(t *testing.T) {
+	t.Parallel()
+
+	for _, inner := range []string{"\x1b]2;new\x07", "\x1b]2;new\x1b\\"} {
+		stream := "\x1b]2;old\x07" + string(tmuxPassthrough([]byte(inner))) + "x"
+		for i := range len(stream) + 1 {
+			var o titleOutput
+			o.feed([]byte(stream[:i]))
+			o.feed([]byte(stream[i:]))
+			if o.title != "new" || o.wrapped || o.state != escGround {
+				t.Fatalf("%q split at %d: title = %q, wrapped %v, state %v; want new, unwrapped, ground", inner, i, o.title, o.wrapped, o.state)
+			}
+		}
+	}
+}
+
 func TestSessionLabel(t *testing.T) {
 	t.Parallel()
 
