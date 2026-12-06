@@ -455,3 +455,92 @@ func TestFocusOutputIncompleteTmuxWrapperDoesNotReassert(t *testing.T) {
 		}
 	}
 }
+
+func TestTitleOutputTracksTitle(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("x", 600)
+	for _, tt := range []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{name: "OSC 0 with BEL", chunks: []string{"a\x1b]0;OC | Fix login\x07b"}, want: "OC | Fix login"},
+		{name: "OSC 2 with ST", chunks: []string{"\x1b]2;Fix login\x1b\\"}, want: "Fix login"},
+		{name: "split", chunks: []string{"\x1b", "]", "2;Fix", " lo", "gin\x1b", "\\"}, want: "Fix login"},
+		{name: "latest wins", chunks: []string{"\x1b]2;one\x07\x1b]2;two\x07"}, want: "two"},
+		{name: "empty resets", chunks: []string{"\x1b]2;one\x07\x1b]2;\x07"}, want: ""},
+		{name: "icon name ignored", chunks: []string{"\x1b]1;icon\x07"}, want: ""},
+		{name: "other OSC ignored", chunks: []string{"\x1b]777;notify;t;b\x07\x1b]52;c;eA==\x07"}, want: ""},
+		{name: "DCS ignored", chunks: []string{"\x1bP2;x\x1b\\"}, want: ""},
+		{name: "CAN cancels", chunks: []string{"\x1b]2;one\x07\x1b]2;two\x18\x07"}, want: "one"},
+		{name: "ESC restarts", chunks: []string{"\x1b]2;one\x1b]2;two\x07"}, want: "two"},
+		{name: "controls stripped", chunks: []string{"\x1b]2;a\tb\u200b\u202ec  \x07"}, want: "a bc"},
+		{name: "long capped", chunks: []string{"\x1b]2;" + long + "\x07"}, want: strings.Repeat("x", maxTitleRunes-3) + "..."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var o titleOutput
+			for _, c := range tt.chunks {
+				o.feed([]byte(c))
+			}
+			if o.title != tt.want {
+				t.Fatalf("title = %q, want %q", o.title, tt.want)
+			}
+		})
+	}
+}
+
+func TestTitleOutputTracksWrappedTitle(t *testing.T) {
+	t.Parallel()
+
+	for _, inner := range []string{"\x1b]2;new\x07", "\x1b]2;new\x1b\\"} {
+		stream := "\x1b]2;old\x07" + string(tmuxPassthrough([]byte(inner))) + "x"
+		for i := range len(stream) + 1 {
+			var o titleOutput
+			o.feed([]byte(stream[:i]))
+			o.feed([]byte(stream[i:]))
+			if o.title != "new" || o.wrapped || o.state != escGround {
+				t.Fatalf("%q split at %d: title = %q, wrapped %v, state %v; want new, unwrapped, ground", inner, i, o.title, o.wrapped, o.state)
+			}
+		}
+	}
+}
+
+func TestSessionLabel(t *testing.T) {
+	t.Parallel()
+
+	// Titles go through the tracker, which cleans them as relaySession does.
+	for _, tt := range []struct{ title, want string }{
+		{"", ""},
+		{"OpenCode", ""},
+		{"OC | Fix login", "Fix login"},
+		{"OC |  Fix   login ", "Fix login"},
+		{"OC | ", ""},
+		{"vim", "vim"},
+	} {
+		var o titleOutput
+		o.feed([]byte("\x1b]0;" + tt.title + "\x07"))
+		if got := sessionLabel(o.title); got != tt.want {
+			t.Fatalf("sessionLabel(%q) = %q, want %q", o.title, got, tt.want)
+		}
+	}
+}
+
+func TestNotifyOSCFilterLabelsInStreamOrder(t *testing.T) {
+	t.Parallel()
+
+	// Each report takes the title set before it, however the output is split.
+	stream := "\x1b]0;OC | one\x07" + testNotifyCompleted + "\x1b]0;OC | two\x07" + testNotifyInput + "\x1b]0;OC | three\x07"
+	for i := range len(stream) + 1 {
+		f := notifyOSCFilter{titles: &titleOutput{}}
+		var labels []string
+		emit := func(notifyKind) { labels = append(labels, sessionLabel(f.titles.title)) }
+		f.feed([]byte(stream[:i]), emit)
+		f.feed([]byte(stream[i:]), emit)
+		if !slices.Equal(labels, []string{"one", "two"}) {
+			t.Fatalf("split at %d: labels = %q, want [one two]", i, labels)
+		}
+	}
+}

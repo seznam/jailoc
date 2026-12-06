@@ -475,13 +475,17 @@ func relaySession(fd int, interactive bool, detachKeys []byte, starting, title s
 	var notes *notifier
 	post := func(k notifyKind) {
 		if notes != nil {
-			notes.post(k)
+			notes.post(k, sessionLabel(osc.titles.title))
 		}
 	}
 	var focusIn *focusInput
 	var focusOut *focusOutput
 	if raw && term.IsTerminal(int(os.Stdout.Fd())) { //nolint:gosec // G115: file descriptors fit in int
 		notes, focusIn, focusOut = notify.start(status)
+		if notes != nil {
+			// Notifications name the session by the terminal title the agent sets.
+			osc.titles = &titleOutput{}
+		}
 	}
 	var tail []byte
 	const maxTail = 512

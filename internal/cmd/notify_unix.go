@@ -91,14 +91,20 @@ func runNativeNotify(ctx context.Context, command string, args []string) error {
 	return nil
 }
 
-// notifyMessage returns the generic title and body of a notification about
-// the agent in workspace ws; it never carries session content.
-func notifyMessage(ws string, k notifyKind) (title, body string) {
+// notifyMessage returns the title and body of a notification about the agent
+// in workspace ws. The title is fixed; label, if not empty, names the
+// session in the body. It comes from the agent's output, so the agent
+// controls it.
+func notifyMessage(ws string, k notifyKind, label string) (title, body string) {
 	title = "jailoc / " + ws
+	body = "The agent finished."
 	if k == notifyInput {
-		return title, "The agent needs your input."
+		body = "The agent needs your input."
 	}
-	return title, "The agent finished."
+	if label != "" {
+		body = label + ": " + body
+	}
+	return title, body
 }
 
 // oscNotification returns the OSC 777 notification for the terminal, wrapped
@@ -125,12 +131,14 @@ func oscNotification(title, body string, tmux bool) []byte {
 type notifyItem struct {
 	kind  notifyKind
 	epoch uint64
+	label string
 }
 
-// notifyDeliver delivers a notification of kind k. current reports whether
-// it is still wanted: the delivery is not canceled and the terminal stayed
-// unfocused since the report. Deliveries check it as late as they can.
-type notifyDeliver func(ctx context.Context, k notifyKind, current func() bool) error
+// notifyDeliver delivers a notification of kind k about the session label
+// names. current reports whether it is still wanted: the delivery is not
+// canceled and the terminal stayed unfocused since the report. Deliveries
+// check it as late as they can.
+type notifyDeliver func(ctx context.Context, k notifyKind, label string, current func() bool) error
 
 // notifier delivers notifications one at a time, at most one per
 // notifyInterval and each kind queued once, and only while the terminal
@@ -159,8 +167,10 @@ func newNotifier(transport string, deliver notifyDeliver, focus *sessionFocus, d
 	return n
 }
 
-// post queues a notification of kind k if the terminal is unfocused.
-func (n *notifier) post(k notifyKind) {
+// post queues a notification of kind k about the session label names if the
+// terminal is unfocused. A queued notification of the same kind takes the
+// newer label.
+func (n *notifier) post(k notifyKind, label string) {
 	away, epoch := n.focus.away()
 	if !away {
 		return
@@ -173,10 +183,11 @@ func (n *notifier) post(k notifyKind) {
 	// Items queued before a focus change are stale: run drops them, so they
 	// must not block a fresh notification of the same kind. Epochs only grow.
 	n.queue = slices.DeleteFunc(n.queue, func(it notifyItem) bool { return it.epoch < epoch })
-	if slices.ContainsFunc(n.queue, func(it notifyItem) bool { return it.kind == k }) {
+	if i := slices.IndexFunc(n.queue, func(it notifyItem) bool { return it.kind == k }); i >= 0 {
+		n.queue[i].label = label
 		return
 	}
-	n.queue = append(n.queue, notifyItem{kind: k, epoch: epoch})
+	n.queue = append(n.queue, notifyItem{kind: k, epoch: epoch, label: label})
 	n.signal()
 }
 
@@ -237,7 +248,7 @@ func (n *notifier) run() {
 		}
 		ctx, cancel := context.WithTimeout(n.ctx, notifyTimeout)
 		current := func() bool { return ctx.Err() == nil && n.focus.awayAt(it.epoch) }
-		err := n.deliver(ctx, it.kind, current)
+		err := n.deliver(ctx, it.kind, it.label, current)
 		cancel()
 		last = time.Now()
 		switch {

@@ -39,7 +39,7 @@ See [`detach_keys`](../reference/configuration.md#top-level-fields) for the key 
 
 ## Get notified when the agent needs you
 
-With OpenCode (`opencode`, `opencode1`, `opencode2`), an attached session notifies you when the agent finishes or asks for input while you are in another window.
+With OpenCode (`opencode`, `opencode1`, `opencode2`), an attached session notifies you when the agent finishes or asks for input while you are in another window. The notification names the session by the title OpenCode sets on the terminal tab.
 
 To choose how, or to turn it off, set `notifications` in `~/.config/jailoc/config.toml` and re-attach with `jailoc` to apply it; the VM keeps running:
 
