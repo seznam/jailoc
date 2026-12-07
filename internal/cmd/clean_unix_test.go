@@ -66,7 +66,7 @@ func TestWithIdleBuilder(t *testing.T) {
 		t.Fatalf("idle builder: ran %v, err %v", ran, err)
 	}
 
-	lock, err := os.OpenFile(dir+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(dir+".lock", os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: test temp dir
 	if err != nil {
 		t.Fatal(err)
 	}

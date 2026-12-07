@@ -17,7 +17,7 @@ func TestDiskUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	sparse := filepath.Join(dir, "sparse.img")
-	f, err := os.Create(sparse)
+	f, err := os.Create(sparse) //nolint:gosec // G304: test temp dir
 	if err != nil {
 		t.Fatal(err)
 	}
