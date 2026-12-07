@@ -15,8 +15,8 @@ type Usage struct {
 	Allocated int64 `json:"allocated_bytes"`
 	// Apparent is the sum of the file sizes.
 	Apparent int64 `json:"apparent_bytes"`
-	// Unreadable counts directories that could not be listed; their contents
-	// are missing from the totals.
+	// Unreadable counts directories that could not be listed and entries
+	// that could not be examined; their sizes are missing from the totals.
 	Unreadable int `json:"unreadable_dirs,omitempty"`
 }
 
@@ -67,10 +67,14 @@ func DiskUsage(paths ...string) (Usage, error) {
 				return err
 			}
 			info, err := d.Info()
-			if errors.Is(err, fs.ErrNotExist) {
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
 				return nil
-			}
-			if err != nil {
+			case errors.Is(err, fs.ErrPermission):
+				// In a directory that may be listed but not searched.
+				u.Unreadable++
+				return nil
+			case err != nil:
 				return fmt.Errorf("stat %s: %w", path, err)
 			}
 			st, ok := info.Sys().(*syscall.Stat_t)

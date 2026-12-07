@@ -66,6 +66,16 @@ func TestWithIdleBuilder(t *testing.T) {
 		t.Fatalf("idle builder: ran %v, err %v", ran, err)
 	}
 
+	holdBuilderLock(t, dir)
+	ran = false
+	if err := withIdleBuilder(dir, func() error { ran = true; return nil }); !errors.Is(err, errBuilderBusy) || ran {
+		t.Errorf("building builder: ran %v, err %v, want errBuilderBusy", ran, err)
+	}
+}
+
+// holdBuilderLock takes the build lock of the builder in dir like a build.
+func holdBuilderLock(t *testing.T, dir string) {
+	t.Helper()
 	lock, err := os.OpenFile(dir+".lock", os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: test temp dir
 	if err != nil {
 		t.Fatal(err)
@@ -74,8 +84,59 @@ func TestWithIdleBuilder(t *testing.T) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // G115: file descriptors fit in int
 		t.Fatal(err)
 	}
-	ran = false
-	if err := withIdleBuilder(dir, func() error { ran = true; return nil }); !errors.Is(err, errBuilderBusy) || ran {
-		t.Errorf("building builder: ran %v, err %v, want errBuilderBusy", ran, err)
+}
+
+func TestCleanWorkspaceSkipsBusyBuilder(t *testing.T) {
+	t.Parallel()
+	stateDir := filepath.Join(t.TempDir(), "app")
+	builder := isolatedBuilderDir(stateDir)
+	if err := os.MkdirAll(builder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cache, wsLog := vm.CacheDiskPath(stateDir), upLogPath(stateDir)
+	builderDisk, builderLog := vm.DockerDiskPath(builder), upLogPath(builder)
+	for _, p := range []string{cache, wsLog, builderDisk, builderLog} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holdBuilderLock(t, builder)
+	p := cleanPlan{d: workspaceDisk{Name: "app", Configured: true, stateDir: stateDir}, parts: []diskPart{
+		{Name: "cache disk", Clean: cleanCache, paths: []string{cache}},
+		{Name: "builder disk", Clean: cleanBuilder, paths: []string{builderDisk}},
+		{Name: "logs", Clean: cleanLogs, paths: []string{wsLog, builderLog}},
+	}}
+	if err := cleanWorkspace(t.Context(), p); err != nil {
+		t.Fatalf("cleanWorkspace() with a busy builder = %v, want it skipped", err)
+	}
+	for _, gone := range []string{cache, wsLog} {
+		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s still exists: %v", gone, err)
+		}
+	}
+	for _, kept := range []string{builderDisk, builderLog} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Errorf("%s of the busy builder was deleted: %v", kept, err)
+		}
+	}
+}
+
+func TestStartingVM(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "workspaces", "app")
+	if err := os.MkdirAll(isolatedBuilderDir(stateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := startingVM(root); err != nil || got != "" {
+		t.Fatalf("startingVM() without starts = %q, %v, want none", got, err)
+	}
+	lock, err := holdStartLock(isolatedBuilderDir(stateDir), "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	if got, err := startingVM(root); err != nil || got != isolatedBuilderDir(stateDir) {
+		t.Fatalf("startingVM() while the builder starts = %q, %v, want %q", got, err, isolatedBuilderDir(stateDir))
 	}
 }

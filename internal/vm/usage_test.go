@@ -72,4 +72,25 @@ func TestDiskUsage(t *testing.T) {
 			t.Fatalf("Apparent = %d, want the whole directory", u.Apparent)
 		}
 	})
+	t.Run("entries of an unsearchable directory are skipped", func(t *testing.T) {
+		t.Parallel()
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+		locked := filepath.Join(t.TempDir(), "locked")
+		if err := os.Mkdir(locked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "f"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o400); err != nil { //nolint:gosec // G302: listable but not searchable on purpose
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) //nolint:gosec // G302: let TempDir remove it
+		u, err := DiskUsage(filepath.Dir(locked))
+		if err != nil || u.Unreadable != 1 {
+			t.Fatalf("DiskUsage() = %+v, %v, want one unreadable entry", u, err)
+		}
+	})
 }

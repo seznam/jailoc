@@ -15,6 +15,7 @@ import (
 	"github.com/fatih/color"
 	"github.com/seznam/jailoc/internal/config"
 	"github.com/seznam/jailoc/internal/vm"
+	"github.com/seznam/jailoc/internal/workspace"
 )
 
 // errBuilderBusy reports a builder VM that builds or starts, which clean
@@ -78,7 +79,7 @@ func cleanVM(ctx context.Context, cfg *config.Config, name string, opts cleanOpt
 			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: workspace %s is running and is skipped; %s\n", d.Name, cleanHint(d.Name))
 			continue
 		}
-		p := cleanPlan{d: d, purge: !d.Configured && opts.orphans}
+		p := cleanPlan{d: d, purge: !d.Configured && opts.orphans && !linkedOrphan(d)}
 		if !p.purge {
 			p.parts = cleanable(d.Parts, opts)
 		}
@@ -94,7 +95,7 @@ func cleanVM(ctx context.Context, cfg *config.Config, name string, opts cleanOpt
 		fmt.Println("Nothing to clean.")
 		return nil
 	}
-	printCleanPlan(plans, shared)
+	printCleanPlan(plans, shared, opts.orphans)
 	ok, err := newStdinPromptIO(opts.yes).confirm(ctx, "Delete these files?", "", true)
 	if err != nil {
 		return err
@@ -106,7 +107,7 @@ func cleanVM(ctx context.Context, cfg *config.Config, name string, opts cleanOpt
 	var errs []error
 	var freed vm.Usage
 	for _, p := range plans {
-		if err := cleanWorkspace(p); err != nil {
+		if err := cleanWorkspace(ctx, p); err != nil {
 			errs = append(errs, fmt.Errorf("workspace %q: %w", p.d.Name, err))
 		}
 		after, err := vm.DiskUsage(p.d.stateDir)
@@ -138,13 +139,13 @@ func cleanVM(ctx context.Context, cfg *config.Config, name string, opts cleanOpt
 }
 
 // printCleanPlan prints what clean is about to delete.
-func printCleanPlan(plans []cleanPlan, shared []diskPart) {
+func printCleanPlan(plans []cleanPlan, shared []diskPart, orphans bool) {
 	fmt.Println("jailoc clean deletes:")
 	for _, p := range plans {
 		switch {
 		case p.purge:
 			fmt.Printf("  %s: the whole VM state, agent state included (%s); the workspace is not configured\n", p.d.Name, formatBytes(p.d.Allocated))
-		case !p.d.Configured:
+		case !p.d.Configured && !orphans:
 			fmt.Printf("  %s: %s; the workspace is not configured, --orphans deletes all of it\n", p.d.Name, describeParts(p.parts))
 		default:
 			fmt.Printf("  %s: %s\n", p.d.Name, describeParts(p.parts))
@@ -155,9 +156,22 @@ func printCleanPlan(plans []cleanPlan, shared []diskPart) {
 	}
 }
 
+// linkedOrphan reports, with a warning, an unconfigured workspace whose VM
+// state directory is a symbolic link: --orphans would delete only the link
+// and leave the disks behind it, so it keeps both.
+func linkedOrphan(d workspaceDisk) bool {
+	target, err := os.Readlink(d.stateDir)
+	if err != nil {
+		return false
+	}
+	_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: --orphans keeps the VM state of workspace %s: %s is a symbolic link to %s; delete the link and its target yourself\n", d.Name, d.stateDir, target)
+	return true
+}
+
 // cleanWorkspace deletes what p selects while holding the start lock of the
-// workspace, so the VM cannot start meanwhile.
-func cleanWorkspace(p cleanPlan) error {
+// workspace, so the VM cannot start meanwhile. Files of the isolated builder
+// go only while it is idle; a busy builder is skipped with a warning.
+func cleanWorkspace(ctx context.Context, p cleanPlan) error {
 	release, err := lockPurge(p.d.stateDir, p.d.Name)
 	if err != nil {
 		return err
@@ -175,18 +189,29 @@ func cleanWorkspace(p cleanPlan) error {
 		if err := checkBuilderGone(builder, p.d.Name); err != nil {
 			return err
 		}
+		// Like `jailoc down --purge`: drop what jailoc keeps about the
+		// workspace outside its state directory.
+		purgeErr := purgeWorkspaceSecretCache(ctx, &workspace.Resolved{Name: p.d.Name})
+		purgeWorkspaceAgentStateVersions(p.d.stateDir)
 		if err := vm.RemoveTree(p.d.stateDir); err != nil {
-			return fmt.Errorf("delete VM state: %w", err)
+			return errors.Join(purgeErr, fmt.Errorf("delete VM state: %w", err))
 		}
-		return nil
+		return purgeErr
 	}
-	var errs []error
+	var own, built []string
 	for _, part := range p.parts {
-		if part.Clean == cleanBuilder {
-			errs = append(errs, withIdleBuilder(builder, func() error { return removePaths(part.paths) }))
-			continue
+		for _, path := range part.paths {
+			if strings.HasPrefix(path, builder+string(filepath.Separator)) {
+				built = append(built, path)
+			} else {
+				own = append(own, path)
+			}
 		}
-		errs = append(errs, removePaths(part.paths))
+	}
+	errs := []error{removePaths(own)}
+	if len(built) > 0 {
+		err := withIdleBuilder(builder, func() error { return removePaths(built) })
+		errs = append(errs, skipBusyBuilder(err, "the builder of workspace "+p.d.Name))
 	}
 	return errors.Join(errs...)
 }
@@ -209,25 +234,69 @@ func cleanShared(parts []diskPart) error {
 				errs = append(errs, fmt.Errorf("clean VM image cache: %w", err))
 			}
 		case cleanRuntime:
-			for _, sub := range runtimeCacheDirs {
-				if _, err := vm.CleanCacheDirs(filepath.Join(root, sub), runtimeKeep(specs)); err != nil {
-					errs = append(errs, fmt.Errorf("clean VM %s cache: %w", sub, err))
-				}
-			}
+			errs = append(errs, cleanRuntimes(root, specs))
 		default:
 			builderPaths = append(builderPaths, p.paths...)
 		}
 	}
 	if len(builderPaths) > 0 {
 		err := withIdleBuilder(sharedBuilderDir(root), func() error { return removePaths(builderPaths) })
-		switch {
-		case errors.Is(err, errBuilderBusy):
-			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: the shared builder is skipped: %v\n", err)
-		case err != nil:
+		if err := skipBusyBuilder(err, "the shared builder"); err != nil {
 			errs = append(errs, fmt.Errorf("shared builder: %w", err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// cleanRuntimes deletes the unused VM runtimes and guest binaries under root.
+// A start picks its runtime before it builds the image but records it in its
+// spec only when the VM boots, so while any VM under root starts, the
+// runtimes stay. A start that begins later touches its runtime, which the
+// grace period of vm.CleanCacheDirs then keeps.
+func cleanRuntimes(root string, specs []*vm.Spec) error {
+	starting, err := startingVM(root)
+	if err != nil {
+		return fmt.Errorf("clean VM runtimes: %w", err)
+	}
+	if starting != "" {
+		_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: unused VM runtimes are kept: the VM in %s is starting and may need one of them\n", starting)
+		return nil
+	}
+	var errs []error
+	for _, sub := range runtimeCacheDirs {
+		if _, err := vm.CleanCacheDirs(filepath.Join(root, sub), runtimeKeep(specs)); err != nil {
+			errs = append(errs, fmt.Errorf("clean VM %s cache: %w", sub, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// startingVM returns the state directory of a VM under root, workspace or
+// builder, whose start lock a jailoc process holds, or "" when none starts.
+func startingVM(root string) (string, error) {
+	dirs, err := vmStateDirs(root)
+	if err != nil {
+		return "", err
+	}
+	for _, dir := range dirs {
+		held, err := startLockHeld(dir)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", dir, err)
+		}
+		if held {
+			return dir, nil
+		}
+	}
+	return "", nil
+}
+
+// skipBusyBuilder turns errBuilderBusy from builder what into a warning.
+func skipBusyBuilder(err error, what string) error {
+	if !errors.Is(err, errBuilderBusy) {
+		return err
+	}
+	_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: %s is skipped: %v\n", what, err)
+	return nil
 }
 
 // withIdleBuilder runs fn while no build uses the builder VM in dir: it takes

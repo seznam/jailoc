@@ -117,7 +117,8 @@ func allocatedBytes(root string) (uint64, error) {
 		}
 		var st unix.Stat_t
 		if err := unix.Lstat(path, &st); err != nil {
-			if errors.Is(err, unix.ENOENT) {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+				// Gone, or in a directory the user may list but not search.
 				return nil
 			}
 			return fmt.Errorf("lstat %s: %w", path, err)

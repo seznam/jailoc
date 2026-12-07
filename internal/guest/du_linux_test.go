@@ -66,3 +66,25 @@ func TestLargestEntries(t *testing.T) {
 		t.Fatalf("largestEntries() = %+v", got)
 	}
 }
+
+func TestAllocatedBytesSkipsUnsearchableDir(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	root := t.TempDir()
+	locked := filepath.Join(root, "locked")
+	if err := os.Mkdir(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o400); err != nil { //nolint:gosec // G302: listable but not searchable on purpose
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) //nolint:gosec // G302: let TempDir remove it
+	if _, err := allocatedBytes(root); err != nil {
+		t.Fatalf("allocatedBytes() = %v, want the unsearchable entries skipped", err)
+	}
+}
