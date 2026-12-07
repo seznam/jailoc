@@ -70,6 +70,18 @@ jailoc --new
 
 This opens a second session next to the running one, for example to run a dev server while the agent works. A new session gets the environment of the last `jailoc reload`; running sessions keep the environment they started with. `jailoc restart` and `jailoc down` end every session of the workspace.
 
+## Run a command in the background
+
+Start a long-running command, such as a dev server or an agent web UI, in its own session:
+
+```bash
+jailoc exec -d -- npm run dev
+```
+
+jailoc prints the session ID and returns. The session shows up in `jailoc sessions`; attach to it with `jailoc --attach <ID>` and stop it with `jailoc sessions stop <ID>`. Plain `jailoc` in the same directory starts or attaches to the agent, never to this session. The command is not restarted when it exits or when the VM stops.
+
+To reach a server it starts from the host, [publish its port](workspace-configuration.md#publish-ports) or add a [proxy route](proxy-routes.md).
+
 ## Continue an earlier agent conversation
 
 ```bash

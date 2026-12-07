@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/seznam/jailoc/internal/guest"
+	"github.com/seznam/jailoc/internal/guest/session"
 	"github.com/seznam/jailoc/internal/vm"
 	"github.com/seznam/jailoc/internal/workspace"
 	"github.com/spf13/cobra"
@@ -33,24 +35,29 @@ func execLogVM(ctx context.Context, ws *workspace.Resolved, v logView, all bool,
 	return tailLog(ctx, w, []logFile{{root: root, path: vm.ExecLogName + ".1"}, {root: root, path: vm.ExecLogName}}, v, f.line)
 }
 
+// dialRunningVM checks that the workspace VM runs the current guest,
+// delivers its secrets and connects to it over SSH.
+func dialRunningVM(ctx context.Context, ws *workspace.Resolved) (*ssh.Client, error) {
+	st, err := runningVM(vmStateDir(ws.Name))
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return nil, fmt.Errorf("workspace %q is not running; start it with jailoc up", ws.Name)
+	}
+	if err := checkGuestCurrent(ws.Name); err != nil {
+		return nil, err
+	}
+	if err := ensureSecrets(ctx, ws); err != nil {
+		return nil, err
+	}
+	return vm.DialSSH(ctx, vmStateDir(ws.Name))
+}
+
 // execVM runs args (a login shell when empty) as the agent user in the
 // running workspace VM, attached to the local terminal.
 func execVM(cmd *cobra.Command, ws *workspace.Resolved, args []string) error {
-	ctx := cmd.Context()
-	st, err := runningVM(vmStateDir(ws.Name))
-	if err != nil {
-		return err
-	}
-	if st == nil {
-		return fmt.Errorf("workspace %q is not running; start it with jailoc up", ws.Name)
-	}
-	if err := checkGuestCurrent(ws.Name); err != nil {
-		return err
-	}
-	if err := ensureSecrets(ctx, ws); err != nil {
-		return err
-	}
-	client, err := vm.DialSSH(ctx, vmStateDir(ws.Name))
+	client, err := dialRunningVM(cmd.Context(), ws)
 	if err != nil {
 		return err
 	}
@@ -64,15 +71,7 @@ func execVM(cmd *cobra.Command, ws *workspace.Resolved, args []string) error {
 	if len(args) == 0 {
 		args = []string{"/bin/sh", "-c", `exec "${SHELL:-/bin/sh}" -l`}
 	}
-	env := terminalEnv()
-	if os.Getenv("TERM") == "" {
-		env = append(env, "TERM=xterm-256color")
-	}
-	cmdline := []string{guest.BinaryPath, "run", "-C", execDir(ws)}
-	for _, kv := range env {
-		cmdline = append(cmdline, "-e", kv)
-	}
-	cmdline = append(append(cmdline, "--"), args...)
+	cmdline := guestExecCommand(execDir(ws), execEnv(), args, false)
 
 	fd := int(os.Stdin.Fd()) //nolint:gosec // G115: file descriptors fit in int
 	sess.Stdin, sess.Stdout, sess.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -127,6 +126,84 @@ func execVM(cmd *cobra.Command, ws *workspace.Resolved, args []string) error {
 	default:
 		return fmt.Errorf("run in workspace %q: %w", ws.Name, err)
 	}
+}
+
+// execDetachedVM starts args as the agent user in a new detachable session
+// in the running workspace VM and prints the session ID without attaching.
+func execDetachedVM(cmd *cobra.Command, ws *workspace.Resolved, args []string) error {
+	client, err := dialRunningVM(cmd.Context(), ws)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = client.Close() }()
+	sess, err := client.NewSession()
+	if err != nil {
+		return fmt.Errorf("open ssh session: %w", err)
+	}
+	defer func() { _ = sess.Close() }()
+	stdin, err := sess.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("open session input: %w", err)
+	}
+	stdout, err := sess.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("open session output: %w", err)
+	}
+	var stderr bytes.Buffer
+	sess.Stderr = &stderr
+	if err := sess.Start(shellJoin(guestExecCommand(execDir(ws), execEnv(), args, true))); err != nil {
+		return fmt.Errorf("start session in workspace %q: %w", ws.Name, err)
+	}
+	id, err := readSessionID(stdout)
+	// The guest command attaches to the new session until its input closes;
+	// the session keeps running without a client.
+	_ = stdin.Close()
+	_, _ = io.Copy(io.Discard, stdout)
+	_ = sess.Wait()
+	if err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return fmt.Errorf("start session in workspace %q: %s", ws.Name, escapeLines(strings.TrimPrefix(msg, "jailoc-guest: ")))
+		}
+		return fmt.Errorf("start session in workspace %q: %w", ws.Name, err)
+	}
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), id)
+	return err
+}
+
+// readSessionID reads the ID of the session from the first frame the
+// guest's session open command writes.
+func readSessionID(r io.Reader) (string, error) {
+	f, err := session.ReadFrame(r)
+	if err != nil {
+		return "", fmt.Errorf("read session ID: %w", err)
+	}
+	if f.Type != session.FrameInfo || len(f.Payload) == 0 {
+		return "", fmt.Errorf("read session ID: unexpected frame %q", f.Type)
+	}
+	return string(f.Payload), nil
+}
+
+// execEnv is the terminal environment of commands run with jailoc exec.
+func execEnv() []string {
+	env := terminalEnv()
+	if os.Getenv("TERM") == "" {
+		env = append(env, "TERM=xterm-256color")
+	}
+	return env
+}
+
+// guestExecCommand returns the jailoc-guest command line that runs args in
+// dir with env added to the session environment: in a new detachable
+// session when detach is set, else directly.
+func guestExecCommand(dir string, env, args []string, detach bool) []string {
+	cmdline := []string{guest.BinaryPath, "run", "-C", dir}
+	if detach {
+		cmdline = []string{guest.BinaryPath, "session", "open", "--new", "--exec", "-C", dir}
+	}
+	for _, kv := range env {
+		cmdline = append(cmdline, "-e", kv)
+	}
+	return append(append(cmdline, "--"), args...)
 }
 
 // execDir is the current directory when the workspace shares it, else the

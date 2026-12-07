@@ -245,3 +245,36 @@ func TestOpenSharesOneSession(t *testing.T) {
 		t.Fatalf("concurrent Open reported %d created sessions, want 1", n)
 	}
 }
+
+func TestOpenSkipsExecSession(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "jls-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Setenv(holderEnv, dir)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		infos, _ := List(dir)
+		for _, info := range infos {
+			_ = Stop(dir, info.ID)
+		}
+	})
+	opts := Options{Name: "sleep", Dir: "/", Argv: []string{"/bin/sleep", "60"}, Env: []string{"PATH=/bin"}, Rows: 24, Cols: 80}
+	execOpts := opts
+	execOpts.Exec = true
+	execID, err := Create(dir, execOpts, []string{exe})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if found, err := Find(dir, "/"); err != nil || found != nil {
+		t.Fatalf("Find = %+v, %v; want no session", found, err)
+	}
+	id, created, err := Open(dir, opts, []string{exe})
+	if err != nil || !created || id == execID {
+		t.Fatalf("Open = %s, %v, %v; want a new session besides %s", id, created, err, execID)
+	}
+}

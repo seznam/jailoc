@@ -72,6 +72,7 @@ func openSession(self string, args []string, stdin io.Reader, stdout io.Writer) 
 	newSession := fs.Bool("new", false, "always start a new session")
 	id := fs.String("id", "", "attach to this session")
 	agentName := fs.String("agent", "", "harness of the command")
+	execSession := fs.Bool("exec", false, "session of jailoc exec --detach, never reused for the directory (with -new)")
 	dir := fs.String("C", "", "working directory")
 	rows := fs.Uint("rows", 24, "initial rows")
 	cols := fs.Uint("cols", 80, "initial columns")
@@ -91,7 +92,7 @@ func openSession(self string, args []string, stdin io.Reader, stdout io.Writer) 
 			argv = append(append(argv, "--"), cmd...)
 		}
 		opts := session.Options{
-			Name: strings.Join(cmd, " "), Dir: *dir, Argv: argv, Env: os.Environ(),
+			Name: strings.Join(cmd, " "), Dir: *dir, Argv: argv, Env: os.Environ(), Exec: *execSession,
 			Rows: uint16(min(*rows, 0xffff)), Cols: uint16(min(*cols, 0xffff)), //nolint:gosec // G115: clamped
 		}
 		// Before the agent starts, which may install them. Only for a new
