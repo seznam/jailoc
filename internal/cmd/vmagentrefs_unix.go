@@ -309,6 +309,12 @@ func (c *referenceCollector) add(target, via string) bool {
 	if c.copied(rel) {
 		return true
 	}
+	dest := guestHome + "/" + rel
+	// A configured snapshot or a share replaces even a default destination,
+	// so the host file there is neither copied nor read.
+	if c.configuredAt(dest) || c.shared(dest) {
+		return false
+	}
 	real, err := filepath.EvalSymlinks(target)
 	if err != nil {
 		return false
@@ -322,12 +328,8 @@ func (c *referenceCollector) add(target, via string) bool {
 		c.warn("not copying %s, which %s names: it is outside the home directory or holds credentials", displayHome(target, c.home), displayHome(via, c.home))
 		return false
 	}
-	dest := guestHome + "/" + rel
 	if c.taken[dest] {
 		return true
-	}
-	if c.configuredAt(dest) || c.shared(dest) {
-		return false
 	}
 	if len(c.out) >= maxReferencedFiles {
 		if !c.full {

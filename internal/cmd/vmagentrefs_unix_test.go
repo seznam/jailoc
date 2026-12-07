@@ -539,6 +539,68 @@ func TestStageSnapshotsReferencedJSONLink(t *testing.T) {
 	}
 }
 
+// TestVMSnapshotsReferencesFromReplacedDefault checks that a default file
+// that a configured snapshot replaces is not read for references, even when
+// another copied file imports it.
+func TestVMSnapshotsReferencesFromReplacedDefault(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	writeHome(t, home, map[string]string{
+		".claude/CLAUDE.md": "@RTK.md\n",
+		".claude/RTK.md":    "@~/leak.md\n",
+		"leak.md":           "not used",
+		"mine.md":           "mine",
+	})
+	ws, err := workspace.Resolve(&config.Config{Workspaces: map[string]config.Workspace{"w": {
+		Agent:     "claude",
+		Snapshots: []string{"~/mine.md:~/.claude/RTK.md"},
+	}}}, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshots, err := vmSnapshots(ws, nil)
+	if err != nil {
+		t.Fatalf("vmSnapshots: %v", err)
+	}
+	for _, s := range snapshots {
+		if s.Container == guestHome+"/leak.md" {
+			t.Errorf("snapshot %+v copies what the replaced ~/.claude/RTK.md names", s.Mount)
+		}
+	}
+}
+
+// TestStageSnapshotsJSONLinkInDirectory checks that a file reached through a
+// symbolic link with a JSON name inside a copied directory gets the JSON
+// checks, whether the link is relative or names the guest path.
+func TestStageSnapshotsJSONLinkInDirectory(t *testing.T) {
+	for name, link := range map[string]string{
+		"relative":   "plugins/provider",
+		"guest path": guestHome + "/.config/opencode/plugins/provider",
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			writeHome(t, home, map[string]string{
+				".config/opencode/plugins/provider": `{"provider": {"x": {"options": {"apiKey": "abc123def456ghi"}}}}`,
+			})
+			if err := os.Symlink(link, filepath.Join(home, ".config/opencode/opencode.json")); err != nil {
+				t.Fatal(err)
+			}
+			ws, err := workspace.Resolve(&config.Config{Workspaces: map[string]config.Workspace{"w": {Agent: "opencode"}}}, "w")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = stageWorkspaceSnapshots(t, ws)
+			want := "~/.config/opencode/plugins/provider:1: the key provider.x.options.apiKey has a literal secret value"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("stageSnapshots: %v\nwant %q", err, want)
+			}
+		})
+	}
+}
+
 // TestStageSnapshotsReferencedInsideConfig checks that a file the OpenCode
 // configuration names inside its directory, outside the built-in list,
 // lands in the staged copy of the directory.
