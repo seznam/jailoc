@@ -59,6 +59,9 @@ type secretFinding struct {
 	// via is the agent configuration file that names the file, when the
 	// agent configuration does not copy it itself.
 	via string
+	// dest is the guest path of the file, which differs from file when the
+	// host path is the target of a symbolic link.
+	dest string
 }
 
 // scanStaged checks the staged copies of the Git and agent configuration
@@ -118,6 +121,9 @@ func scanTree(fsys fs.FS, dst string, s snapshot, replaced []string) ([]secretFi
 		name := filepath.Join(s.Host, filepath.FromSlash(rel))
 		json := isJSONFile(name) || isJSONFile(path.Join(s.Container, rel))
 		f, err := scanFile(fsys, p, name, json, s.scan)
+		for j := range f {
+			f[j].dest = path.Join(s.Container, rel)
+		}
 		out = append(out, f...)
 		return err
 	})
@@ -151,8 +157,10 @@ func scanFile(fsys fs.FS, p, name string, json bool, kind scanKind) ([]secretFin
 func scanData(name string, data []byte, kind scanKind, json bool) []secretFinding {
 	var out []secretFinding
 	git := kind == gitSecretScan || kind == gitFileSecretScan
+	seen := map[int]bool{}
 	add := func(line int, what string) {
-		if !slices.ContainsFunc(out, func(f secretFinding) bool { return f.line == line }) {
+		if !seen[line] {
+			seen[line] = true
 			out = append(out, secretFinding{file: name, line: line, what: what, git: git})
 		}
 	}
@@ -413,16 +421,16 @@ func secretsFoundError(ws *workspace.Resolved, home string, findings []secretFin
 		fmt.Fprintf(&b, "    such as \"{env:API_KEY}\" in OpenCode or the variable name where the agent accepts one.\n")
 		if keep := importConfigWithout(ws, home, findings); len(keep) > 0 {
 			fmt.Fprintf(&b, "  - Leave the files out: list the configuration to copy with import_config; without them it is\n")
-			fmt.Fprintf(&b, "        [%s.agents.%s]\n        import_config = %s\n", table, name, tomlList(keep))
+			fmt.Fprintf(&b, "        [%s.agents.%s]\n        import_config = %s\n        import_config_extra = []\n", table, name, tomlList(keep))
 		}
 		if viaFound {
 			fmt.Fprintf(&b, "  - Stop naming a file: remove the reference from the file that names it, such as an instructions\n")
 			fmt.Fprintf(&b, "    entry, a {file:...} prompt, an @path import or a hook command, or leave that file out with import_config.\n")
 		}
 		fmt.Fprintf(&b, "  - Stop importing the agent configuration: set import_agent_config = false in [%s].\n", table)
-		if file := firstAgentFinding(findings, home); file != "" {
+		if spec := firstAgentSnapshot(findings, home); spec != "" {
 			fmt.Fprintf(&b, "  - Copy a file anyway, if the value is not a secret: name it in snapshots, which jailoc does not check:\n")
-			fmt.Fprintf(&b, "        [%s]\n        snapshots = [%s]\n", table, strconv.Quote(file+":"+file))
+			fmt.Fprintf(&b, "        [%s]\n        snapshots = [%s]\n", table, strconv.Quote(spec))
 		}
 	}
 	if gitFound {
@@ -472,13 +480,19 @@ func importConfigWithout(ws *workspace.Resolved, home string, findings []secretF
 	return out
 }
 
-// firstAgentFinding returns the first file under the home directory with an
-// agent finding, written ~/..., or "" when there is none.
-func firstAgentFinding(findings []secretFinding, home string) string {
+// firstAgentSnapshot returns the snapshots entry, host:guest written
+// ~/..., that copies the first file under the home directory with an agent
+// finding to its guest path, or "" when there is none.
+func firstAgentSnapshot(findings []secretFinding, home string) string {
 	for _, f := range findings {
-		if p := displayHome(f.file, home); !f.git && strings.HasPrefix(p, "~/") {
-			return p
+		p := displayHome(f.file, home)
+		if f.git || !strings.HasPrefix(p, "~/") {
+			continue
 		}
+		if dest := displayHome(f.dest, guestHome); strings.HasPrefix(dest, "~/") {
+			return p + ":" + dest
+		}
+		return p + ":" + p
 	}
 	return ""
 }

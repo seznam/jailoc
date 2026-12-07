@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/tailscale/hujson"
 
@@ -38,7 +39,7 @@ const maxImportHops = 4
 var referenceDenied = []string{
 	".ssh", ".gnupg", ".aws", ".docker", ".kube", ".config/gh",
 	".git-credentials", ".config/git/credentials", ".netrc",
-	".claude.json", ".claude/.credentials.json",
+	".claude.json", ".claude/.credentials.json", ".copilot/config.json",
 	".local/share/opencode/auth.json", ".pi/agent/auth.json",
 }
 
@@ -93,7 +94,8 @@ func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, co
 			continue
 		}
 		if !info.IsDir() {
-			if c.copied(r.Path) {
+			// Not a FIFO or a device: reading it can block.
+			if info.Mode().IsRegular() && c.copied(r.Path) {
 				c.readRefs(src, r.Kind, 0)
 			}
 			continue
@@ -254,13 +256,21 @@ func (c *referenceCollector) readRefs(p string, kind agent.ReferenceKind, hops i
 }
 
 // readLimited reads p, or its first maxScanSize bytes: the secret check
-// rejects a larger copy.
+// rejects a larger copy. p must be a regular file; opening it does not block
+// when it has been replaced with a FIFO.
 func readLimited(p string) ([]byte, error) {
-	f, err := os.Open(p) //nolint:gosec // G304: agent configuration in the user's home
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: agent configuration in the user's home
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
+	defer func() { _ = f.Close() }() // read-only
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", p)
+	}
 	return io.ReadAll(io.LimitReader(f, maxScanSize))
 }
 
@@ -759,13 +769,21 @@ func antigravityIncludes(data []byte) []string {
 }
 
 // markdownLines returns the lines of text outside fenced code blocks, with
-// code spans blanked.
+// code spans blanked. A code span can continue on the next lines of its
+// paragraph, up to a blank line or a fence.
 func markdownLines(text string) []string {
-	var out []string
+	var out, para []string
+	flush := func() {
+		if len(para) > 0 {
+			out = append(out, strings.Split(blankCodeSpans(strings.Join(para, "\n")), "\n")...)
+			para = para[:0]
+		}
+	}
 	fence := ""
 	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimLeft(line, " \t")
 		if marker := fenceMarker(trimmed); marker != "" {
+			flush()
 			switch {
 			case fence == "":
 				fence = marker
@@ -774,32 +792,40 @@ func markdownLines(text string) []string {
 			}
 			continue
 		}
-		if fence == "" {
-			out = append(out, blankCodeSpans(line))
+		switch {
+		case fence != "":
+		case strings.TrimSpace(line) == "":
+			flush()
+		default:
+			para = append(para, line)
 		}
 	}
+	flush()
 	return out
 }
 
-// blankCodeSpans replaces the code spans of line with a space each. A span
+// blankCodeSpans replaces the code spans of text with a space each. A span
 // opens with a run of backticks and closes with the next run of the same
 // length; a run without one is literal text.
-func blankCodeSpans(line string) string {
+func blankCodeSpans(text string) string {
 	var b strings.Builder
-	for i := 0; i < len(line); {
-		if line[i] != '`' {
-			b.WriteByte(line[i])
+	// unclosed holds the run lengths that no later run closes, so each
+	// length is searched to the end of text once.
+	unclosed := map[int]bool{}
+	for i := 0; i < len(text); {
+		if text[i] != '`' {
+			b.WriteByte(text[i])
 			i++
 			continue
 		}
-		n := backtickRun(line, i)
+		n := backtickRun(text, i)
 		end := -1
-		for j := i + n; j < len(line); {
-			if line[j] != '`' {
+		for j := i + n; j < len(text) && !unclosed[n]; {
+			if text[j] != '`' {
 				j++
 				continue
 			}
-			m := backtickRun(line, j)
+			m := backtickRun(text, j)
 			if m == n {
 				end = j + m
 				break
@@ -807,7 +833,8 @@ func blankCodeSpans(line string) string {
 			j += m
 		}
 		if end < 0 {
-			b.WriteString(line[i : i+n])
+			unclosed[n] = true
+			b.WriteString(text[i : i+n])
 			i += n
 			continue
 		}

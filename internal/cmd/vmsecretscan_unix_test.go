@@ -196,6 +196,7 @@ func TestStageSnapshotsSecretsBlock(t *testing.T) {
 		`"{env:API_KEY}"`,
 		"[workspaces.w.agents.opencode]",
 		"import_config = [\n",
+		"        ]\n        import_config_extra = []\n",
 		`"~/.config/opencode/AGENTS.md",`,
 		"import_agent_config = false",
 		`snapshots = ["~/.config/opencode/opencode.json:~/.config/opencode/opencode.json"]`,

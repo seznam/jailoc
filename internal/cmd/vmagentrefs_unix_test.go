@@ -9,7 +9,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/seznam/jailoc/internal/agent"
 	"github.com/seznam/jailoc/internal/config"
@@ -325,8 +327,9 @@ func TestAgentReferenceSnapshotsCredentialIdentity(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	writeHome(t, home, map[string]string{
-		".claude/CLAUDE.md":    "@~/dotfiles/netrc @~/hard.md @~/ok.md",
+		".claude/CLAUDE.md":    "@~/dotfiles/netrc @~/hard.md @~/ok.md @~/.copilot/config.json",
 		"dotfiles/netrc":       "machine example.com",
+		".copilot/config.json": "{}",
 		"dotfiles/rules/go.md": "@~/rule.md",
 		"ok.md":                "ok",
 		"rule.md":              "rule",
@@ -354,7 +357,7 @@ func TestAgentReferenceSnapshotsCredentialIdentity(t *testing.T) {
 	if want := []string{"ok.md", "rule.md"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("copied = %v, want %v", got, want)
 	}
-	for _, want := range []string{"not copying ~/dotfiles/netrc", "not copying ~/hard.md"} {
+	for _, want := range []string{"not copying ~/dotfiles/netrc", "not copying ~/hard.md", "not copying ~/.copilot/config.json"} {
 		if !slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, want) }) {
 			t.Errorf("warnings = %q, want one containing %q", warnings, want)
 		}
@@ -365,6 +368,52 @@ func TestAgentReferenceSnapshotsCredentialIdentity(t *testing.T) {
 	})
 	if len(shared) != 0 {
 		t.Errorf("with ~/.claude shared, copied = %+v, want nothing", shared)
+	}
+}
+
+// TestMarkdownImportsCodeSpans checks that a code span continues across the
+// lines of its paragraph and ends at a blank line or a fence.
+func TestMarkdownImportsCodeSpans(t *testing.T) {
+	t.Parallel()
+	md := "A `span\n@~/multi.md` ends.\nOpen ` tick\n\n@~/after.md\n```\n`\n```\n@~/fence.md\n"
+	if got, want := claudeImports([]byte(md)), []string{"~/after.md", "~/fence.md"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("claudeImports = %q, want %q", got, want)
+	}
+	rule := "A `span\n@[a](~/multi.md)` ends.\n\n@[b](~/after.md)\n"
+	if got, want := antigravityIncludes([]byte(rule)), []string{"~/after.md"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("antigravityIncludes = %q, want %q", got, want)
+	}
+}
+
+// TestAgentReferenceSnapshotsFIFO checks that a FIFO in place of a
+// configuration file is not read, which would block without a writer.
+func TestAgentReferenceSnapshotsFIFO(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	fifo := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(fifo), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readLimited(fifo); err == nil {
+		t.Error("readLimited(FIFO): no error, want not a regular file")
+	}
+	h, _ := agent.Lookup("opencode2")
+	done := make(chan []snapshot, 1)
+	go func() {
+		done <- agentReferenceSnapshots(h, home, nil, nil, map[string]bool{}, func(format string, args ...any) {
+			t.Errorf("unexpected warning: "+format, args...)
+		})
+	}()
+	select {
+	case refs := <-done:
+		if len(refs) != 0 {
+			t.Errorf("copied = %+v, want nothing", refs)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("agentReferenceSnapshots blocks on a FIFO")
 	}
 }
 
@@ -480,8 +529,13 @@ func TestStageSnapshotsReferencedJSONLink(t *testing.T) {
 	if err == nil {
 		t.Fatal("stageSnapshots: no error, want the literal apiKey in the linked JSON file to block the start")
 	}
-	if want := "~/dotfiles/config:1: the key apiKey has a literal secret value"; !strings.Contains(err.Error(), want) {
-		t.Errorf("error = %v\nwant %q", err, want)
+	for _, want := range []string{
+		"~/dotfiles/config:1: the key apiKey has a literal secret value",
+		`snapshots = ["~/dotfiles/config:~/config.json"]`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v\nwant %q", err, want)
+		}
 	}
 }
 
