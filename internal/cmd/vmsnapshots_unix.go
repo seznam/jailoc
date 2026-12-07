@@ -346,7 +346,13 @@ func stageSnapshot(root *os.Root, c snapshot, dst string) error {
 		return copyReferenced(root, c.Host, dst, c.info)
 	}
 	if c.data == nil {
-		return copyTree(root, c.Host, dst, c.include, c.exclude, c.extra)
+		// A checked copy keeps one byte past the limit of the check, which
+		// then refuses the file instead of jailoc copying all of it.
+		var limit int64
+		if c.scan != noSecretScan {
+			limit = maxScanSize + 1
+		}
+		return copyTree(root, c.Host, dst, c.include, c.exclude, c.extra, limit)
 	}
 	// The agent must read the file in the guest, where its owner may show as
 	// root. The snapshot directories, created 0700, keep it from other host
@@ -379,14 +385,14 @@ func snapshotGeneration(binds []guest.Snapshot) string {
 // links inside a directory are copied as links; sockets, devices and pipes
 // are skipped. The entries of a directory are limited to include and exclude
 // as in walkSnapshot, and files in extra are added where the directory has
-// none.
-func copyTree(root *os.Root, src, dst string, include, exclude []string, extra map[string][]byte) error {
+// none. A positive limit bounds the bytes copied of each file.
+func copyTree(root *os.Root, src, dst string, include, exclude []string, extra map[string][]byte, limit int64) error {
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
 	}
 	if !info.IsDir() {
-		return copyRegular(root, src, dst, info.Mode().Perm())
+		return copyRegular(root, src, dst, info.Mode().Perm(), limit)
 	}
 	err = walkSnapshot(src, include, exclude, func(p, rel string, d fs.DirEntry) error {
 		target := path.Join(dst, rel)
@@ -404,7 +410,7 @@ func copyTree(root *os.Root, src, dst string, include, exclude []string, extra m
 			}
 			return root.Symlink(link, target)
 		case d.Type().IsRegular():
-			return copyRegular(root, p, target, info.Mode().Perm())
+			return copyRegular(root, p, target, info.Mode().Perm(), limit)
 		default:
 			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "warning: snapshot skips %s (not a regular file, directory or symlink)\n", p)
 			return nil
@@ -472,7 +478,9 @@ func addFile(root *os.Root, dst string, data []byte) error {
 	return out.Close()
 }
 
-func copyRegular(root *os.Root, src, dst string, perm fs.FileMode) error {
+// copyRegular copies the host file src to dst inside root, at most limit
+// bytes when limit is positive.
+func copyRegular(root *os.Root, src, dst string, perm fs.FileMode, limit int64) error {
 	in, err := os.Open(src) //nolint:gosec // G304: user-configured copy source
 	if err != nil {
 		return err
@@ -482,7 +490,11 @@ func copyRegular(root *os.Root, src, dst string, perm fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	var r io.Reader = in
+	if limit > 0 {
+		r = io.LimitReader(in, limit)
+	}
+	if _, err := io.Copy(out, r); err != nil {
 		_ = out.Close()
 		return err
 	}
@@ -492,7 +504,8 @@ func copyRegular(root *os.Root, src, dst string, perm fs.FileMode) error {
 // copyReferenced copies the host file src, which agent configuration names,
 // to dst inside root. It fails when src is no longer the regular file want
 // that agentReferenceSnapshots checked, without following a symbolic link
-// or blocking on a pipe that replaced it or a directory above it.
+// or blocking on a pipe that replaced it or a directory above it. Like a
+// checked tree, it copies at most one byte past the limit of the check.
 func copyReferenced(root *os.Root, src, dst string, want fs.FileInfo) error {
 	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: checked file under the home directory
 	if err != nil {
@@ -510,7 +523,7 @@ func copyReferenced(root *os.Root, src, dst string, want fs.FileInfo) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if _, err := io.Copy(out, io.LimitReader(in, maxScanSize+1)); err != nil {
 		_ = out.Close()
 		return err
 	}

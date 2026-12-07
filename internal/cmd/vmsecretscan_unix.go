@@ -114,6 +114,14 @@ func scanStaged(ws *workspace.Resolved, fsys fs.FS, snapshots []snapshot, dsts [
 		if s.scan == noSecretScan {
 			continue
 		}
+		// A file that a Git variable names inside the agent configuration
+		// takes the place of a file the agent reads, so it gets the agent
+		// checks too.
+		if s.scan == gitFileSecretScan && slices.ContainsFunc(snapshots, func(o snapshot) bool {
+			return o.scan == agentSecretScan && strings.HasPrefix(s.Container, o.Container+"/")
+		}) {
+			s.scan = agentSecretScan
+		}
 		f, err := scanTree(fsys, dsts[i], s, replaced[i], aliased)
 		if err != nil {
 			return fmt.Errorf("workspace %q: check %s for secrets: %w", ws.Name, s.Host, err)

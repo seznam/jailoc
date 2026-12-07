@@ -450,8 +450,8 @@ func TestAgentReferenceSnapshotsGeneratedDefault(t *testing.T) {
 // lines of its paragraph and ends at a blank line or a fence.
 func TestMarkdownImportsCodeSpans(t *testing.T) {
 	t.Parallel()
-	md := "A `span\n@~/multi.md` ends.\nOpen ` tick\n\n@~/after.md\n```\n`\n```\n@~/fence.md\n"
-	if got, want := claudeImports([]byte(md)), []string{"~/after.md", "~/fence.md"}; !reflect.DeepEqual(got, want) {
+	md := "A `span\n@~/multi.md` ends.\nOpen ` tick\n\n@~/after.md\n```\n`\n```\n@~/fence.md\n```\n```not-a-close\n@~/in-fence.md\n```\n@~/closed.md\n"
+	if got, want := claudeImports([]byte(md)), []string{"~/after.md", "~/fence.md", "~/closed.md"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("claudeImports = %q, want %q", got, want)
 	}
 	rule := "A `span\n@[a](~/multi.md)` ends.\n\n@[b](~/after.md)\n"
@@ -684,7 +684,8 @@ func TestStageSnapshotsJSONLinkToNamedFile(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	writeHome(t, home, map[string]string{
-		".config/opencode/rules/provider": `{"instructions": ["~/.config/opencode/rules/provider"], "provider": {"x": {"options": {"apiKey": "abc123def456ghi"}}}}`,
+		".config/opencode/opencode.jsonc": `{"instructions": ["~/.config/opencode/rules/provider"]}`,
+		".config/opencode/rules/provider": `{"provider": {"x": {"options": {"apiKey": "abc123def456ghi"}}}}`,
 	})
 	if err := os.Symlink("rules/provider", filepath.Join(home, ".config/opencode/opencode.json")); err != nil {
 		t.Fatal(err)
@@ -711,8 +712,11 @@ func TestStageSnapshotsJSONLinkResolved(t *testing.T) {
 		want  string
 	}{
 		{
-			name:  "into a named file",
-			files: map[string]string{"prompts/provider": `{"instructions": ["~/prompts/provider"], "apiKey": "abc123def456ghi"}`},
+			name: "into a named file",
+			files: map[string]string{
+				".config/opencode/opencode.jsonc": `{"instructions": ["~/prompts/provider"]}`,
+				"prompts/provider":                `{"apiKey": "abc123def456ghi"}`,
+			},
 			links: [][2]string{{".config/opencode/opencode.json", "../../prompts/provider"}},
 			want:  "~/prompts/provider:1: the key apiKey has a literal secret value",
 		},
@@ -817,5 +821,104 @@ func TestStageSnapshotsReferencedInsideConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(staged, "rules", "skip.txt")); !os.IsNotExist(err) {
 		t.Errorf("staged rules/skip.txt: %v, want it left out", err)
+	}
+}
+
+// TestAgentReferenceSnapshotsServiceJSON checks that the OpenCode service
+// password, which the copy of the directory leaves out, is not copied
+// because the configuration names it.
+func TestAgentReferenceSnapshotsServiceJSON(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeHome(t, home, map[string]string{
+		".config/opencode/opencode.json": `{"instructions": ["~/.config/opencode/service.json"]}`,
+		".config/opencode/service.json":  `{"password": "x"}`,
+	})
+	h, _ := agent.Lookup("opencode2")
+	var warnings []string
+	refs := agentReferenceSnapshots(h, home, nil, nil, map[string]bool{}, func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	})
+	if len(refs) != 0 {
+		t.Errorf("copied = %+v, want nothing", refs)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "not copying ~/.config/opencode/service.json,") {
+		t.Errorf("warnings = %q, want one about ~/.config/opencode/service.json", warnings)
+	}
+}
+
+// TestAgentReferenceSnapshotsLinkedConfig checks that a configuration file
+// that is a link is read for references only when the file it leads to is
+// copied too, since the VM otherwise sees a dangling link.
+func TestAgentReferenceSnapshotsLinkedConfig(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		target string
+		want   int
+	}{
+		{"unlisted/local.json", 0},
+		{"plugins/local.json", 1},
+	} {
+		t.Run(tt.target, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			writeHome(t, home, map[string]string{
+				".config/opencode/" + tt.target: `{"instructions": ["~/notes/rules.md"]}`,
+				"notes/rules.md":                "rules",
+			})
+			if err := os.Symlink(tt.target, filepath.Join(home, ".config/opencode/opencode.json")); err != nil {
+				t.Fatal(err)
+			}
+			h, _ := agent.Lookup("opencode2")
+			refs := agentReferenceSnapshots(h, home, nil, nil, map[string]bool{}, func(format string, args ...any) {
+				t.Errorf("unexpected warning: "+format, args...)
+			})
+			if len(refs) != tt.want {
+				t.Errorf("copied = %+v, want %d files", refs, tt.want)
+			}
+		})
+	}
+}
+
+// TestStageSnapshotsGitFileInAgentConfig checks that a file a Git variable
+// names inside the agent configuration still gets the JSON checks of the
+// agent configuration.
+func TestStageSnapshotsGitFileInAgentConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	writeHome(t, home, map[string]string{
+		".gitconfig":                     "[commit]\n\ttemplate = ~/.config/opencode/opencode.json\n",
+		".config/opencode/opencode.json": `{"apiKey": "abc123def456ghi"}`,
+	})
+	ws, err := workspace.Resolve(&config.Config{Workspaces: map[string]config.Workspace{"w": {Agent: "opencode"}}}, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = stageWorkspaceSnapshots(t, ws)
+	want := "~/.config/opencode/opencode.json:1: the key apiKey has a literal secret value"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("stageSnapshots: %v\nwant %q", err, want)
+	}
+}
+
+// TestCopyRegularLimit checks that a copy for the secret check stops after
+// the limit, so a large file is not copied in full before it is rejected.
+func TestCopyRegularLimit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeHome(t, dir, map[string]string{"big": strings.Repeat("x", 100)})
+	state := t.TempDir()
+	root, err := os.OpenRoot(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	if err := copyRegular(root, filepath.Join(dir, "big"), "big", 0o600, 10); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(state, "big"))
+	if err != nil || info.Size() != 10 {
+		t.Errorf("copied file: %v, %v; want 10 bytes", info, err)
 	}
 }

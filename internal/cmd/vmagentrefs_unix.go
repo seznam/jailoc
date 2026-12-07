@@ -40,7 +40,7 @@ var referenceDenied = []string{
 	".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".docker", ".kube", ".config/gh",
 	".git-credentials", ".config/git/credentials", ".netrc",
 	".claude.json", ".claude/.credentials.json", ".copilot/config.json",
-	".local/share/opencode/auth.json", ".pi/agent/auth.json",
+	".local/share/opencode/auth.json", ".config/opencode/service.json", ".pi/agent/auth.json",
 }
 
 // referenceStateDirs are the jailoc directories under the home directory
@@ -115,7 +115,7 @@ func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, co
 		}
 		if !info.IsDir() {
 			// Not a FIFO or a device: reading it can block.
-			if info.Mode().IsRegular() && c.copied(r.Path) {
+			if info.Mode().IsRegular() && c.inGuest(r.Path) {
 				c.readRefs(src, r.Kind, 0)
 			}
 			continue
@@ -125,7 +125,7 @@ func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, co
 			if !d.Type().IsRegular() {
 				return nil
 			}
-			if referenceFile(r.Kind, inDir) && c.copied(path.Join(r.Path, inDir)) {
+			if referenceFile(r.Kind, inDir) && c.inGuest(path.Join(r.Path, inDir)) {
 				c.readRefs(filepath.Join(src, filepath.FromSlash(inDir)), r.Kind, 0)
 			}
 			return nil
@@ -163,6 +163,64 @@ func (c *referenceCollector) copied(rel string) bool {
 	return !slices.ContainsFunc(c.h.ConfigFiles, func(cf agent.ConfigFile) bool {
 		return (rel == cf.Path || strings.HasPrefix(rel, cf.Path+"/")) && c.shared(guestHome+"/"+cf.Path)
 	})
+}
+
+// inGuest reports whether the guest reads rel, a file the agent
+// configuration copies, as the host does. The copy resolves a configuration
+// entry that is a link but keeps the links inside an entry as they are, so
+// a path through an absolute link, or through a relative one that leaves
+// the entry or reaches a file the copy leaves out, dangles in the guest.
+func (c *referenceCollector) inGuest(rel string) bool {
+	if !c.copied(rel) {
+		return false
+	}
+	i := slices.IndexFunc(c.h.ConfigFiles, func(cf agent.ConfigFile) bool {
+		return rel == cf.Path || strings.HasPrefix(rel, cf.Path+"/")
+	})
+	if i < 0 {
+		return false
+	}
+	entry := c.h.ConfigFiles[i].Path
+	root, err := filepath.EvalSymlinks(filepath.Join(c.home, filepath.FromSlash(entry)))
+	if err != nil {
+		return false
+	}
+	var cur, rest []string
+	if rel != entry {
+		rest = strings.Split(strings.TrimPrefix(rel, entry+"/"), "/")
+	}
+	for hops := 0; len(rest) > 0; {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			if len(cur) == 0 {
+				return false
+			}
+			cur = cur[:len(cur)-1]
+			continue
+		}
+		p := filepath.Join(root, filepath.FromSlash(path.Join(append(cur, name)...)))
+		info, err := os.Lstat(p)
+		if err != nil {
+			return false
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			cur = append(cur, name)
+			continue
+		}
+		if hops++; hops > maxAliasHops {
+			return false
+		}
+		link, err := os.Readlink(p)
+		if err != nil || filepath.IsAbs(link) {
+			return false
+		}
+		rest = append(strings.Split(filepath.ToSlash(link), "/"), rest...)
+	}
+	return c.copied(path.Join(append([]string{entry}, cur...)...))
 }
 
 // shared reports whether dest lies in jailoc's guest directory or overlaps
@@ -327,7 +385,9 @@ func (c *referenceCollector) add(target, via string) bool {
 	}
 	rel = filepath.ToSlash(rel)
 	if c.copied(rel) {
-		return true
+		// The agent configuration copies it; what it names counts only when
+		// the guest reads the same file.
+		return c.inGuest(rel)
 	}
 	dest := guestHome + "/" + rel
 	// A configured snapshot or a share replaces even a default destination,
@@ -811,7 +871,9 @@ func markdownLines(text string) []string {
 			switch {
 			case fence == "":
 				fence = marker
-			case strings.HasPrefix(trimmed, fence):
+			case marker[0] == fence[0] && len(marker) >= len(fence) && strings.TrimSpace(trimmed[len(marker):]) == "":
+				// Only a run as long as the opening one, with nothing after
+				// it, closes the block; other lines in it are its content.
 				fence = ""
 			}
 			continue
