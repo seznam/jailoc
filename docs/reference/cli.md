@@ -129,6 +129,94 @@ jailoc down [workspace] [flags]
 
 ---
 
+### `jailoc du`
+
+Show the host disk space the workspace VMs and jailoc's shared caches take.
+
+```text
+jailoc du [workspace] [flags]
+```
+
+- Without a workspace (and without `-w`), lists every workspace state directory under `~/.cache/jailoc-vm/workspaces`, configured or not, then the shared caches and the total. With a workspace, lists only that one.
+- `ALLOCATED` is the host space the files take; `APPARENT` is their size. Disk images are sparse, so the two differ.
+- `CLEAN` names the [`jailoc clean`](#jailoc-clean) category that deletes the entry; `-` means `jailoc clean` never deletes it.
+- For a running workspace, the guest's view follows the table: used and free space of `~/.cache`, `/tmp` and, with `enable_docker`, `/var/lib/docker`, and the 20 largest entries of `~/.cache`. It shows `usage unknown` when the guest can't be reached or runs a jailoc guest that predates `du` (`jailoc restart` updates it).
+
+| Entry | Path in the state directory | `CLEAN` |
+|-------|-----------------------------|---------|
+| `agent state` | `state.img` | `-` |
+| `cache disk` | `cache.img` (`~/.cache`) | `cache` |
+| `docker disk` | `docker.img` | `docker` |
+| `tmp disk` | `tmp.img` | `tmp` |
+| `builder disk` | `builder/docker.img` of an `isolated_build` builder | `builder` |
+| `archived homes` | `legacy-home/`, `legacy-home-<n>/` | `legacy-home` |
+| `logs` | `up.log`, `supervisor.log`, `broker.jsonl*`, `microvm/vm.log`, `microvm/console.log*`, also of the isolated builder | `logs` |
+| `other` | everything else, such as the boot root | `-` |
+
+Shared entries are `image cache` (`images`), `VM runtimes` (`runtime`, unpacked runtimes and guest binaries), the shared builder's `builder disk` and `logs`, and `agent profiles` (`~/.local/share/jailoc/profiles`, never cleaned).
+
+| Flag | Short | Description |
+|------|-------|-------------|
+| `--json` | | Print the report as JSON. |
+
+```text
+                         ALLOCATED  APPARENT  CLEAN
+myproject (running)      6.4 GiB    50.1 GiB
+  cache disk             4.1 GiB    20 GiB    cache
+  agent state            1.2 GiB    10 GiB    -
+  docker disk            1.0 GiB    20 GiB    docker
+  logs                   18 MiB     18 MiB    logs
+  other                  96 MiB     96 MiB    -
+shared                   3.2 GiB    3.2 GiB
+  image cache            2.9 GiB    2.9 GiB   images
+  VM runtimes            310 MiB    310 MiB   runtime
+total                    9.6 GiB    53.3 GiB
+
+Inside myproject:
+  ~/.cache         4.0 GiB of 19.5 GiB used, 14.5 GiB free
+  /tmp             12 MiB of 1 GiB used, 1012 MiB free
+  largest in ~/.cache:
+    go-build                 2.6 GiB
+    go-mod                   1.1 GiB
+```
+
+---
+
+### `jailoc clean`
+
+Free host disk space taken by workspace caches, logs and unused images.
+
+```text
+jailoc clean [workspace] [flags]
+```
+
+- Without a workspace (and without `-w`), cleans every stopped workspace and the shared caches. With a workspace, cleans only that workspace, including its `isolated_build` builder.
+- Every category is on by default; turn one off with `--<category>=false`.
+- Never deletes the agent state (`state.img`) of a configured workspace, the agent [profiles](configuration.md#agent-profiles), the jailoc log or anything in the host Docker daemon.
+- Refuses a running workspace: stop it, clean it and start it again with `jailoc down <workspace>`, `jailoc clean <workspace>`, `jailoc up <workspace>`. Without a workspace argument, running workspaces are skipped with a warning.
+- Skips a builder whose build is in progress, with a warning.
+- Lists what it deletes and asks for confirmation; without a terminal it fails unless `--yes` is given. Prints the freed space afterwards.
+- Deleted disks are created empty and formatted at the next start.
+
+| Flag | Short | Description |
+|------|-------|-------------|
+| `--cache` | | Delete the cache disk, `cache.img` (`~/.cache`: Go, npm, Bun and NuGet caches). Default `true`. |
+| `--docker` | | Delete the workspace's Docker data disk with its images, containers and volumes. Default `true`. |
+| `--tmp` | | Delete a `tmp.img` left behind by a VM that didn't stop cleanly. Default `true`. |
+| `--builder` | | Delete the Docker data disk of builder VMs: the build cache and built images. Default `true`. |
+| `--logs` | | Delete the VM, supervisor, console, network broker and start logs. Default `true`. |
+| `--legacy-home` | | Delete the archived home directories, `legacy-home/` and `legacy-home-<n>/`. Default `true`. |
+| `--images` | | Delete images and layers of the VM image cache that no workspace or builder references and that are older than one hour. Default `true`; only without a workspace argument. |
+| `--runtime` | | Delete unpacked VM runtimes and guest binaries that no workspace or builder references and that are older than one hour. Default `true`; only without a workspace argument. |
+| `--orphans` | | Delete the whole VM state of workspaces that are not in the configuration, agent state included. Default `false`. |
+| `--yes` | `-y` | Don't ask for confirmation. |
+
+```bash
+jailoc clean                     # everything except agent state
+jailoc clean myproject --docker=false
+jailoc clean --orphans -y
+```
+
 ### `jailoc restart`
 
 Stop and start a workspace VM with the current configuration.

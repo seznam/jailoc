@@ -55,3 +55,7 @@ func execVM(*cobra.Command, *workspace.Resolved, []string) error { return errVMU
 func execDetachedVM(*cobra.Command, *workspace.Resolved, []string) error { return errVMUnsupported }
 
 func authVM(*cobra.Command, *workspace.Resolved, authOptions) error { return errVMUnsupported }
+
+func duVM(context.Context, *config.Config, string, bool, io.Writer) error { return errVMUnsupported }
+
+func cleanVM(context.Context, *config.Config, string, cleanOptions) error { return errVMUnsupported }

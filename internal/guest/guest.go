@@ -30,7 +30,8 @@ package guest
 // debugging on ChromeCDPPort.
 // Protocol 7: session open accepts --exec, which marks a session that Open
 // never reuses for its directory.
-const Protocol = 7
+// Protocol 8: the guest answers "jailoc-guest du".
+const Protocol = 8
 
 // Paths inside the guest root file system.
 const (

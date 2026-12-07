@@ -722,22 +722,12 @@ func truncateImportProgress(line string, width int) string {
 // builder spec uses any more. Failures only warn: the cache is an
 // optimisation.
 func pruneImageCache(current string) {
-	keep := []string{current}
-	specs, _ := filepath.Glob(filepath.Join(vmRootDir(), "workspaces", "*", vm.SpecFile("")))
-	more, _ := filepath.Glob(filepath.Join(vmRootDir(), "workspaces", "*", "builder", vm.SpecFile("")))
-	specs = append(append(specs, more...), filepath.Join(vmRootDir(), "builder", vm.SpecFile("")))
-	for _, path := range specs {
-		spec, err := vm.ReadSpec(filepath.Dir(path))
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: prune VM image cache skipped: cannot read %s: %v\n", path, err)
-				return
-			}
-			continue
-		}
-		keep = append(keep, spec.Image)
+	specs, err := vmSpecs()
+	if err != nil {
+		_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: prune VM image cache skipped: %v\n", err)
+		return
 	}
-	res, err := vm.PruneImages(filepath.Join(vmRootDir(), "images"), keep)
+	res, err := vm.PruneImages(filepath.Join(vmRootDir(), "images"), imageKeep(specs, current))
 	if err != nil {
 		_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: prune VM image cache: %v\n", err)
 		return
@@ -750,26 +740,61 @@ func pruneImageCache(current string) {
 // pruneRuntimeCache removes unpacked VM runtimes and extracted guest binaries
 // unused for seven days that no workspace or builder spec references.
 func pruneRuntimeCache(rt vmRuntimeFiles) {
-	keep := append([]string{rt.runner, rt.guest}, filepath.SplitList(rt.libDir)...)
-	specs, _ := filepath.Glob(filepath.Join(vmRootDir(), "workspaces", "*", vm.SpecFile("")))
-	more, _ := filepath.Glob(filepath.Join(vmRootDir(), "workspaces", "*", "builder", vm.SpecFile("")))
-	specs = append(append(specs, more...), filepath.Join(vmRootDir(), "builder", vm.SpecFile("")))
-	for _, path := range specs {
-		spec, err := vm.ReadSpec(filepath.Dir(path))
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: prune VM runtime cache skipped: cannot read %s: %v\n", path, err)
-				return
-			}
-			continue
-		}
-		keep = append(append(keep, spec.RunnerPath, spec.GuestBinary), filepath.SplitList(spec.LibDir)...)
+	specs, err := vmSpecs()
+	if err != nil {
+		_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: prune VM runtime cache skipped: %v\n", err)
+		return
 	}
-	for _, sub := range []string{"runtime", "guest"} {
+	keep := runtimeKeep(specs, append([]string{rt.runner, rt.guest}, filepath.SplitList(rt.libDir)...)...)
+	for _, sub := range runtimeCacheDirs {
 		if _, err := vm.PruneCacheDirs(filepath.Join(vmRootDir(), sub), keep); err != nil {
 			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: prune VM %s cache: %v\n", sub, err)
 		}
 	}
+}
+
+// runtimeCacheDirs are the directories of vmRootDir holding unpacked VM
+// runtimes and extracted guest binaries.
+var runtimeCacheDirs = []string{"runtime", "guest"}
+
+// vmSpecs reads the specs of all workspace and builder VMs that have one.
+// A spec that exists but cannot be read is an error: what it references is
+// unknown, so nothing may be pruned.
+func vmSpecs() ([]*vm.Spec, error) {
+	paths, _ := filepath.Glob(filepath.Join(vmRootDir(), "workspaces", "*", vm.SpecFile("")))
+	more, _ := filepath.Glob(filepath.Join(vmRootDir(), "workspaces", "*", "builder", vm.SpecFile("")))
+	paths = append(append(paths, more...), filepath.Join(vmRootDir(), "builder", vm.SpecFile("")))
+	var specs []*vm.Spec
+	for _, path := range paths {
+		spec, err := vm.ReadSpec(filepath.Dir(path))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot read %s: %w", path, err)
+		}
+		specs = append(specs, spec)
+	}
+	return specs, nil
+}
+
+// imageKeep lists the images the specs boot, plus extra.
+func imageKeep(specs []*vm.Spec, extra ...string) []string {
+	keep := extra
+	for _, spec := range specs {
+		keep = append(keep, spec.Image)
+	}
+	return keep
+}
+
+// runtimeKeep lists the runtime and guest binary paths the specs use, plus
+// extra.
+func runtimeKeep(specs []*vm.Spec, extra ...string) []string {
+	keep := extra
+	for _, spec := range specs {
+		keep = append(append(keep, spec.RunnerPath, spec.GuestBinary), filepath.SplitList(spec.LibDir)...)
+	}
+	return keep
 }
 
 // workspaceSpec describes the workspace VM booting ref.

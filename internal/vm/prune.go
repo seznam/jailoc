@@ -37,6 +37,16 @@ type PruneResult struct {
 // older unpacked ones) are dropped; other references such as the builder
 // image stay. Entries changed within the last hour are kept.
 func PruneImages(cacheDir string, keep []string) (PruneResult, error) {
+	return pruneImages(cacheDir, keep, layerUnusedLimit)
+}
+
+// CleanImages is PruneImages for `jailoc clean`: extracted layers go once no
+// image uses them, after the same one-hour grace as everything else.
+func CleanImages(cacheDir string, keep []string) (PruneResult, error) {
+	return pruneImages(cacheDir, keep, pruneGrace)
+}
+
+func pruneImages(cacheDir string, keep []string, layerUnused time.Duration) (PruneResult, error) {
 	var res PruneResult
 	unlock, err := lockCache(cacheDir)
 	if err != nil {
@@ -105,7 +115,7 @@ func PruneImages(cacheDir string, keep []string) (PruneResult, error) {
 
 	// Pruning must not migrate the cache format, so the layers are evicted
 	// without their parent cache.
-	n, err := image.NewLayerCache(filepath.Join(cacheDir, "layers")).Evict(layerUnusedLimit)
+	n, err := image.NewLayerCache(filepath.Join(cacheDir, "layers")).Evict(layerUnused)
 	res.Layers += n
 	if err != nil {
 		return res, fmt.Errorf("remove unused image layers: %w", err)
@@ -167,6 +177,16 @@ func pruneEROFS(cacheDir string, kept map[string]bool, old func(string) bool, re
 // and that have not been used for seven days. Hidden staging directories are
 // ignored.
 func PruneCacheDirs(cacheDir string, keepPaths []string) (int, error) {
+	return pruneCacheDirs(cacheDir, keepPaths, runtimeUnusedLimit)
+}
+
+// CleanCacheDirs is PruneCacheDirs for `jailoc clean`: it removes the
+// unreferenced entries unused for an hour, not a week.
+func CleanCacheDirs(cacheDir string, keepPaths []string) (int, error) {
+	return pruneCacheDirs(cacheDir, keepPaths, pruneGrace)
+}
+
+func pruneCacheDirs(cacheDir string, keepPaths []string, unused time.Duration) (int, error) {
 	unlock, err := lockDir(cacheDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
@@ -180,7 +200,7 @@ func PruneCacheDirs(cacheDir string, keepPaths []string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("read cache directory %s: %w", cacheDir, err)
 	}
-	cutoff := time.Now().Add(-runtimeUnusedLimit)
+	cutoff := time.Now().Add(-unused)
 	removed := 0
 	for _, e := range entries {
 		name := e.Name()
