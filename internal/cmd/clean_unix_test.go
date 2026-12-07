@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/seznam/jailoc/internal/vm"
 )
@@ -138,5 +139,53 @@ func TestStartingVM(t *testing.T) {
 	t.Cleanup(func() { _ = lock.Close() })
 	if got, err := startingVM(root); err != nil || got != isolatedBuilderDir(stateDir) {
 		t.Fatalf("startingVM() while the builder starts = %q, %v, want %q", got, err, isolatedBuilderDir(stateDir))
+	}
+}
+
+func TestUsedOrphan(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	old := filepath.Join(root, "old")
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(old, filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(root, "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := workspaceDisk{Name: "old", stateDir: old}
+	if !usedOrphan(d, map[string]string{"current": real}) {
+		t.Error("usedOrphan() = false for the target of a configured workspace's link, want true")
+	}
+	if usedOrphan(d, map[string]string{"other": filepath.Join(root, "other")}) {
+		t.Error("usedOrphan() = true without a configured workspace using it, want false")
+	}
+}
+
+func TestCleanRuntimes(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	kept := filepath.Join(root, "runtime", "configured")
+	stale := filepath.Join(root, "runtime", "stale")
+	old := time.Now().Add(-48 * time.Hour)
+	for _, dir := range []string{kept, stale} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cleanRuntimes(root, []string{filepath.Join(kept, "go-microvm-runner")}); err != nil {
+		t.Fatalf("cleanRuntimes() = %v", err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("runtime in the keep list was deleted: %v", err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("unused runtime still exists: %v", err)
 	}
 }

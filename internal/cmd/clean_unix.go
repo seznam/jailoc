@@ -14,6 +14,7 @@ import (
 
 	"github.com/fatih/color"
 	"github.com/seznam/jailoc/internal/config"
+	"github.com/seznam/jailoc/internal/guestbin"
 	"github.com/seznam/jailoc/internal/vm"
 	"github.com/seznam/jailoc/internal/workspace"
 )
@@ -70,6 +71,12 @@ func cleanVM(ctx context.Context, cfg *config.Config, name string, opts cleanOpt
 	if err != nil {
 		return err
 	}
+	var configured map[string]string
+	if opts.orphans {
+		if configured, err = configuredStateDirs(cfg); err != nil {
+			return err
+		}
+	}
 	var plans []cleanPlan
 	for _, d := range before.Workspaces {
 		if d.Running {
@@ -79,7 +86,7 @@ func cleanVM(ctx context.Context, cfg *config.Config, name string, opts cleanOpt
 			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: workspace %s is running and is skipped; %s\n", d.Name, cleanHint(d.Name))
 			continue
 		}
-		p := cleanPlan{d: d, purge: !d.Configured && opts.orphans && !linkedOrphan(d)}
+		p := cleanPlan{d: d, purge: !d.Configured && opts.orphans && !linkedOrphan(d) && !usedOrphan(d, configured)}
 		if !p.purge {
 			p.parts = cleanable(d.Parts, opts)
 		}
@@ -120,7 +127,7 @@ func cleanVM(ctx context.Context, cfg *config.Config, name string, opts cleanOpt
 		_, _ = color.New(color.FgGreen).Printf("Freed %s in workspace %s\n", formatBytes(f.Allocated), p.d.Name)
 	}
 	if len(shared) > 0 {
-		if err := cleanShared(shared); err != nil {
+		if err := cleanShared(cfg, shared); err != nil {
 			errs = append(errs, err)
 		}
 		after, err := measureShared()
@@ -166,6 +173,41 @@ func linkedOrphan(d workspaceDisk) bool {
 	}
 	_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: --orphans keeps the VM state of workspace %s: %s is a symbolic link to %s; delete the link and its target yourself\n", d.Name, d.stateDir, target)
 	return true
+}
+
+// configuredStateDirs maps the configured workspaces that have a VM state
+// directory to its real path.
+func configuredStateDirs(cfg *config.Config) (map[string]string, error) {
+	dirs := map[string]string{}
+	for name := range cfg.Workspaces {
+		real, err := filepath.EvalSymlinks(vmStateDir(name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolve VM state of workspace %q: %w", name, err)
+		}
+		dirs[name] = real
+	}
+	return dirs, nil
+}
+
+// usedOrphan reports, with a warning, an unconfigured workspace whose VM state
+// directory holds the state of a configured workspace, one in configured,
+// through a symbolic link: --orphans would delete that agent state too.
+func usedOrphan(d workspaceDisk, configured map[string]string) bool {
+	real, err := filepath.EvalSymlinks(d.stateDir)
+	if err != nil {
+		_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: --orphans keeps the VM state of workspace %s: %v\n", d.Name, err)
+		return true
+	}
+	for name, dir := range configured {
+		if dir == real || strings.HasPrefix(dir, real+string(filepath.Separator)) {
+			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: --orphans keeps the VM state of workspace %s: configured workspace %s keeps its VM state in %s\n", d.Name, name, dir)
+			return true
+		}
+	}
+	return false
 }
 
 // cleanWorkspace deletes what p selects while holding the start lock of the
@@ -219,7 +261,7 @@ func cleanWorkspace(ctx context.Context, p cleanPlan) error {
 // cleanShared deletes the selected shared parts: unused entries of the image
 // and runtime caches, and the disk and logs of the shared builder unless it
 // builds.
-func cleanShared(parts []diskPart) error {
+func cleanShared(cfg *config.Config, parts []diskPart) error {
 	root := vmRootDir()
 	specs, err := vmSpecs()
 	if err != nil {
@@ -234,7 +276,7 @@ func cleanShared(parts []diskPart) error {
 				errs = append(errs, fmt.Errorf("clean VM image cache: %w", err))
 			}
 		case cleanRuntime:
-			errs = append(errs, cleanRuntimes(root, specs))
+			errs = append(errs, cleanRuntimes(root, runtimeKeep(specs, configuredRuntime(cfg)...)))
 		default:
 			builderPaths = append(builderPaths, p.paths...)
 		}
@@ -248,12 +290,12 @@ func cleanShared(parts []diskPart) error {
 	return errors.Join(errs...)
 }
 
-// cleanRuntimes deletes the unused VM runtimes and guest binaries under root.
-// A start picks its runtime before it builds the image but records it in its
-// spec only when the VM boots, so while any VM under root starts, the
-// runtimes stay. A start that begins later touches its runtime, which the
-// grace period of vm.CleanCacheDirs then keeps.
-func cleanRuntimes(root string, specs []*vm.Spec) error {
+// cleanRuntimes deletes the VM runtimes and guest binaries under root that
+// keep does not list. A start picks its runtime before it builds the image
+// but records it in its spec only when the VM boots, so while any VM under
+// root starts, the runtimes stay. A start that begins later touches its
+// runtime, which the grace period of vm.CleanCacheDirs then keeps.
+func cleanRuntimes(root string, keep []string) error {
 	starting, err := startingVM(root)
 	if err != nil {
 		return fmt.Errorf("clean VM runtimes: %w", err)
@@ -264,11 +306,24 @@ func cleanRuntimes(root string, specs []*vm.Spec) error {
 	}
 	var errs []error
 	for _, sub := range runtimeCacheDirs {
-		if _, err := vm.CleanCacheDirs(filepath.Join(root, sub), runtimeKeep(specs)); err != nil {
+		if _, err := vm.CleanCacheDirs(filepath.Join(root, sub), keep); err != nil {
 			errs = append(errs, fmt.Errorf("clean VM %s cache: %w", sub, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// configuredRuntime lists the runtime files a start uses without unpacking
+// them: the runner and lib dir set in the [vm] section or provided by the
+// jailoc package, and the guest binary next to the runner that builds
+// without an embedded guest use. They may live in the runtime cache, which
+// the next start would not refill.
+func configuredRuntime(cfg *config.Config) []string {
+	runner, libDir, embedded := selectVMRuntime(cfg, defaultVMRunner, defaultVMLibDir)
+	if embedded {
+		return nil
+	}
+	return append([]string{runner, filepath.Join(filepath.Dir(runner), guestbin.FileName)}, filepath.SplitList(libDir)...)
 }
 
 // startingVM returns the state directory of a VM under root, workspace or

@@ -206,9 +206,9 @@ jailoc clean [workspace] [flags]
 | `--builder` | | Delete the Docker data disk of builder VMs: the build cache and built images. Default `true`. |
 | `--logs` | | Delete the VM, supervisor, console, network broker and start logs. Default `true`. |
 | `--legacy-home` | | Delete the archived home directories, `legacy-home/` and `legacy-home-<n>/`. Default `true`. |
-| `--images` | | Delete images and layers of the VM image cache that no workspace or builder references and that are older than one hour. Default `true`; only without a workspace argument. |
+| `--images` | | Delete images and layers of the VM image cache that no workspace, builder or the `[vm]` runtime settings reference and that are older than one hour. Default `true`; only without a workspace argument. |
 | `--runtime` | | Delete unpacked VM runtimes and guest binaries that no workspace or builder references and that are older than one hour. Skipped with a warning while a VM is starting. Default `true`; only without a workspace argument. |
-| `--orphans` | | Delete the whole VM state of workspaces that are not in the configuration, agent state included. A state directory that is a symbolic link is kept with a warning. Default `false`. |
+| `--orphans` | | Delete the whole VM state of workspaces that are not in the configuration, agent state included. A state directory that is a symbolic link, or that a configured workspace links to, is kept with a warning. Default `false`. |
 | `--yes` | `-y` | Don't ask for confirmation. |
 
 ```bash
