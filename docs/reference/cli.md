@@ -195,6 +195,7 @@ jailoc clean [workspace] [flags]
 - Never deletes the agent state (`state.img`) of a configured workspace, the agent [profiles](configuration.md#agent-profiles), the jailoc log or anything in the host Docker daemon.
 - Refuses a running workspace: stop it, clean it and start it again with `jailoc down <workspace>`, `jailoc clean <workspace>`, `jailoc up <workspace>`. Without a workspace argument, running workspaces are skipped with a warning.
 - Skips a builder whose build is in progress, with a warning.
+- Skips, with a warning, workspaces whose VM state directories overlap through a symbolic link under `~/.cache/jailoc-vm/workspaces` (one is, contains or lies in the other); a named one fails.
 - Lists what it deletes and asks for confirmation; without a terminal it fails unless `--yes` is given. Prints the freed space afterwards.
 - Deleted disks are created empty and formatted at the next start.
 
@@ -208,7 +209,7 @@ jailoc clean [workspace] [flags]
 | `--legacy-home` | | Delete the archived home directories, `legacy-home/` and `legacy-home-<n>/`. Default `true`. |
 | `--images` | | Delete images and layers of the VM image cache that no workspace, builder or the `[vm]` runtime settings reference and that are older than one hour. Default `true`; only without a workspace argument. |
 | `--runtime` | | Delete unpacked VM runtimes and guest binaries that no workspace or builder references and that are older than one hour. Skipped with a warning while a VM is starting. Default `true`; only without a workspace argument. |
-| `--orphans` | | Delete the whole VM state of workspaces that are not in the configuration, agent state included. A state directory that is a symbolic link, or that a configured workspace links to, is kept with a warning. Default `false`. |
+| `--orphans` | | Delete the whole VM state of workspaces that are not in the configuration, agent state included. A state directory that is a symbolic link is kept with a warning. Default `false`. |
 | `--yes` | `-y` | Don't ask for confirmation. |
 
 ```bash

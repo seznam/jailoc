@@ -4,12 +4,14 @@ package cmd
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/seznam/jailoc/internal/config"
 	"github.com/seznam/jailoc/internal/vm"
 )
 
@@ -142,26 +144,31 @@ func TestStartingVM(t *testing.T) {
 	}
 }
 
-func TestUsedOrphan(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	old := filepath.Join(root, "old")
-	if err := os.Mkdir(old, 0o700); err != nil {
-		t.Fatal(err)
+func TestAliasedStateDirs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dirs := filepath.Join(home, ".cache", "jailoc-vm", "workspaces")
+	for _, dir := range []string{"old/legacy-home", "alone"} {
+		if err := os.MkdirAll(filepath.Join(dirs, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Symlink(old, filepath.Join(root, "current")); err != nil {
-		t.Fatal(err)
+	outside := t.TempDir()
+	for link, target := range map[string]string{
+		"current":  filepath.Join(dirs, "old", "legacy-home"),
+		"external": outside,
+	} {
+		if err := os.Symlink(target, filepath.Join(dirs, link)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	real, err := filepath.EvalSymlinks(filepath.Join(root, "current"))
+	got, err := aliasedStateDirs(&config.Config{})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("aliasedStateDirs() = %v", err)
 	}
-	d := workspaceDisk{Name: "old", stateDir: old}
-	if !usedOrphan(d, map[string]string{"current": real}) {
-		t.Error("usedOrphan() = false for the target of a configured workspace's link, want true")
-	}
-	if usedOrphan(d, map[string]string{"other": filepath.Join(root, "other")}) {
-		t.Error("usedOrphan() = true without a configured workspace using it, want false")
+	want := map[string]string{"current": "old", "old": "current"}
+	if !maps.Equal(got, want) {
+		t.Errorf("aliasedStateDirs() = %v, want %v", got, want)
 	}
 }
 

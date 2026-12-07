@@ -71,14 +71,20 @@ func cleanVM(ctx context.Context, cfg *config.Config, name string, opts cleanOpt
 	if err != nil {
 		return err
 	}
-	var configured map[string]string
-	if opts.orphans {
-		if configured, err = configuredStateDirs(cfg); err != nil {
-			return err
-		}
+	aliases, err := aliasedStateDirs(cfg)
+	if err != nil {
+		return err
 	}
 	var plans []cleanPlan
 	for _, d := range before.Workspaces {
+		if other, ok := aliases[d.Name]; ok {
+			msg := fmt.Sprintf("the VM state of workspace %s overlaps with that of workspace %s through a symbolic link", d.Name, other)
+			if name != "" {
+				return fmt.Errorf("%s; clean refuses both", msg)
+			}
+			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: %s; both are skipped\n", msg)
+			continue
+		}
 		if d.Running {
 			if name != "" {
 				return fmt.Errorf("workspace %q is running; %s", name, cleanHint(name))
@@ -86,7 +92,7 @@ func cleanVM(ctx context.Context, cfg *config.Config, name string, opts cleanOpt
 			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: workspace %s is running and is skipped; %s\n", d.Name, cleanHint(d.Name))
 			continue
 		}
-		p := cleanPlan{d: d, purge: !d.Configured && opts.orphans && !linkedOrphan(d) && !usedOrphan(d, configured)}
+		p := cleanPlan{d: d, purge: !d.Configured && opts.orphans && !linkedOrphan(d)}
 		if !p.purge {
 			p.parts = cleanable(d.Parts, opts)
 		}
@@ -175,39 +181,32 @@ func linkedOrphan(d workspaceDisk) bool {
 	return true
 }
 
-// configuredStateDirs maps the configured workspaces that have a VM state
-// directory to its real path.
-func configuredStateDirs(cfg *config.Config) (map[string]string, error) {
-	dirs := map[string]string{}
-	for name := range cfg.Workspaces {
-		real, err := filepath.EvalSymlinks(vmStateDir(name))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
+// aliasedStateDirs maps each workspace whose VM state directory is, contains
+// or lies in that of another workspace, through a symbolic link under the
+// workspaces directory, to one such other workspace. Cleaning either would
+// delete files the other uses, and their starts take different start locks,
+// so clean leaves both alone.
+func aliasedStateDirs(cfg *config.Config) (map[string]string, error) {
+	names, err := workspaceStateNames(cfg, "")
+	if err != nil {
+		return nil, err
+	}
+	reals := make([]string, len(names))
+	for i, name := range names {
+		if reals[i], err = filepath.EvalSymlinks(vmStateDir(name)); err != nil {
 			return nil, fmt.Errorf("resolve VM state of workspace %q: %w", name, err)
 		}
-		dirs[name] = real
 	}
-	return dirs, nil
-}
-
-// usedOrphan reports, with a warning, an unconfigured workspace whose VM state
-// directory holds the state of a configured workspace, one in configured,
-// through a symbolic link: --orphans would delete that agent state too.
-func usedOrphan(d workspaceDisk, configured map[string]string) bool {
-	real, err := filepath.EvalSymlinks(d.stateDir)
-	if err != nil {
-		_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: --orphans keeps the VM state of workspace %s: %v\n", d.Name, err)
-		return true
-	}
-	for name, dir := range configured {
-		if dir == real || strings.HasPrefix(dir, real+string(filepath.Separator)) {
-			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: --orphans keeps the VM state of workspace %s: configured workspace %s keeps its VM state in %s\n", d.Name, name, dir)
-			return true
+	aliases := map[string]string{}
+	for i := range names {
+		for j := i + 1; j < len(names); j++ {
+			if pathWithin(reals[i], reals[j]) || pathWithin(reals[j], reals[i]) {
+				aliases[names[i]] = names[j]
+				aliases[names[j]] = names[i]
+			}
 		}
 	}
-	return false
+	return aliases, nil
 }
 
 // cleanWorkspace deletes what p selects while holding the start lock of the
