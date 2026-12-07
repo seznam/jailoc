@@ -349,7 +349,10 @@ func (c *referenceCollector) add(target, via string) bool {
 		return false
 	}
 	if c.taken[dest] {
-		return true
+		// Only a file named earlier is copied as it is on the host. Another
+		// default snapshot there, such as the rewritten Git configuration,
+		// is not the host file, so what the host file names is not followed.
+		return slices.ContainsFunc(c.out, func(s snapshot) bool { return s.Container == dest })
 	}
 	if len(c.out) >= maxReferencedFiles {
 		if !c.full {

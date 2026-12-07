@@ -378,7 +378,7 @@ func TestAgentReferenceSnapshotsCredentialIdentity(t *testing.T) {
 func TestAgentReferenceSnapshotsProtectedRoots(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
-	writeHome(t, home, map[string]string{
+	writeHome(t, home, map[string]string{ //nolint:gosec // G101: fake credential fixtures
 		".claude/CLAUDE.md": "@~/.azure/token.md @~/.config/gcloud/creds.md @~/gcloud.md " +
 			"@~/.cache/jailoc-vm/key.md @~/.config/jailoc/config.md @~/.local/share/jailoc/ca.md @~/vm.md " +
 			"@~/xdg/git/credentials @~/store.md @~/ok.md",
@@ -415,6 +415,34 @@ func TestAgentReferenceSnapshotsProtectedRoots(t *testing.T) {
 		if !slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, want) }) {
 			t.Errorf("warnings = %q, want one containing %q", warnings, want)
 		}
+	}
+}
+
+// TestAgentReferenceSnapshotsGeneratedDefault checks that a named file
+// whose guest path another default snapshot, such as the rewritten Git
+// configuration, already takes is not read on the host for more
+// references.
+func TestAgentReferenceSnapshotsGeneratedDefault(t *testing.T) {
+	home := t.TempDir()
+	writeHome(t, home, map[string]string{
+		".claude/CLAUDE.md": "@~/.gitconfig @~/a.md @~/b.md",
+		".gitconfig":        "# @~/notes/private.md\n[user]\n\tname = A\n",
+		"notes/private.md":  "private",
+		"a.md":              "@~/b.md",
+		"b.md":              "@~/c.md",
+		"c.md":              "c",
+	})
+	claude, _ := agent.Lookup("claude")
+	refs := agentReferenceSnapshots(claude, home, nil, nil, map[string]bool{guestHome + "/.gitconfig": true}, func(format string, args ...any) {
+		t.Errorf("warning: "+format, args...)
+	})
+	var got []string
+	for _, s := range refs {
+		got = append(got, strings.TrimPrefix(s.Container, guestHome+"/"))
+	}
+	// b.md, named twice, is followed once it is copied.
+	if want := []string{"a.md", "b.md", "c.md"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("copied = %v, want %v", got, want)
 	}
 }
 
@@ -669,6 +697,57 @@ func TestStageSnapshotsJSONLinkToNamedFile(t *testing.T) {
 	want := "~/.config/opencode/rules/provider:1: the key provider.x.options.apiKey has a literal secret value"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("stageSnapshots: %v\nwant %q", err, want)
+	}
+}
+
+// TestStageSnapshotsJSONLinkResolved checks that a link with a JSON name
+// gets the JSON checks for the file it leads to when the link leads into
+// another imported snapshot or through a linked directory.
+func TestStageSnapshotsJSONLinkResolved(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		files map[string]string
+		links [][2]string // link, target, relative to the home directory
+		want  string
+	}{
+		{
+			name:  "into a named file",
+			files: map[string]string{"prompts/provider": `{"instructions": ["~/prompts/provider"], "apiKey": "abc123def456ghi"}`},
+			links: [][2]string{{".config/opencode/opencode.json", "../../prompts/provider"}},
+			want:  "~/prompts/provider:1: the key apiKey has a literal secret value",
+		},
+		{
+			name:  "through a linked directory",
+			files: map[string]string{".config/opencode/plugins/v1/config": `{"provider": {"x": {"options": {"apiKey": "abc123def456ghi"}}}}`},
+			links: [][2]string{
+				{".config/opencode/plugins/current", "v1"},
+				{".config/opencode/opencode.json", "plugins/current/config"},
+			},
+			want: "~/.config/opencode/plugins/v1/config:1: the key provider.x.options.apiKey has a literal secret value",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			writeHome(t, home, tt.files)
+			for _, l := range tt.links {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(home, l[0])), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(l[1], filepath.Join(home, l[0])); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ws, err := workspace.Resolve(&config.Config{Workspaces: map[string]config.Workspace{"w": {Agent: "opencode"}}}, "w")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = stageWorkspaceSnapshots(t, ws)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("stageSnapshots: %v\nwant %q", err, tt.want)
+			}
+		})
 	}
 }
 

@@ -77,9 +77,13 @@ func scanStaged(ws *workspace.Resolved, fsys fs.FS, snapshots []snapshot, dsts [
 	// snapshots replace.
 	replaced := make([][]string, len(snapshots))
 	// aliased are the files that links with a JSON name lead to in any
-	// checked copy: a named file staged inside a copied directory can be the
-	// target of a link in it.
+	// checked copy, followed through every snapshot as the guest sees them:
+	// a link in one snapshot can lead into another.
 	aliased := map[string]bool{}
+	g := guestFS{fsys: fsys, dsts: dsts}
+	for _, s := range snapshots {
+		g.containers = append(g.containers, s.Container)
+	}
 	for i, s := range snapshots {
 		if s.scan == noSecretScan {
 			continue
@@ -92,7 +96,7 @@ func scanStaged(ws *workspace.Resolved, fsys fs.FS, snapshots []snapshot, dsts [
 		if s.scan != agentSecretScan {
 			continue
 		}
-		a, chains, err := jsonAliases(fsys, dsts[i], s.Container, skipReplaced(replaced[i]))
+		a, chains, err := jsonAliases(g, dsts[i], s.Container, skipReplaced(replaced[i]))
 		if err != nil {
 			return fmt.Errorf("workspace %q: check %s for secrets: %w", ws.Name, s.Host, err)
 		}
@@ -169,20 +173,90 @@ func scanTree(fsys fs.FS, dst string, s snapshot, replaced []string, aliased map
 	return out, err
 }
 
-// maxAliasHops bounds the chain of symbolic links jsonAliases follows.
+// maxAliasHops bounds the symbolic links followed to resolve a guest path.
 const maxAliasHops = 8
+
+// guestFS is the guest's view of the staged snapshots: the snapshot with
+// guest path containers[i] is staged at dsts[i] in fsys.
+type guestFS struct {
+	fsys       fs.FS
+	containers []string
+	dsts       []string
+}
+
+// staged returns the path in fsys of the guest path p, taken from the
+// snapshot with the longest guest path that holds it, and whether one
+// does. ancestor reports that p is a guest directory above a snapshot.
+func (g guestFS) staged(p string) (sp string, ancestor, ok bool) {
+	best := -1
+	for i, c := range g.containers {
+		switch {
+		case p == c || strings.HasPrefix(p, c+"/"):
+			if best < 0 || len(c) > len(g.containers[best]) {
+				best = i
+			}
+		case p == "/" || strings.HasPrefix(c, p+"/"):
+			ancestor = true
+		}
+	}
+	if best < 0 {
+		return "", ancestor, false
+	}
+	return path.Join(g.dsts[best], strings.TrimPrefix(p, g.containers[best])), false, true
+}
+
+// resolve follows the symbolic links in every element of the guest path p
+// through the staged snapshots, as the guest does, and returns the path in
+// fsys where p ends. chain reports that this takes more than maxAliasHops
+// links. ok is false when p leads out of the snapshots or does not exist.
+func (g guestFS) resolve(p string) (sp string, chain, ok bool) {
+	rest := strings.Split(strings.TrimPrefix(path.Clean(p), "/"), "/")
+	cur, hops := "/", 0
+	for len(rest) > 0 {
+		next := path.Join(cur, rest[0])
+		rest = rest[1:]
+		at, above, in := g.staged(next)
+		if !in {
+			if !above {
+				return "", false, false
+			}
+			cur = next
+			continue
+		}
+		info, err := fs.Lstat(g.fsys, at)
+		if err != nil {
+			return "", false, false
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		if hops++; hops > maxAliasHops {
+			return "", true, true
+		}
+		link, err := fs.ReadLink(g.fsys, at)
+		if err != nil {
+			return "", false, false
+		}
+		if path.IsAbs(link) {
+			cur = "/"
+		}
+		rest = append(strings.Split(link, "/"), rest...)
+	}
+	sp, _, ok = g.staged(cur)
+	return sp, false, ok
+}
 
 // jsonAliases returns the paths in fsys of the files that symbolic links
 // with a JSON name lead to in the staged copy dst of a snapshot whose guest
 // path is container, leaving out the relative paths skip reports, and the
 // relative paths of the links whose chain is longer than maxAliasHops, so
-// what they lead to cannot be checked as JSON. A link is followed only while
-// it stays in dst: a relative target, or an absolute one under container,
-// which is where the guest finds it.
-func jsonAliases(fsys fs.FS, dst, container string, skip func(rel string) bool) (map[string]bool, []string, error) {
+// what they lead to cannot be checked as JSON. Links resolve through g, so a
+// link can lead into another snapshot, but never out of the snapshots.
+func jsonAliases(g guestFS, dst, container string, skip func(rel string) bool) (map[string]bool, []string, error) {
 	aliased := map[string]bool{}
 	var chains []string
-	err := fs.WalkDir(fsys, dst, func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(g.fsys, dst, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -196,31 +270,16 @@ func jsonAliases(fsys fs.FS, dst, container string, skip func(rel string) bool) 
 		if d.Type()&fs.ModeSymlink == 0 || !isJSONFile(rel) {
 			return nil
 		}
-		cur := p
-		for range maxAliasHops {
-			link, err := fs.ReadLink(fsys, cur)
-			if err != nil {
-				break // not a link: cur is where the chain ends
-			}
-			switch {
-			case strings.HasPrefix(link, container+"/"):
-				cur = path.Join(dst, strings.TrimPrefix(link, container+"/"))
-			case path.IsAbs(link):
-				return nil // outside the staged copy
-			default:
-				cur = path.Join(path.Dir(cur), link)
-			}
-			if cur != dst && !strings.HasPrefix(cur, dst+"/") {
-				return nil
-			}
-		}
-		info, err := fs.Lstat(fsys, cur)
-		switch {
-		case err != nil:
-		case info.Mode()&fs.ModeSymlink != 0:
+		sp, chain, ok := g.resolve(path.Join(container, rel))
+		if chain {
 			chains = append(chains, rel)
-		case info.Mode().IsRegular():
-			aliased[cur] = true
+			return nil
+		}
+		if !ok {
+			return nil
+		}
+		if info, err := fs.Lstat(g.fsys, sp); err == nil && info.Mode().IsRegular() {
+			aliased[sp] = true
 		}
 		return nil
 	})
