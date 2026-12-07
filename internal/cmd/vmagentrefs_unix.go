@@ -37,11 +37,18 @@ const maxImportHops = 4
 // whose files, that a reference never copies: credentials of SSH, GnuPG,
 // cloud and container tools, Git and the agents.
 var referenceDenied = []string{
-	".ssh", ".gnupg", ".aws", ".docker", ".kube", ".config/gh",
+	".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".docker", ".kube", ".config/gh",
 	".git-credentials", ".config/git/credentials", ".netrc",
 	".claude.json", ".claude/.credentials.json", ".copilot/config.json",
 	".local/share/opencode/auth.json", ".pi/agent/auth.json",
 }
+
+// referenceStateDirs are the jailoc directories under the home directory
+// that a reference never copies from: the configuration, the VM state with
+// its keys and the proxy CA key. They are compared by path and by directory
+// identity, not by the identity of their files, since the VM state holds
+// too many files to list at every start.
+var referenceStateDirs = []string{".config/jailoc", ".cache/jailoc-vm", ".local/share/jailoc"}
 
 // omoPromptRoots are the directories, relative to the home directory, from
 // which OmO reads file:// prompts of its user configuration.
@@ -64,8 +71,9 @@ type referenceCollector struct {
 	out  []snapshot
 	warn func(format string, args ...any)
 	full bool
-	// creds are the identities of the files in referenceDenied, so a link to
-	// one under another name is not copied either.
+	// creds are the identities of the files in referenceDenied, of the
+	// directories in referenceStateDirs and of the Git credential store, so
+	// a link to one under another name is not copied either.
 	creds credentials
 }
 
@@ -86,6 +94,18 @@ func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, co
 	c := &referenceCollector{h: h, home: home, realHome: realHome, shares: shares, configured: configured, taken: taken, read: map[string]int{}, warn: warn}
 	for _, name := range referenceDenied {
 		c.creds.protect(home, name)
+	}
+	for _, name := range referenceStateDirs {
+		if info, err := os.Stat(filepath.Join(home, name)); err == nil && info.IsDir() { //nolint:gosec // G703: jailoc directory in the user's home
+			c.creds.dirs = append(c.creds.dirs, protected{dir: name, info: info})
+		}
+	}
+	// Git reads its credential store from $XDG_CONFIG_HOME/git when set.
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		store := filepath.Join(xdg, "git", "credentials")
+		if info, err := os.Stat(store); err == nil && info.Mode().IsRegular() { //nolint:gosec // G703: Git credential store
+			c.creds.files = append(c.creds.files, protected{dir: strings.TrimPrefix(displayHome(store, home), "~/"), info: info})
+		}
 	}
 	for _, r := range h.References {
 		src := filepath.Join(home, filepath.FromSlash(r.Path))
@@ -346,11 +366,10 @@ func (c *referenceCollector) add(target, via string) bool {
 }
 
 // denied reports whether rel, relative to the home directory, is or lies in
-// referenceDenied.
+// referenceDenied or referenceStateDirs.
 func denied(rel string) bool {
-	return slices.ContainsFunc(referenceDenied, func(d string) bool {
-		return rel == d || strings.HasPrefix(rel, d+"/")
-	})
+	in := func(d string) bool { return rel == d || strings.HasPrefix(rel, d+"/") }
+	return slices.ContainsFunc(referenceDenied, in) || slices.ContainsFunc(referenceStateDirs, in)
 }
 
 // addGlob copies the files that pattern, an OpenCode instructions entry

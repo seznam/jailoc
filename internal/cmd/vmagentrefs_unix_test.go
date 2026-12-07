@@ -371,6 +371,53 @@ func TestAgentReferenceSnapshotsCredentialIdentity(t *testing.T) {
 	}
 }
 
+// TestAgentReferenceSnapshotsProtectedRoots checks that named files in
+// cloud credential directories, jailoc directories and the Git credential
+// store under $XDG_CONFIG_HOME are not copied, under their own names or
+// through links.
+func TestAgentReferenceSnapshotsProtectedRoots(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	writeHome(t, home, map[string]string{
+		".claude/CLAUDE.md": "@~/.azure/token.md @~/.config/gcloud/creds.md @~/gcloud.md " +
+			"@~/.cache/jailoc-vm/key.md @~/.config/jailoc/config.md @~/.local/share/jailoc/ca.md @~/vm.md " +
+			"@~/xdg/git/credentials @~/store.md @~/ok.md",
+		".azure/token.md":           "token",
+		".config/gcloud/creds.md":   "creds",
+		".cache/jailoc-vm/key.md":   "key",
+		".config/jailoc/config.md":  "config",
+		".local/share/jailoc/ca.md": "ca",
+		"xdg/git/credentials":       "https://user:pass@example.com",
+		"ok.md":                     "ok",
+	})
+	for link, target := range map[string]string{"gcloud.md": ".config/gcloud/creds.md", "vm.md": ".cache/jailoc-vm/key.md"} {
+		if err := os.Symlink(filepath.Join(home, target), filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(home, "xdg", "git", "credentials"), filepath.Join(home, "store.md")); err != nil {
+		t.Fatal(err)
+	}
+	claude, _ := agent.Lookup("claude")
+	var warnings []string
+	refs := agentReferenceSnapshots(claude, home, nil, nil, map[string]bool{}, func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	})
+	var got []string
+	for _, s := range refs {
+		got = append(got, strings.TrimPrefix(s.Container, guestHome+"/"))
+	}
+	if want := []string{"ok.md"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("copied = %v, want %v", got, want)
+	}
+	for _, name := range []string{".azure/token.md", ".config/gcloud/creds.md", "gcloud.md", ".cache/jailoc-vm/key.md", ".config/jailoc/config.md", ".local/share/jailoc/ca.md", "vm.md", "xdg/git/credentials", "store.md"} {
+		want := "not copying ~/" + name + ","
+		if !slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, want) }) {
+			t.Errorf("warnings = %q, want one containing %q", warnings, want)
+		}
+	}
+}
+
 // TestMarkdownImportsCodeSpans checks that a code span continues across the
 // lines of its paragraph and ends at a blank line or a fence.
 func TestMarkdownImportsCodeSpans(t *testing.T) {
@@ -598,6 +645,62 @@ func TestStageSnapshotsJSONLinkInDirectory(t *testing.T) {
 				t.Errorf("stageSnapshots: %v\nwant %q", err, want)
 			}
 		})
+	}
+}
+
+// TestStageSnapshotsJSONLinkToNamedFile checks that a named file staged
+// inside the OpenCode directory gets the JSON checks when a link with a
+// JSON name in the directory leads to it.
+func TestStageSnapshotsJSONLinkToNamedFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	writeHome(t, home, map[string]string{
+		".config/opencode/rules/provider": `{"instructions": ["~/.config/opencode/rules/provider"], "provider": {"x": {"options": {"apiKey": "abc123def456ghi"}}}}`,
+	})
+	if err := os.Symlink("rules/provider", filepath.Join(home, ".config/opencode/opencode.json")); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := workspace.Resolve(&config.Config{Workspaces: map[string]config.Workspace{"w": {Agent: "opencode"}}}, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = stageWorkspaceSnapshots(t, ws)
+	want := "~/.config/opencode/rules/provider:1: the key provider.x.options.apiKey has a literal secret value"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("stageSnapshots: %v\nwant %q", err, want)
+	}
+}
+
+// TestStageSnapshotsJSONLinkChain checks that a link with a JSON name whose
+// chain is longer than jailoc follows blocks the start.
+func TestStageSnapshotsJSONLinkChain(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	writeHome(t, home, map[string]string{
+		".config/opencode/plugins/provider": `{"provider": {"x": {"options": {"apiKey": "abc123def456ghi"}}}}`,
+	})
+	dir := filepath.Join(home, ".config", "opencode")
+	link := func(name, target string) {
+		t.Helper()
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("opencode.json", "plugins/l1")
+	for i := 1; i < maxAliasHops; i++ {
+		link(fmt.Sprintf("plugins/l%d", i), fmt.Sprintf("l%d", i+1))
+	}
+	link(fmt.Sprintf("plugins/l%d", maxAliasHops), "provider")
+	ws, err := workspace.Resolve(&config.Config{Workspaces: map[string]config.Workspace{"w": {Agent: "opencode"}}}, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = stageWorkspaceSnapshots(t, ws)
+	want := fmt.Sprintf("~/.config/opencode/opencode.json: is a chain of more than %d symbolic links", maxAliasHops)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("stageSnapshots: %v\nwant %q", err, want)
 	}
 }
 

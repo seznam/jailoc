@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -72,17 +73,44 @@ type secretFinding struct {
 // printed.
 func scanStaged(ws *workspace.Resolved, fsys fs.FS, snapshots []snapshot, dsts []string) error {
 	var findings []secretFinding
+	// replaced[i] are the paths, relative to snapshots[i], that other
+	// snapshots replace.
+	replaced := make([][]string, len(snapshots))
+	// aliased are the files that links with a JSON name lead to in any
+	// checked copy: a named file staged inside a copied directory can be the
+	// target of a link in it.
+	aliased := map[string]bool{}
 	for i, s := range snapshots {
 		if s.scan == noSecretScan {
 			continue
 		}
-		var replaced []string
 		for _, o := range snapshots {
 			if rel, ok := strings.CutPrefix(o.Container, s.Container+"/"); ok {
-				replaced = append(replaced, rel)
+				replaced[i] = append(replaced[i], rel)
 			}
 		}
-		f, err := scanTree(fsys, dsts[i], s, replaced)
+		if s.scan != agentSecretScan {
+			continue
+		}
+		a, chains, err := jsonAliases(fsys, dsts[i], s.Container, skipReplaced(replaced[i]))
+		if err != nil {
+			return fmt.Errorf("workspace %q: check %s for secrets: %w", ws.Name, s.Host, err)
+		}
+		maps.Copy(aliased, a)
+		for _, rel := range chains {
+			findings = append(findings, secretFinding{
+				file: filepath.Join(s.Host, filepath.FromSlash(rel)),
+				what: fmt.Sprintf("is a chain of more than %d symbolic links, so jailoc cannot check the file it leads to as JSON", maxAliasHops),
+				via:  s.via,
+				dest: path.Join(s.Container, rel),
+			})
+		}
+	}
+	for i, s := range snapshots {
+		if s.scan == noSecretScan {
+			continue
+		}
+		f, err := scanTree(fsys, dsts[i], s, replaced[i], aliased)
 		if err != nil {
 			return fmt.Errorf("workspace %q: check %s for secrets: %w", ws.Name, s.Host, err)
 		}
@@ -98,22 +126,24 @@ func scanStaged(ws *workspace.Resolved, fsys fs.FS, snapshots []snapshot, dsts [
 	return secretsFoundError(ws, home, findings)
 }
 
+// skipReplaced reports whether rel, a path relative to a snapshot, is or
+// lies in one of the replaced paths.
+func skipReplaced(replaced []string) func(rel string) bool {
+	return func(rel string) bool {
+		return rel != "" && slices.ContainsFunc(replaced, func(r string) bool { return rel == r || strings.HasPrefix(rel, r+"/") })
+	}
+}
+
 // scanTree checks the regular files of the staged copy dst of the snapshot
 // s, reported by their host path, except those at or below the relative
 // paths in replaced. A file is JSON when its host or guest name says so, or
-// when a symbolic link with a JSON name in the staged copy leads to it: a
-// named file can be a link whose target has another name, and a directory
-// snapshot keeps its links.
-func scanTree(fsys fs.FS, dst string, s snapshot, replaced []string) ([]secretFinding, error) {
-	skip := func(rel string) bool {
-		return rel != "" && slices.ContainsFunc(replaced, func(r string) bool { return rel == r || strings.HasPrefix(rel, r+"/") })
-	}
-	aliased, err := jsonAliases(fsys, dst, s.Container, skip)
-	if err != nil {
-		return nil, err
-	}
+// when aliased, the files that symbolic links with a JSON name lead to,
+// holds its path in fsys: a named file can be a link whose target has
+// another name, and a directory snapshot keeps its links.
+func scanTree(fsys fs.FS, dst string, s snapshot, replaced []string, aliased map[string]bool) ([]secretFinding, error) {
+	skip := skipReplaced(replaced)
 	var out []secretFinding
-	err = fs.WalkDir(fsys, dst, func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, dst, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -144,11 +174,14 @@ const maxAliasHops = 8
 
 // jsonAliases returns the paths in fsys of the files that symbolic links
 // with a JSON name lead to in the staged copy dst of a snapshot whose guest
-// path is container, leaving out the relative paths skip reports. A link is
-// followed only while it stays in dst: a relative target, or an absolute one
-// under container, which is where the guest finds it.
-func jsonAliases(fsys fs.FS, dst, container string, skip func(rel string) bool) (map[string]bool, error) {
+// path is container, leaving out the relative paths skip reports, and the
+// relative paths of the links whose chain is longer than maxAliasHops, so
+// what they lead to cannot be checked as JSON. A link is followed only while
+// it stays in dst: a relative target, or an absolute one under container,
+// which is where the guest finds it.
+func jsonAliases(fsys fs.FS, dst, container string, skip func(rel string) bool) (map[string]bool, []string, error) {
 	aliased := map[string]bool{}
+	var chains []string
 	err := fs.WalkDir(fsys, dst, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -181,12 +214,17 @@ func jsonAliases(fsys fs.FS, dst, container string, skip func(rel string) bool) 
 				return nil
 			}
 		}
-		if info, err := fs.Lstat(fsys, cur); err == nil && info.Mode().IsRegular() {
+		info, err := fs.Lstat(fsys, cur)
+		switch {
+		case err != nil:
+		case info.Mode()&fs.ModeSymlink != 0:
+			chains = append(chains, rel)
+		case info.Mode().IsRegular():
 			aliased[cur] = true
 		}
 		return nil
 	})
-	return aliased, err
+	return aliased, chains, err
 }
 
 // scanFile checks the regular file p in fsys, reported as name, as JSON when

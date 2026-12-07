@@ -1196,7 +1196,7 @@ The files of the variables other than `include.path` and `includeIf.<condition>.
 - A hook is followed only when its whole command is a script path, such as `~/bin/hook.sh` or `$HOME/bin/hook.sh`. A command with arguments, shell syntax or the `exec` form is not followed; a command that mentions `~/` or `$HOME` produces a warning.
 - Skill directories named by the OpenCode `skills` setting are not followed; copy them with [`snapshots`](#snapshots) or share them with [`paths`](#paths).
 - Only regular files under the home directory are copied, each to the same path under `/home/agent`. The copy reads the file without following links, so a file replaced by a link after the check is not copied.
-- jailoc never copies `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.docker`, `~/.kube`, `~/.config/gh`, `~/.git-credentials`, `~/.config/git/credentials`, `~/.netrc`, `~/.claude.json`, `~/.claude/.credentials.json`, `~/.copilot/config.json`, `~/.local/share/opencode/auth.json` or `~/.pi/agent/auth.json`, or a link to them; it prints a warning instead.
+- jailoc never copies `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.docker`, `~/.kube`, `~/.config/gh`, `~/.git-credentials`, `~/.config/git/credentials`, `$XDG_CONFIG_HOME/git/credentials`, `~/.netrc`, `~/.claude.json`, `~/.claude/.credentials.json`, `~/.copilot/config.json`, `~/.local/share/opencode/auth.json`, `~/.pi/agent/auth.json`, `~/.config/jailoc`, `~/.cache/jailoc-vm` or `~/.local/share/jailoc`, or a link to them; it prints a warning instead.
 - Other keys are not followed, such as `apiKey` or `"{file:~/.secrets/key}"` outside a prompt, `apiKeyHelper` and `statusLine` of Claude Code, and the `settings.json` of `pi`.
 - A file is followed only when the agent configuration that names it is copied; `import_config` leaves out both, and a configured [`snapshots`](#snapshots) entry that replaces a configuration file stops jailoc from reading it.
 - jailoc prints the files it copies this way at each start, grouped by the file that names them, and copies at most 256 of them.
@@ -1274,7 +1274,7 @@ At `jailoc up`, `jailoc reload`, `jailoc restart` and every command that starts 
 
 - A value counts as a secret when it has at least 8 characters without spaces and contains letters and digits.
 - References the agent resolves, such as `{env:NAME}`, `{file:path}`, `${NAME}` and `$NAME`, a bare variable name such as `OPENAI_API_KEY`, and placeholders such as `your-api-key-here` are not secrets.
-- An agent configuration file larger than 8 MiB cannot be checked and fails the start the same way.
+- An agent configuration file larger than 8 MiB cannot be checked and fails the start the same way, as does a link with a JSON name that reaches its file through more than 8 links.
 - Configured [`snapshots`](#snapshots), including one that replaces a default copy, and `~/.ssh/known_hosts` are not checked.
 
 To fix a finding, use one of the following:
