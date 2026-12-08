@@ -159,7 +159,11 @@ func execDetachedVM(cmd *cobra.Command, ws *workspace.Resolved, args []string) e
 	// the session keeps running without a client.
 	_ = stdin.Close()
 	_, _ = io.Copy(io.Discard, stdout)
-	_ = sess.Wait()
+	// The guest writes the ID before it attaches, so a failure after the ID
+	// still shows in its exit status.
+	if waitErr := sess.Wait(); err == nil {
+		err = waitErr
+	}
 	if err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			return fmt.Errorf("start session in workspace %q: %s", ws.Name, escapeLines(strings.TrimPrefix(msg, "jailoc-guest: ")))
