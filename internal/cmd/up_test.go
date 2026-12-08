@@ -409,6 +409,7 @@ func TestWriteAgentFilesIndicators(t *testing.T) {
 		{"pi", map[string][]byte{"pi.js": embed.PiExtensionJS()}},
 		{"copilot", nil},
 		{"agy", nil},
+		{"vibe", nil},
 		{"claude", map[string][]byte{
 			"statusline.mjs":       embed.StatusLineJS(),
 			"claude-settings.json": []byte(`{"statusLine":{"command":"node /etc/jailoc-tui-plugin/statusline.mjs claude","type":"command"}}`),

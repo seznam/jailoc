@@ -51,6 +51,9 @@ const (
 	// Copilot CLI hook files directly in a directory that are a script
 	// written ~/... alone.
 	CopilotHookCommands
+	// VibeHookCommands: commands of the [[hooks]] entries of a Mistral Vibe
+	// hooks.toml that are a script written ~/... alone.
+	VibeHookCommands
 )
 
 // Copies reports whether import_agent_config copies rel, a file relative to

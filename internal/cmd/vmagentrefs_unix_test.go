@@ -191,6 +191,21 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 			},
 		},
 		{
+			name:  "Mistral Vibe hook commands",
+			agent: "vibe",
+			files: map[string]string{
+				".vibe/hooks.toml":  "[[hooks]]\nname = \"check\"\ntype = \"PRE_TOOL\"\ncommand = \"~/scripts/check.sh\"\n\n[[hooks]]\nname = \"lint\"\ntype = \"POST_TOOL\"\ncommand = \"python3 ~/scripts/lint.py\"\n",
+				"scripts/check.sh":  "sh",
+				"scripts/lint.py":   "py",
+				".vibe/.env":        "MISTRAL_API_KEY=x",
+				".vibe/config.toml": "",
+			},
+			want: map[string]string{
+				"scripts/check.sh": ".vibe/hooks.toml",
+			},
+			wantWarn: []string{`not copying the files that a hook command in ~/.vibe/hooks.toml runs`},
+		},
+		{
 			name:  "pi names no files",
 			agent: "pi",
 			files: map[string]string{".pi/agent/AGENTS.md": "@~/x.md", "x.md": "x"},
