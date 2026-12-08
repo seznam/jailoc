@@ -66,7 +66,7 @@ Each workspace VM keeps its state in `~/.cache/jailoc-vm/workspaces/<workspace>/
 | `guest/` | The internal share the guest can write: control files such as `guest/control/exec.jsonl` |
 | `state.img` | The state disk (`state_disk`, 10 GiB by default): the agent's persistent home directories |
 | `cache.img` | The cache disk (`cache_disk`, 20 GiB by default): `~/.cache` |
-| `legacy-home/`, `legacy-home-<n>/` | The persistent home directories of a workspace that stored them as a directory, kept after the guest copied the agent state to `state.img`. The old `~/.cache` is not copied to `cache.img`. jailoc doesn't delete it |
+| `legacy-home/`, `legacy-home-<n>/` | The persistent home directories of a workspace that stored them as a directory, kept after the guest copied the agent state to `state.img`. The old `~/.cache` is not copied to `cache.img`. Only `jailoc clean` deletes them |
 | `guest-ro/` | The read-only internal share: configuration copies and staged snapshots |
 | `state.json` | Supervisor PID and readiness |
 | `oauth.sock` | The broker's private socket (mode `0600`, in the `0700` state directory) that `jailoc auth` reads pending browser login links from; the guest has no access to it |
@@ -369,25 +369,17 @@ The disk and its file system grow and keep their content; they never shrink. Pic
 
 The guest init compares the data disk's file system capacity with its device before it installs the resize tool. A disk whose file system already fills it, including the intentional 1 MiB tail of a freshly formatted disk, needs neither the resize packages nor the network, so an existing cache that holds only `nftables` starts offline with the disk unchanged. Actual growth needs `resize2fs`, which comes from a complete persisted APK cache or from the package network. A missing tool or a failed resize is fatal. When growth is required and the builder is offline, give it access to the package network instead of resetting its data.
 
-**Optional: start with an empty builder disk.** Only the builder's `docker.img` is moved aside here. The cache, built images and the Docker daemon's state in it are lost to the builder, and nothing is wiped for you. Keep the builder directory and its lock file, `builder.lock`, which sits next to the directory and not inside it: `~/.cache/jailoc-vm/builder.lock` for the shared builder, `~/.cache/jailoc-vm/workspaces/<workspace>/builder.lock` for an isolated one. Do not touch workspace homes.
-
-jailoc stops a builder VM when its build ends, so a running builder supervisor means a `jailoc up` is building or a supervisor was left behind. Make sure no `jailoc up` is running, then check that no supervisor of that builder is alive. The command prints nothing when there is none:
+**Optional: start with an empty builder disk.** This deletes only the builder's `docker.img`: its build cache, built images and Docker daemon state. Image layers in the VM image cache and workspace homes are unaffected. jailoc skips a builder whose build is in progress.
 
 ```bash
-# shared builder
-pgrep -fl 'vm-supervise.*jailoc-vm/builder'
-# isolated builder of a workspace
-pgrep -fl 'vm-supervise.*jailoc-vm/workspaces/<workspace>/builder'
-```
-
-With no match, move the disk aside and run `jailoc up` (use the isolated path for an isolated builder):
-
-```bash
-mv ~/.cache/jailoc-vm/builder/docker.img ~/.cache/jailoc-vm/builder/docker.img.bak-$(date +%Y%m%d-%H%M%S)
+# shared builder and the builders of all stopped workspaces
+jailoc clean --cache=false --docker=false --tmp=false --logs=false --legacy-home=false --images=false --runtime=false
+# isolated builder of a stopped workspace
+jailoc clean <workspace> --cache=false --docker=false --tmp=false --logs=false --legacy-home=false
 jailoc up <workspace>
 ```
 
-The backup takes host disk space until you delete it, and the next build recreates the cache from scratch, so it takes longer. Delete the backup once the builder works. Image layers in the VM image cache and workspace homes are unaffected.
+The next build recreates the cache from scratch, so it takes longer.
 
 ## State or cache disk is full
 
@@ -395,7 +387,15 @@ The backup takes host disk space until you delete it, and the next build recreat
 
 jailoc reports a full state or cache disk only when the guest's console shows an out-of-space error about that disk or on a path on it. The guest writes to its own ext4 filesystem there, so the disk is full and not the host: a full host disk fails the guest's writes to the sparse image with I/O errors instead.
 
-**Fix:** raise the setting the error names, then start the workspace again:
+**Fix:** when the cache disk is full, emptying it may be enough; stop the workspace and delete `cache.img` (state is kept):
+
+```bash
+jailoc down myproject
+jailoc clean myproject --docker=false --tmp=false --builder=false --logs=false --legacy-home=false
+jailoc up myproject
+```
+
+Otherwise raise the setting the error names, then start the workspace again:
 
 ```toml
 [workspaces.myproject]
@@ -435,6 +435,13 @@ jailoc -w <workspace> exec -- sh -c 'bak=~/.local/share/opencode/db-backup-$(dat
 ```
 
 ## Clean up
+
+Free space while keeping the agent state; `jailoc du` shows what takes it:
+
+```bash
+jailoc du
+jailoc clean
+```
 
 Stop a workspace and delete its persistent home, Docker data and isolated builder:
 

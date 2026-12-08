@@ -282,7 +282,7 @@ func staleConsoleSpec(t *testing.T) (Spec, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
-	if err := ensureDisk(diskPath(stateDir), 2<<20, "docker_disk"); err != nil {
+	if err := ensureDisk(DockerDiskPath(stateDir), 2<<20, "docker_disk"); err != nil {
 		t.Fatal(err)
 	}
 	console := filepath.Join(stateDir, "microvm", "console.log")
@@ -312,7 +312,7 @@ func TestRunResetsStaleConsoleBeforeDiskPreparation(t *testing.T) {
 			t.Fatal(rerr)
 		}
 	}
-	if st, serr := os.Stat(diskPath(spec.StateDir)); serr != nil || st.Size() != 2<<20 {
+	if st, serr := os.Stat(DockerDiskPath(spec.StateDir)); serr != nil || st.Size() != 2<<20 {
 		t.Errorf("data disk changed: %v, %v", st, serr)
 	}
 }

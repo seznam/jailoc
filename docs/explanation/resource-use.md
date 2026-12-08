@@ -82,7 +82,7 @@ The disks exist to bound how much host space a workspace's home directories can 
 The agent's state and `~/.cache` are on separate disks so that a full `~/.cache` can't starve the agent's state database of space. Builds and package managers can fill a cache quickly.
 
 - Disks are sparse files, so they take host space only for blocks that have been written. `state_disk`, `cache_disk` and `docker_disk` are caps, not reservations: the host sets nothing aside for them.
-- The guest periodically trims `state.img` and `cache.img` with `FITRIM`, so blocks freed inside the VM are returned to the host. Blocks freed on the Docker data disk stay allocated on the host.
+- The guest periodically trims `state.img` and `cache.img` with `FITRIM`, so blocks freed inside the VM are returned to the host. Blocks freed on the Docker data disk stay allocated on the host; `jailoc clean` deletes the whole disk instead.
 - Raising `state_disk`, `cache_disk`, `docker_disk` or `builder_disk` grows the disk and its file system on the next start, keeping the content; none of them shrinks.
 - Workspaces without `enable_docker` get no Docker data disk and don't start a Docker daemon. A workspace with `tmp_storage = "disk"` has a further, separate disk for `/tmp`, described below.
 
@@ -103,6 +103,10 @@ The 50% and 20% figures are targets, not a quota. The active build cache, the la
 ### VM runtime
 
 Release builds embed the VMM runtime and kernel firmware. They are unpacked into the cache once, into a directory named after their checksum, and shared by every workspace and by later runs of the same jailoc build. Unpacked runtimes and guest binaries that no workspace or builder VM references and that have not been used for seven days are removed on `jailoc up`.
+
+### Measuring and freeing space
+
+Automatic pruning keeps what a workspace may still use: the caches on the data disks, the Docker data disk, the archived homes and logs. [`jailoc du`](../reference/cli.md#jailoc-du) shows what each workspace and the shared caches take on the host, as allocated blocks next to the sparse files' apparent size, and for a running workspace what fills its disks from inside the guest. [`jailoc clean`](../reference/cli.md#jailoc-clean) deletes those disks and files on demand, except the agent state. It works only on stopped workspaces: deleting the disk file of a running VM would not return its blocks to the host until the VM stops, and the guest would keep writing to it. A deleted disk is created empty at the next start.
 
 ## Builds
 

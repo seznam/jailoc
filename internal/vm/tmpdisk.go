@@ -20,11 +20,11 @@ const tmpStorageDisk = "disk"
 // (GuestDataDir, GuestReadOnlyDir, user shares).
 const tmpDiskFile = "tmp.img"
 
-func tmpDiskPath(stateDir string) string { return filepath.Join(stateDir, tmpDiskFile) }
-func tmpLockPath(stateDir string) string { return tmpDiskPath(stateDir) + ".lock" }
+func TmpDiskPath(stateDir string) string { return filepath.Join(stateDir, tmpDiskFile) }
+func tmpLockPath(stateDir string) string { return TmpDiskPath(stateDir) + ".lock" }
 func tmpOnDisk(spec Spec) bool           { return spec.Guest != nil && spec.Guest.Tmp.Storage == tmpStorageDisk }
 func tmpDiskDevice(spec Spec) microvm.Disk {
-	return microvm.Disk{ID: "tmp", HostPath: tmpDiskPath(spec.StateDir)}
+	return microvm.Disk{ID: "tmp", HostPath: TmpDiskPath(spec.StateDir)}
 }
 
 // tmpDiskSize returns the length of the tmp disk: the size the host set in
@@ -41,7 +41,7 @@ func tmpDiskSize(spec Spec) int64 {
 
 // dockerDisk is the Docker data disk of a workspace or builder VM.
 func dockerDisk(stateDir string) microvm.Disk {
-	return microvm.Disk{ID: "docker", HostPath: diskPath(stateDir)}
+	return microvm.Disk{ID: "docker", HostPath: DockerDiskPath(stateDir)}
 }
 
 // workspaceDisks lists the virtio-blk disks of a workspace VM in attach
@@ -119,11 +119,11 @@ func PrepareTmpDisk(stateDir string, size int64) (release func() error, err erro
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // G115: file descriptors fit in int
 		_ = lock.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("tmp disk %s is in use by another jailoc process", tmpDiskPath(stateDir))
+			return nil, fmt.Errorf("tmp disk %s is in use by another jailoc process", TmpDiskPath(stateDir))
 		}
 		return nil, fmt.Errorf("lock tmp disk: %w", err)
 	}
-	path := tmpDiskPath(stateDir)
+	path := TmpDiskPath(stateDir)
 	if err := createFreshDisk(path, size); err != nil {
 		_ = os.Remove(path)
 		_ = lock.Close()

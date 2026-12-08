@@ -80,16 +80,11 @@ func TmpStatus(w io.Writer) error {
 }
 
 func writeTmpStatus(w io.Writer, dir string) error {
-	var st unix.Statfs_t
-	if err := unix.Statfs(dir, &st); err != nil {
-		return fmt.Errorf("tmp-status: statfs %s: %w", dir, err)
+	u, err := statfsUsage(dir)
+	if err != nil {
+		return fmt.Errorf("tmp-status: %w", err)
 	}
-	// Block counts are in units of the fragment size.
-	bsize := st.Frsize
-	if bsize <= 0 {
-		bsize = st.Bsize
-	}
-	if err := json.NewEncoder(w).Encode(tmpUsage(st.Blocks, st.Bfree, st.Bavail, uint64(max(bsize, 0)))); err != nil { //nolint:gosec // G115: clamped to zero
+	if err := json.NewEncoder(w).Encode(u); err != nil {
 		return fmt.Errorf("tmp-status: %w", err)
 	}
 	return nil

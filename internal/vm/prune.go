@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +38,16 @@ type PruneResult struct {
 // older unpacked ones) are dropped; other references such as the builder
 // image stay. Entries changed within the last hour are kept.
 func PruneImages(cacheDir string, keep []string) (PruneResult, error) {
+	return pruneImages(cacheDir, keep, layerUnusedLimit)
+}
+
+// CleanImages is PruneImages for `jailoc clean`: extracted layers go once no
+// image uses them, after the same one-hour grace as everything else.
+func CleanImages(cacheDir string, keep []string) (PruneResult, error) {
+	return pruneImages(cacheDir, keep, pruneGrace)
+}
+
+func pruneImages(cacheDir string, keep []string, layerUnused time.Duration) (PruneResult, error) {
 	var res PruneResult
 	unlock, err := lockCache(cacheDir)
 	if err != nil {
@@ -105,7 +116,7 @@ func PruneImages(cacheDir string, keep []string) (PruneResult, error) {
 
 	// Pruning must not migrate the cache format, so the layers are evicted
 	// without their parent cache.
-	n, err := image.NewLayerCache(filepath.Join(cacheDir, "layers")).Evict(layerUnusedLimit)
+	n, err := image.NewLayerCache(filepath.Join(cacheDir, "layers")).Evict(layerUnused)
 	res.Layers += n
 	if err != nil {
 		return res, fmt.Errorf("remove unused image layers: %w", err)
@@ -167,6 +178,16 @@ func pruneEROFS(cacheDir string, kept map[string]bool, old func(string) bool, re
 // and that have not been used for seven days. Hidden staging directories are
 // ignored.
 func PruneCacheDirs(cacheDir string, keepPaths []string) (int, error) {
+	return pruneCacheDirs(cacheDir, keepPaths, runtimeUnusedLimit)
+}
+
+// CleanCacheDirs is PruneCacheDirs for `jailoc clean`: it removes the
+// unreferenced entries unused for an hour, not a week.
+func CleanCacheDirs(cacheDir string, keepPaths []string) (int, error) {
+	return pruneCacheDirs(cacheDir, keepPaths, pruneGrace)
+}
+
+func pruneCacheDirs(cacheDir string, keepPaths []string, unused time.Duration) (int, error) {
 	unlock, err := lockDir(cacheDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
@@ -180,7 +201,17 @@ func PruneCacheDirs(cacheDir string, keepPaths []string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("read cache directory %s: %w", cacheDir, err)
 	}
-	cutoff := time.Now().Add(-runtimeUnusedLimit)
+	// A kept path may reach an entry through a symbolic link, and the cache
+	// directory itself may sit behind one: compare real paths too.
+	realCacheDir, err := filepath.EvalSymlinks(cacheDir)
+	if err != nil {
+		return 0, fmt.Errorf("resolve cache directory %s: %w", cacheDir, err)
+	}
+	keep, err := withRealPaths(keepPaths)
+	if err != nil {
+		return 0, err
+	}
+	cutoff := time.Now().Add(-unused)
 	removed := 0
 	for _, e := range entries {
 		name := e.Name()
@@ -188,7 +219,7 @@ func PruneCacheDirs(cacheDir string, keepPaths []string) (int, error) {
 			continue
 		}
 		dir := filepath.Join(cacheDir, name)
-		if pathWithinAny(dir, keepPaths) {
+		if pathWithinAny(dir, keep) || pathWithinAny(filepath.Join(realCacheDir, name), keep) {
 			continue
 		}
 		info, err := e.Info()
@@ -201,6 +232,25 @@ func PruneCacheDirs(cacheDir string, keepPaths []string) (int, error) {
 		removed++
 	}
 	return removed, nil
+}
+
+// withRealPaths returns paths followed by the real path of each that exists.
+func withRealPaths(paths []string) ([]string, error) {
+	out := slices.Clone(paths)
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolve kept path %s: %w", p, err)
+		}
+		out = append(out, resolved)
+	}
+	return out, nil
 }
 
 func pathWithinAny(dir string, paths []string) bool {

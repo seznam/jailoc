@@ -235,11 +235,11 @@ func ReadSpec(stateDir string) (*Spec, error) {
 }
 
 // Paths of the files a VM keeps in its state directory.
-func StateFile(stateDir string) string    { return filepath.Join(stateDir, "state.json") }
-func DockerSocket(stateDir string) string { return filepath.Join(stateDir, "docker.sock") }
-func SSHSocket(stateDir string) string    { return filepath.Join(stateDir, "ssh.sock") }
-func nicSocket(stateDir string) string    { return filepath.Join(stateDir, "nic.sock") }
-func diskPath(stateDir string) string     { return filepath.Join(stateDir, "docker.img") }
+func StateFile(stateDir string) string      { return filepath.Join(stateDir, "state.json") }
+func DockerSocket(stateDir string) string   { return filepath.Join(stateDir, "docker.sock") }
+func SSHSocket(stateDir string) string      { return filepath.Join(stateDir, "ssh.sock") }
+func nicSocket(stateDir string) string      { return filepath.Join(stateDir, "nic.sock") }
+func DockerDiskPath(stateDir string) string { return filepath.Join(stateDir, "docker.img") }
 
 // OAuthSocket is the private socket where a workspace's network broker serves
 // the live OAuth authorization links (GET /pending).
@@ -358,7 +358,7 @@ func Run(ctx context.Context, spec Spec) (err error) {
 		}
 	}
 	if !workspace || spec.Docker {
-		if err := ensureDisk(diskPath(spec.StateDir), diskSize(spec), diskSetting(spec)); err != nil {
+		if err := ensureDisk(DockerDiskPath(spec.StateDir), diskSize(spec), diskSetting(spec)); err != nil {
 			return err
 		}
 	}

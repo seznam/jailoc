@@ -129,9 +129,9 @@ func TestSeatbeltProfileRules(t *testing.T) {
 func TestSeatbeltProfileGrantsTmpDiskOnly(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(realDir(t), "state")
-	tmp := tmpDiskPath(state)
+	tmp := TmpDiskPath(state)
 	cfg := runner.Config{Disks: []runner.Disk{
-		{ID: "docker", HostPath: diskPath(state)},
+		{ID: "docker", HostPath: DockerDiskPath(state)},
 		{ID: "tmp", HostPath: tmp},
 	}}
 	lines := profileLines(t, cfg, filepath.Join(state, RunnerBinary))

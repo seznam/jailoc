@@ -265,9 +265,9 @@ func TestHandledForABI(t *testing.T) {
 func TestVMMRulesGrantTmpDiskOnly(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "state")
-	tmp := tmpDiskPath(state)
+	tmp := TmpDiskPath(state)
 	cfg := runner.Config{Disks: []runner.Disk{
-		{ID: "docker", HostPath: diskPath(state)},
+		{ID: "docker", HostPath: DockerDiskPath(state)},
 		{ID: "tmp", HostPath: tmp},
 	}}
 	var got []landlockRule

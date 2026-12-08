@@ -6,10 +6,10 @@ import (
 	microvm "github.com/stacklok/go-microvm"
 )
 
-// vmLogPath is the runner's stdout/stderr log. The pinned go-microvm libkrun
+// VMLogPath is the runner's stdout/stderr log. The pinned go-microvm libkrun
 // backend sets it to filepath.Join(DataDir, "vm.log") (runner.Config.VMLogPath),
 // for the data directory commonOptions gives it.
-func vmLogPath(stateDir string) string { return filepath.Join(microVMDataDir(stateDir), "vm.log") }
+func VMLogPath(stateDir string) string { return filepath.Join(microVMDataDir(stateDir), "vm.log") }
 
 // builderDisks lists the virtio-blk disks of a builder VM: its Docker data
 // disk.
@@ -42,5 +42,5 @@ func RunnerWritableFiles(spec Spec) []string {
 			files = append(files, d.HostPath)
 		}
 	}
-	return append(files, vmLogPath(spec.StateDir))
+	return append(files, VMLogPath(spec.StateDir))
 }

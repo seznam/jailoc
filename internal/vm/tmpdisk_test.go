@@ -88,8 +88,8 @@ func TestTmpDiskSize(t *testing.T) {
 func TestTmpDiskPathIsPrivateToStateDir(t *testing.T) {
 	t.Parallel()
 	const dir = "/state"
-	p := tmpDiskPath(dir)
-	if p == diskPath(dir) {
+	p := TmpDiskPath(dir)
+	if p == DockerDiskPath(dir) {
 		t.Fatalf("tmp disk shares the Docker disk path %s", p)
 	}
 	for _, shared := range []string{GuestDataDir(dir), GuestReadOnlyDir(dir)} {
@@ -123,7 +123,7 @@ func TestPrepareTmpDiskCreatesFreshSparsePrivateDisk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareTmpDisk: %v", err)
 	}
-	path := tmpDiskPath(dir)
+	path := TmpDiskPath(dir)
 	st, err := os.Lstat(path)
 	if err != nil {
 		t.Fatalf("stat tmp disk: %v", err)
@@ -151,7 +151,7 @@ func TestPrepareTmpDiskCreatesFreshSparsePrivateDisk(t *testing.T) {
 func TestPrepareTmpDiskReplacesStaleDiskEveryBoot(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	path := tmpDiskPath(dir)
+	path := TmpDiskPath(dir)
 	// A disk left by a crashed supervisor (with an orphaned runner still
 	// holding its unlinked inode open): different size, old data.
 	if err := os.WriteFile(path, bytes.Repeat([]byte("stale"), 1<<20), 0o644); err != nil { //nolint:gosec // G306: simulates a foreign leftover
@@ -213,7 +213,7 @@ func TestPrepareTmpDiskDoesNotFollowSymlink(t *testing.T) {
 	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(victim, tmpDiskPath(dir)); err != nil {
+	if err := os.Symlink(victim, TmpDiskPath(dir)); err != nil {
 		t.Fatal(err)
 	}
 	release, err := PrepareTmpDisk(dir, 1<<20)
@@ -224,7 +224,7 @@ func TestPrepareTmpDiskDoesNotFollowSymlink(t *testing.T) {
 	if got, err := os.ReadFile(victim); err != nil || string(got) != "keep" { //nolint:gosec // G304: victim is a t.TempDir() file created by this test
 		t.Fatalf("symlink target = %q, %v; want untouched", got, err)
 	}
-	if st, err := os.Lstat(tmpDiskPath(dir)); err != nil || !st.Mode().IsRegular() {
+	if st, err := os.Lstat(TmpDiskPath(dir)); err != nil || !st.Mode().IsRegular() {
 		t.Fatalf("tmp disk after replace = %v, %v; want a regular file", st, err)
 	}
 }
@@ -236,14 +236,14 @@ func TestPrepareTmpDiskIsExclusiveForTheVMLifetime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareTmpDisk: %v", err)
 	}
-	before, err := os.Stat(tmpDiskPath(dir))
+	before, err := os.Stat(TmpDiskPath(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := PrepareTmpDisk(dir, 2<<20); err == nil || !strings.Contains(err.Error(), "in use") {
 		t.Fatalf("concurrent PrepareTmpDisk = %v, want an in use error", err)
 	}
-	after, err := os.Stat(tmpDiskPath(dir))
+	after, err := os.Stat(TmpDiskPath(dir))
 	if err != nil || !os.SameFile(before, after) || after.Size() != 1<<20 {
 		t.Fatalf("the losing caller touched the running VM's disk: %v, %v", after, err)
 	}
@@ -277,7 +277,7 @@ func TestPrepareTmpDiskRejectsBadInputWithoutKeepingTheLock(t *testing.T) {
 	}
 	// A tmp disk path that cannot be replaced (non-empty directory) fails
 	// without leaving the lifetime lock behind.
-	blocker := tmpDiskPath(dir)
+	blocker := TmpDiskPath(dir)
 	if err := os.MkdirAll(filepath.Join(blocker, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestPrepareWorkspaceTmp(t *testing.T) {
 		if err := release(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Lstat(tmpDiskPath(dir)); !os.IsNotExist(err) {
+		if _, err := os.Lstat(TmpDiskPath(dir)); !os.IsNotExist(err) {
 			t.Fatalf("tmp disk exists: %v", err)
 		}
 	})
@@ -348,7 +348,7 @@ func TestPrepareWorkspaceTmp(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = release() })
-		if st, err := os.Stat(tmpDiskPath(dir)); err != nil || st.Size() != 8<<20 {
+		if st, err := os.Stat(TmpDiskPath(dir)); err != nil || st.Size() != 8<<20 {
 			t.Fatalf("tmp disk = %v, %v; want 8 MiB", st, err)
 		}
 		if len(l.lines) != 1 || !strings.Contains(l.lines[0], "not a reservation") {
