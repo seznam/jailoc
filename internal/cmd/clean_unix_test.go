@@ -196,3 +196,31 @@ func TestCleanRuntimes(t *testing.T) {
 		t.Errorf("unused runtime still exists: %v", err)
 	}
 }
+
+func TestVMSpecsLiteralHome(t *testing.T) {
+	// A glob of "home[1]/..." would search "home1" and miss these specs.
+	home := filepath.Join(t.TempDir(), "home[1]")
+	t.Setenv("HOME", home)
+	root := vmRootDir()
+	want := map[string]string{
+		filepath.Join(root, "workspaces", "ws"):            "ws",
+		filepath.Join(root, "workspaces", "ws", "builder"): "isolated",
+		filepath.Join(root, "builder"):                     "shared",
+	}
+	for dir, image := range want {
+		if err := vm.WriteSpec(vm.Spec{StateDir: dir, Image: image}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	specs, err := vmSpecs()
+	if err != nil {
+		t.Fatalf("vmSpecs: %v", err)
+	}
+	got := map[string]string{}
+	for _, spec := range specs {
+		got[spec.StateDir] = spec.Image
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("vmSpecs = %v, want %v", got, want)
+	}
+}

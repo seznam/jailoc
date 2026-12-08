@@ -758,20 +758,23 @@ func pruneRuntimeCache(rt vmRuntimeFiles) {
 var runtimeCacheDirs = []string{"runtime", "guest"}
 
 // vmSpecs reads the specs of all workspace and builder VMs that have one.
-// A spec that exists but cannot be read is an error: what it references is
-// unknown, so nothing may be pruned.
+// The state directories are listed literally (vmStateDirs), not globbed, so
+// glob metacharacters in the home path cannot hide a spec. A spec that exists
+// but cannot be read is an error: what it references is unknown, so nothing
+// may be pruned.
 func vmSpecs() ([]*vm.Spec, error) {
-	paths, _ := filepath.Glob(filepath.Join(vmRootDir(), "workspaces", "*", vm.SpecFile("")))
-	more, _ := filepath.Glob(filepath.Join(vmRootDir(), "workspaces", "*", "builder", vm.SpecFile("")))
-	paths = append(append(paths, more...), filepath.Join(vmRootDir(), "builder", vm.SpecFile("")))
+	dirs, err := vmStateDirs(vmRootDir())
+	if err != nil {
+		return nil, err
+	}
 	var specs []*vm.Spec
-	for _, path := range paths {
-		spec, err := vm.ReadSpec(filepath.Dir(path))
+	for _, dir := range dirs {
+		spec, err := vm.ReadSpec(dir)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("cannot read %s: %w", path, err)
+			return nil, fmt.Errorf("cannot read %s: %w", vm.SpecFile(dir), err)
 		}
 		specs = append(specs, spec)
 	}
