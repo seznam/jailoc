@@ -31,6 +31,7 @@ type Info struct {
 	Created    time.Time `json:"created"`
 	LastAttach time.Time `json:"last_attach"`
 	Attached   bool      `json:"attached"`
+	Exec       bool      `json:"exec,omitempty"`
 }
 
 func infoPath(stateDir, id string) string   { return filepath.Join(stateDir, id+".json") }
@@ -133,14 +134,15 @@ func List(stateDir string) ([]Info, error) {
 	return out, nil
 }
 
-// Find returns the most recently attached running session started in dir.
+// Find returns the most recently attached running session started in dir,
+// leaving out sessions of jailoc exec --detach.
 func Find(stateDir, dir string) (*Info, error) {
 	infos, err := List(stateDir)
 	if err != nil {
 		return nil, err
 	}
 	for i := range infos {
-		if infos[i].Dir == dir {
+		if infos[i].Dir == dir && !infos[i].Exec {
 			return &infos[i], nil
 		}
 	}

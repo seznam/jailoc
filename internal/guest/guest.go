@@ -28,7 +28,9 @@ package guest
 // be empty, and Reload.ProxyPorts replaces the allowlist.
 // Protocol 6: Desktop.Chrome runs Google Chrome on the desktop with remote
 // debugging on ChromeCDPPort.
-const Protocol = 6
+// Protocol 7: session open accepts --exec, which marks a session that Open
+// never reuses for its directory.
+const Protocol = 7
 
 // Paths inside the guest root file system.
 const (

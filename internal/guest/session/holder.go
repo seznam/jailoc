@@ -36,6 +36,7 @@ type Options struct {
 	Argv       []string // program and arguments
 	Env        []string // complete environment of the program
 	Rows, Cols uint16   // initial window size
+	Exec       bool     // started by jailoc exec --detach: never reused by [Open]
 }
 
 // Create starts a holder for a new session and returns the session ID once
@@ -53,7 +54,7 @@ func Create(stateDir string, opts Options, holder []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	info := &Info{ID: id, Name: opts.Name, Dir: opts.Dir, Argv: opts.Argv, Env: opts.Env, Rows: opts.Rows, Cols: opts.Cols, Created: time.Now().UTC()}
+	info := &Info{ID: id, Name: opts.Name, Dir: opts.Dir, Argv: opts.Argv, Env: opts.Env, Rows: opts.Rows, Cols: opts.Cols, Exec: opts.Exec, Created: time.Now().UTC()}
 	if err := writeInfo(stateDir, info); err != nil {
 		return "", err
 	}

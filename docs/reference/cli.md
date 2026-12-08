@@ -385,6 +385,16 @@ jailoc exec [flags] -- COMMAND [ARG...]
 - When standard input is a terminal, the command gets one, including window size changes.
 - The command's exit status becomes jailoc's exit status.
 
+| Flag | Short | Description |
+|------|-------|-------------|
+| `--detach` | `-d` | Run the command in a new detachable session and print its ID instead of waiting for it. |
+
+A detached command:
+
+- Is listed by `jailoc sessions`, attached with `jailoc --attach ID` and stopped with `jailoc sessions stop ID`.
+- Ends when the command exits or the VM stops. It is not restarted.
+- Is never picked by plain `jailoc` in the same directory.
+
 Flags must come before the command.
 
 ---

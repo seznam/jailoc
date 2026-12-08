@@ -48,18 +48,27 @@ records them from boot on; root inside the VM can stop or change the record.`,
 	},
 }
 
+var execDetach bool
+
 var execCmd = &cobra.Command{
 	Use:   "exec [flags] -- COMMAND [ARG...]",
 	Short: "Run a command in a workspace VM",
 	Long: `Run a command as the agent user in the workspace VM, with the session
 environment and secrets, in the current directory when it is shared with the
 workspace (otherwise the first workspace path). A terminal is allocated when
-standard input is one. The command's exit status becomes jailoc's.`,
+standard input is one. The command's exit status becomes jailoc's.
+
+With --detach, the command runs in a new detachable session and jailoc prints
+its ID: list it with jailoc sessions, attach with jailoc --attach ID, stop it
+with jailoc sessions stop ID. Plain jailoc never attaches to such a session.`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ws, err := resolveVMWorkspace()
 		if err != nil {
 			return err
+		}
+		if execDetach {
+			return execDetachedVM(cmd, ws, args)
 		}
 		return execVM(cmd, ws, args)
 	},
@@ -113,6 +122,7 @@ func init() {
 	}
 	trafficCmd.Flags().BoolVar(&inspectAll, "all", false, "also show DHCP, NIC and gateway service events and events of rules with log = false")
 	straceCmd.Flags().BoolVar(&inspectAll, "all", false, "also show jailoc's own guest processes")
+	execCmd.Flags().BoolVarP(&execDetach, "detach", "d", false, "run the command in a new detachable session and print its ID")
 	execCmd.Flags().SetInterspersed(false)
 	rootCmd.AddCommand(execCmd, shellCmd)
 }
