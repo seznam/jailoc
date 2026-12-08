@@ -777,7 +777,7 @@ func parseGitConfig(data []byte) []gitConfigEntry {
 		first := n
 		line := strings.TrimSpace(lines[n])
 		if strings.HasPrefix(line, "[") {
-			end := strings.IndexByte(line, ']')
+			end := gitHeaderEnd(line)
 			if end < 0 {
 				continue
 			}
@@ -813,6 +813,24 @@ func parseGitConfig(data []byte) []gitConfigEntry {
 		}
 	}
 	return out
+}
+
+// gitHeaderEnd returns the index of the ] that closes the section header at
+// the start of s, outside a quoted subsection such as "gitdir:~/src/[ab]/",
+// or -1.
+func gitHeaderEnd(s string) int {
+	quoted := false
+	for i := 1; i < len(s); i++ {
+		switch c := s[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case !quoted && c == ']':
+			return i
+		}
+	}
+	return -1
 }
 
 // gitConfigValue decodes a Git configuration value: quotes, escapes and

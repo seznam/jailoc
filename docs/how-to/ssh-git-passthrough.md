@@ -51,6 +51,15 @@ jailoc copies your Git configuration into the VM by default, as read-only snapsh
 
 jailoc prints a warning and skips a referenced file that is missing, outside your home directory or over 1 MiB, and one in `~/.ssh`, `~/.gnupg` or `~/.aws` unless it is a valid SSH public signing key or allowed-signers file (see the [exceptions](../reference/configuration.md#git_config)). The Git credential stores, such as `~/.git-credentials`, are never copied. The exact file list, path rewrites and checks are in [`git_config`](../reference/configuration.md#git_config).
 
+The copies keep only the variables in `git_config_keys`: your identity, signing, aliases and a few common settings by default, and no credentials. To copy other variables, list them all:
+
+```toml
+[defaults]
+git_config_keys = ["user.*", "alias.*", "commit.gpgSign", "gpg.format", "url.*"]
+```
+
+A variable that holds a credential, such as `http.extraHeader`, or a token in an alias, fails `jailoc up` and `jailoc reload` with the file, line and ways to fix it. Use a credential helper on the host and pass the tokens the VM needs as [secrets](secrets.md), or leave the variable out of `git_config_keys`. [Copied Git variables](../reference/configuration.md#copied-git-variables) lists the defaults.
+
 !!! note
     SSH commit signing needs the private key, which stays on the host. Point `user.signingKey` at the public key file (for example `~/.ssh/id_ed25519.pub`) and enable `ssh_auth_sock` so `ssh-keygen` signs through the agent.
 

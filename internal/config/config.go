@@ -44,6 +44,7 @@ const (
 # ssh_auth_sock = false  # forward host $SSH_AUTH_SOCK into the VM
 # gpg_agent = false  # forward host GPG agent into the VM
 # git_config = true  # copy host Git configuration read-only
+# git_config_keys = ["user.*", "alias.*"]  # Git variables git_config copies (default: identity, signing, aliases, common settings)
 # import_agent_config = true  # read-only copy of the agent's host configuration (CLAUDE.md, ~/.config/opencode, ...)
 # enable_docker = false  # run an isolated Docker daemon inside the VM
 # ca_bundle = true  # true: auto-detect SSL_CERT_FILE/NIX_SSL_CERT_FILE; false: disabled; string: custom bundle path
@@ -171,6 +172,7 @@ paths = []
 # ssh_auth_sock = false  # forward host $SSH_AUTH_SOCK into the VM
 # gpg_agent = false  # forward host GPG agent into the VM
 # git_config = true  # copy host Git configuration read-only
+# git_config_keys = ["user.*", "alias.*"]  # Git variables git_config copies (default: identity, signing, aliases, common settings)
 # import_agent_config = true  # read-only copy of the agent's host configuration (CLAUDE.md, ~/.config/opencode, ...)
 # enable_docker = false  # run an isolated Docker daemon inside the VM
 # ca_bundle = true  # omitted: inherit defaults; true/false/string: override
@@ -378,6 +380,17 @@ type AgentSettings struct {
 	// Mounts are merged by guest path over the harness mounts, before the
 	// [defaults] and workspace mounts.
 	Mounts []string `toml:"mounts,omitempty"`
+	// ImportConfig are the host configuration files and directories of the
+	// agent that import_agent_config copies into the guest: ~/ paths whose
+	// elements may be path.Match patterns, each naming or lying inside the
+	// harness's configuration files. Unset copies the built-in list; an empty
+	// list, kept when the configuration is written back, copies nothing.
+	ImportConfig []string `toml:"import_config"`
+	// ImportConfigExtra are entries in the form of ImportConfig that
+	// import_agent_config copies in addition to ImportConfig, or to the
+	// built-in list when ImportConfig is unset. An empty list, kept when the
+	// configuration is written back, overrides the list of a broader table.
+	ImportConfigExtra []string `toml:"import_config_extra"`
 	// Profile selects where the harness keeps its state. Unset keeps it per
 	// workspace; a custom agent does not inherit it from its From.
 	Profile *Profile `toml:"profile,omitempty"`
@@ -476,6 +489,7 @@ type Defaults struct {
 	SSHAuthSock       bool                     `toml:"ssh_auth_sock,omitempty"`
 	GPGAgent          bool                     `toml:"gpg_agent,omitempty"`
 	GitConfig         *bool                    `toml:"git_config,omitempty"`
+	GitConfigKeys     []string                 `toml:"git_config_keys"`
 	ImportAgentConfig *bool                    `toml:"import_agent_config,omitempty"`
 	CPU               *float64                 `toml:"cpu,omitempty"`
 	Memory            *string                  `toml:"memory,omitempty"`
@@ -526,6 +540,7 @@ type Workspace struct {
 	SSHAuthSock       *bool                    `toml:"ssh_auth_sock,omitempty"`
 	GPGAgent          *bool                    `toml:"gpg_agent,omitempty"`
 	GitConfig         *bool                    `toml:"git_config,omitempty"`
+	GitConfigKeys     []string                 `toml:"git_config_keys"`
 	ImportAgentConfig *bool                    `toml:"import_agent_config,omitempty"`
 	CPU               *float64                 `toml:"cpu,omitempty"`
 	Memory            *string                  `toml:"memory,omitempty"`
@@ -1372,6 +1387,9 @@ func validate(cfg *Config, extraCfgPaths ...string) error {
 	if err := validateAgent(cfg.Defaults.Agent, cfg.Defaults.Agents, nil, extraCfgPaths...); err != nil {
 		return fmt.Errorf("defaults: %w", err)
 	}
+	if err := validateGitConfigKeys(cfg.Defaults.GitConfigKeys); err != nil {
+		return fmt.Errorf("defaults: %w", err)
+	}
 	if err := validateBackend(cfg.Defaults.Backend); err != nil {
 		return fmt.Errorf("defaults: %w", err)
 	}
@@ -1678,6 +1696,9 @@ func validate(cfg *Config, extraCfgPaths ...string) error {
 		if err := validateAgent(ws.Agent, ws.Agents, cfg.Defaults.Agents, extraCfgPaths...); err != nil {
 			return fmt.Errorf("workspace %q: %w", name, err)
 		}
+		if err := validateGitConfigKeys(ws.GitConfigKeys); err != nil {
+			return fmt.Errorf("workspace %q: %w", name, err)
+		}
 		if err := validateBackend(ws.Backend); err != nil {
 			return fmt.Errorf("workspace %q: %w", name, err)
 		}
@@ -1761,7 +1782,8 @@ func validateAgent(name string, agents, inherited map[string]AgentSettings, extr
 	builtins := strings.Join(agent.Names(), ", ")
 	for _, key := range slices.Sorted(maps.Keys(agents)) {
 		s := agents[key]
-		if _, ok := agent.Lookup(key); ok {
+		h, ok := agent.Lookup(key)
+		if ok {
 			if s.From != "" {
 				return fmt.Errorf("agents.%s: from is only for custom agents; %s is a built-in agent", key, key)
 			}
@@ -1773,9 +1795,10 @@ func validateAgent(name string, agents, inherited map[string]AgentSettings, extr
 			if from == "" {
 				return fmt.Errorf("agents.%s: custom agent needs from, the built-in agent it is derived from (%s)", key, builtins)
 			}
-			if _, ok := agent.Lookup(from); !ok {
+			if h, ok = agent.Lookup(from); !ok {
 				return fmt.Errorf("agents.%s: from %q is not a built-in agent: must be one of %s", key, from, builtins)
 			}
+			h.Name = key
 		}
 		if s.Version != "" && !agentVersionRe.MatchString(s.Version) {
 			return fmt.Errorf("agents.%s: invalid version %q: must be an exact version such as 1.2.3", key, s.Version)
@@ -1786,6 +1809,9 @@ func validateAgent(name string, agents, inherited map[string]AgentSettings, extr
 			}
 		}
 		if err := validateAgentMounts(s.Mounts, extraCfgPaths...); err != nil {
+			return fmt.Errorf("agents.%s: %w", key, err)
+		}
+		if _, err := h.WithImportConfig(s.ImportConfig, s.ImportConfigExtra); err != nil {
 			return fmt.Errorf("agents.%s: %w", key, err)
 		}
 	}

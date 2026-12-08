@@ -138,6 +138,12 @@ func runUpVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved) (e
 		return err
 	}
 	warnDanglingShareLinks(ws, shares, snapshots)
+	// Before the image build, so a secret in the copied configuration fails
+	// the start early.
+	binds, err := stageSnapshots(ws, stateDir, snapshots, "")
+	if err != nil {
+		return err
+	}
 
 	start := time.Now()
 	rt, err := vmRuntime(cfg)
@@ -153,10 +159,6 @@ func runUpVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved) (e
 	}
 	logStep("workspace image", start, "ref", ref)
 
-	binds, err := stageSnapshots(stateDir, snapshots, "")
-	if err != nil {
-		return fmt.Errorf("workspace %q: %w", ws.Name, err)
-	}
 	spec, err := workspaceSpec(ctx, ws, rt, ref, shares, binds, buildCA)
 	if err != nil {
 		return err
@@ -821,6 +823,9 @@ func workspaceSpec(ctx context.Context, ws *workspace.Resolved, rt vmRuntimeFile
 		g.Env = append(g.Env, ws.Agent.TUIPlugin.Env()+"="+filepath.Join(guestCacheDir, "tui-container.json"))
 	case agent.OpenCode2TUI:
 		content, err := cliConfigContent(ws)
+		if err == nil && len(scanData("cli.json", []byte(content), agentSecretScan, true)) > 0 {
+			err = errors.New("the plugins list of cli.json or tui.json holds what looks like a secret")
+		}
 		if err != nil {
 			_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: not loading the jailoc TUI plugin: %v\n", err)
 		} else {
