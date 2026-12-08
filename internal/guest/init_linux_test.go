@@ -1,7 +1,9 @@
 package guest
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -47,24 +49,44 @@ func TestLookCommand(t *testing.T) {
 	}
 }
 
-// A relative PATH entry resolves from the working directory, which Exec
-// changes to dir only after lookCommand ran: a match there must not reject
-// a command Exec finds elsewhere. Not parallel: it changes the working
-// directory and PATH.
+// Exec searches PATH after changing to dir, so a relative entry resolves
+// from dir, not from the working directory of lookCommand, and a match in it
+// fails with exec.ErrDot. Not parallel: it changes the working directory and
+// PATH.
 func TestLookCommandRelativePATH(t *testing.T) {
-	cwd := t.TempDir()
-	if err := os.Mkdir(filepath.Join(cwd, "bin"), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	abs := t.TempDir()
-	for _, p := range []string{filepath.Join(cwd, "bin", "tool"), filepath.Join(abs, "tool")} {
+	cwd, dir, abs := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, p := range []string{
+		filepath.Join(cwd, "bin", "caller-only"),
+		filepath.Join(cwd, "bin", "caller-and-abs"), filepath.Join(abs, "caller-and-abs"),
+		filepath.Join(dir, "bin", "dir-only"),
+		filepath.Join(dir, "bin", "dir-and-abs"), filepath.Join(abs, "dir-and-abs"),
+		filepath.Join(abs, "abs-only"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // G306: executable test program
 			t.Fatal(err)
 		}
 	}
 	t.Chdir(cwd)
 	t.Setenv("PATH", "bin:"+abs)
-	if err := lookCommand(t.TempDir(), "tool"); err != nil {
-		t.Fatalf("lookCommand(tool) = %v, want nil", err)
+	tests := []struct {
+		command string
+		want    error
+	}{
+		{command: "abs-only"},
+		{command: "caller-and-abs"},
+		{command: "caller-only", want: exec.ErrNotFound},
+		{command: "dir-only", want: exec.ErrDot},
+		{command: "dir-and-abs", want: exec.ErrDot},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			err := lookCommand(dir, tt.command)
+			if tt.want == nil && err != nil || tt.want != nil && !errors.Is(err, tt.want) {
+				t.Fatalf("lookCommand(%q) = %v, want %v", tt.command, err, tt.want)
+			}
+		})
 	}
 }

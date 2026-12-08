@@ -1026,17 +1026,32 @@ func Exec(dir string, extraEnv, args []string) error {
 }
 
 // lookCommand checks that [Exec] finds the program name in dir: a name with
-// a slash relative to dir, any other in PATH. The name is not cleaned, so
-// ".." after a symlink or a missing directory resolves as it does in Exec.
-// A match in a relative PATH entry, which Exec resolves from dir and not
-// from here, is left for Exec to judge.
+// a slash relative to dir, any other in PATH, searched as exec.LookPath
+// searches it after Exec changes to dir. The name is not cleaned, so ".."
+// after a symlink or a missing directory resolves as it does in Exec.
 func lookCommand(dir, name string) error {
-	file := name
-	if dir != "" && strings.Contains(name, "/") && !filepath.IsAbs(name) {
-		file = dir + "/" + name
+	if strings.Contains(name, "/") {
+		file := name
+		if dir != "" && !filepath.IsAbs(name) {
+			file = dir + "/" + name
+		}
+		if _, err := exec.LookPath(file); err != nil {
+			return fmt.Errorf("run %s: %w", name, err)
+		}
+		return nil
 	}
-	if _, err := exec.LookPath(file); err != nil && !errors.Is(err, exec.ErrDot) {
-		return fmt.Errorf("run %s: %w", name, err)
+	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
+		file := filepath.Join(cmp.Or(entry, "."), name)
+		if filepath.IsAbs(file) {
+			if _, err := exec.LookPath(file); err == nil {
+				return nil
+			}
+			continue
+		}
+		// Exec rejects a match in a relative entry, which resolves from dir.
+		if _, err := exec.LookPath(cmp.Or(dir, ".") + "/" + file); err == nil {
+			return fmt.Errorf("run %s: %w", name, &exec.Error{Name: name, Err: exec.ErrDot})
+		}
 	}
-	return nil
+	return fmt.Errorf("run %s: %w", name, &exec.Error{Name: name, Err: exec.ErrNotFound})
 }
