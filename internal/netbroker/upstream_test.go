@@ -874,6 +874,8 @@ func TestInspectH2CFlowConnectionLimitAcrossAuthorities(t *testing.T) {
 	const rules = ruleWebHost + `,{"name":"two","names":["two.example.com"],"http":{"methods":["GET"],"paths":["/ok/**"]}}`
 	e := newL7Env(t)
 	release := make(chan struct{})
+	releaseAll := sync.OnceFunc(func() { close(release) })
+	arrived := make(chan struct{}, maxUpstreamConns+4)
 	var active atomic.Int64
 	var maxActive atomic.Int64
 	e.h2cUpstream(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -885,6 +887,7 @@ func TestInspectH2CFlowConnectionLimitAcrossAuthorities(t *testing.T) {
 			}
 		}
 		defer active.Add(-1)
+		arrived <- struct{}{}
 		<-release
 		_, _ = io.WriteString(w, "ok")
 	}))
@@ -892,12 +895,15 @@ func TestInspectH2CFlowConnectionLimitAcrossAuthorities(t *testing.T) {
 	e.broker.names.record(netip.MustParseAddr(l7IP), "two.example.com", time.Hour)
 	f := e.bareFlow("", true)
 	t.Cleanup(f.close)
+	// Before the server closes, which waits for blocked handlers.
+	t.Cleanup(releaseAll)
 	// Force each request onto its own upstream connection by disabling idle reuse and limiting streams.
 	f.h1 = f.newTransport([]string{"http/1.1"}, false)
 	f.h2 = f.h1
 
 	var wg sync.WaitGroup
 	codes := make([]int, maxUpstreamConns+4)
+	finished := make(chan struct{}, len(codes))
 	for i := range codes {
 		wg.Add(1)
 		go func(i int) {
@@ -911,13 +917,26 @@ func TestInspectH2CFlowConnectionLimitAcrossAuthorities(t *testing.T) {
 			req.Host = host
 			f.ServeHTTP(rec, req)
 			codes[i] = rec.Code
+			finished <- struct{}{}
 		}(i)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for active.Load() < maxUpstreamConns && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	// Handlers block until release, so before it only refused requests finish:
+	// wait for the limit to be full and for every other request to be refused,
+	// or a slot freed by an early response could admit a late request.
+	timeout := time.After(10 * time.Second)
+	await := func(ch <-chan struct{}, n int, what string) {
+		for i := range n {
+			select {
+			case <-ch:
+			case <-timeout:
+				releaseAll()
+				t.Fatalf("%d of %d %s before timeout", i, n, what)
+			}
+		}
 	}
-	close(release)
+	await(arrived, maxUpstreamConns, "requests reached the upstream")
+	await(finished, len(codes)-maxUpstreamConns, "requests were refused")
+	releaseAll()
 	wg.Wait()
 	if maxActive.Load() != maxUpstreamConns {
 		t.Fatalf("max concurrent upstream connections = %d, want %d", maxActive.Load(), maxUpstreamConns)

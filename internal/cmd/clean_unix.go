@@ -53,9 +53,10 @@ func describeParts(parts []diskPart) string {
 	for _, p := range parts {
 		switch p.Clean {
 		case cleanImages:
-			s = append(s, fmt.Sprintf("unused images and layers of the image cache (%s in total)", formatBytes(p.Allocated)))
+			// The size is the whole cache: what is unused is known only when cleaning.
+			s = append(s, fmt.Sprintf("unused images and layers (image cache: %s)", formatBytes(p.Allocated)))
 		case cleanRuntime:
-			s = append(s, fmt.Sprintf("unused VM runtimes (%s in total)", formatBytes(p.Allocated)))
+			s = append(s, fmt.Sprintf("unused VM runtimes (runtime cache: %s)", formatBytes(p.Allocated)))
 		default:
 			s = append(s, fmt.Sprintf("%s (%s)", p.Name, formatBytes(p.Allocated)))
 		}

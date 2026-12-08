@@ -309,6 +309,12 @@ func runSessionVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolve
 		}
 		return nil
 	case outcomeDetached:
+		if opts.attach != "" {
+			// Attached by ID, possibly to a jailoc exec --detach session,
+			// which plain jailoc never picks.
+			_, _ = color.New(color.FgCyan).Printf("Detached from session %s; it keeps running. Re-attach with `%s`.\n", id, jailocCommand(ws, "--attach", id, opts.dir))
+			return nil
+		}
 		_, _ = color.New(color.FgCyan).Printf("Detached from session %s; the agent keeps running. Run jailoc in %s to re-attach.\n", id, opts.dir)
 		return nil
 	case outcomeKicked:
