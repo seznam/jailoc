@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -200,6 +201,16 @@ func pruneCacheDirs(cacheDir string, keepPaths []string, unused time.Duration) (
 	if err != nil {
 		return 0, fmt.Errorf("read cache directory %s: %w", cacheDir, err)
 	}
+	// A kept path may reach an entry through a symbolic link, and the cache
+	// directory itself may sit behind one: compare real paths too.
+	realCacheDir, err := filepath.EvalSymlinks(cacheDir)
+	if err != nil {
+		return 0, fmt.Errorf("resolve cache directory %s: %w", cacheDir, err)
+	}
+	keep, err := withRealPaths(keepPaths)
+	if err != nil {
+		return 0, err
+	}
 	cutoff := time.Now().Add(-unused)
 	removed := 0
 	for _, e := range entries {
@@ -208,7 +219,7 @@ func pruneCacheDirs(cacheDir string, keepPaths []string, unused time.Duration) (
 			continue
 		}
 		dir := filepath.Join(cacheDir, name)
-		if pathWithinAny(dir, keepPaths) {
+		if pathWithinAny(dir, keep) || pathWithinAny(filepath.Join(realCacheDir, name), keep) {
 			continue
 		}
 		info, err := e.Info()
@@ -221,6 +232,25 @@ func pruneCacheDirs(cacheDir string, keepPaths []string, unused time.Duration) (
 		removed++
 	}
 	return removed, nil
+}
+
+// withRealPaths returns paths followed by the real path of each that exists.
+func withRealPaths(paths []string) ([]string, error) {
+	out := slices.Clone(paths)
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolve kept path %s: %w", p, err)
+		}
+		out = append(out, resolved)
+	}
+	return out, nil
 }
 
 func pathWithinAny(dir string, paths []string) bool {

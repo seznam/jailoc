@@ -71,9 +71,9 @@ type diskReport struct {
 
 // workspaceParts lists the entries of the workspace state directory stateDir.
 func workspaceParts(stateDir string) ([]diskPart, error) {
-	legacy, err := filepath.Glob(filepath.Join(stateDir, legacyHomeName+"*"))
+	legacy, err := legacyHomes(stateDir)
 	if err != nil {
-		return nil, fmt.Errorf("list archived home directories: %w", err)
+		return nil, err
 	}
 	builder := isolatedBuilderDir(stateDir)
 	return []diskPart{
@@ -85,6 +85,26 @@ func workspaceParts(stateDir string) ([]diskPart, error) {
 		{Name: "archived homes", Clean: cleanLegacyHome, paths: legacy},
 		{Name: "logs", Clean: cleanLogs, paths: append(vmLogs(stateDir), vmLogs(builder)...)},
 	}, nil
+}
+
+// legacyHomes lists the archived home directories legacy-home and
+// legacy-home-<n> in stateDir. It reads the directory rather than globbing so
+// that metacharacters in stateDir cannot select other directories.
+func legacyHomes(stateDir string) ([]string, error) {
+	entries, err := os.ReadDir(stateDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list archived home directories: %w", err)
+	}
+	var paths []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), legacyHomeName) {
+			paths = append(paths, filepath.Join(stateDir, e.Name()))
+		}
+	}
+	return paths, nil
 }
 
 // sharedParts lists the entries of the VM root directory root that the

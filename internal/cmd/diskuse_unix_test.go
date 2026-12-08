@@ -99,3 +99,35 @@ func TestMeasureParts(t *testing.T) {
 		t.Errorf("other = %d, want total %d minus the parts", other.Apparent, total.Apparent)
 	}
 }
+
+func TestLegacyHomes(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	// A glob of "home[1]/legacy-home*" would match in "home1" instead.
+	stateDir := filepath.Join(base, "home[1]")
+	decoy := filepath.Join(base, "home1")
+	for _, dir := range []string{
+		filepath.Join(stateDir, "legacy-home"),
+		filepath.Join(stateDir, "legacy-home-2"),
+		filepath.Join(stateDir, "microvm"),
+		filepath.Join(decoy, "legacy-home"),
+	} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := legacyHomes(stateDir)
+	if err != nil {
+		t.Fatalf("legacyHomes: %v", err)
+	}
+	want := []string{filepath.Join(stateDir, "legacy-home"), filepath.Join(stateDir, "legacy-home-2")}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("legacyHomes = %v, want %v", got, want)
+	}
+
+	got, err = legacyHomes(filepath.Join(base, "missing"))
+	if err != nil || got != nil {
+		t.Fatalf("legacyHomes(missing) = %v, %v, want nil, nil", got, err)
+	}
+}

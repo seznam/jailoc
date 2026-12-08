@@ -248,3 +248,48 @@ func TestPruneCacheDirs(t *testing.T) {
 		}
 	}
 }
+
+func TestPruneCacheDirsFollowsSymlinks(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	cacheDir := filepath.Join(base, "cache")
+	past := time.Now().Add(-8 * 24 * time.Hour)
+	for _, name := range []string{"linked", "through-root", "unused"} {
+		if err := os.MkdirAll(filepath.Join(cacheDir, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cacheDir, name, "runner"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(cacheDir, name), past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The cache directory is reached through a link, a kept runtime through
+	// another link, and a second one by its cacheDir path.
+	cacheLink := filepath.Join(base, "cache-link")
+	runtimeLink := filepath.Join(base, "vm-current")
+	if err := os.Symlink(cacheDir, cacheLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(cacheDir, "linked"), runtimeLink); err != nil {
+		t.Fatal(err)
+	}
+
+	keep := []string{filepath.Join(runtimeLink, "runner"), filepath.Join(cacheDir, "through-root", "runner")}
+	removed, err := PruneCacheDirs(cacheLink, keep)
+	if err != nil {
+		t.Fatalf("PruneCacheDirs: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	for _, name := range []string{"linked", "through-root"} {
+		if _, err := os.Stat(filepath.Join(cacheDir, name)); err != nil {
+			t.Errorf("%s was removed: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, "unused")); !os.IsNotExist(err) {
+		t.Errorf("unused still exists (err %v)", err)
+	}
+}
