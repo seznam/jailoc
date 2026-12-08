@@ -1024,3 +1024,16 @@ func Exec(dir string, extraEnv, args []string) error {
 	}
 	return syscall.Exec(path, args, env) //nolint:gosec // G204: command chosen by the jailoc host
 }
+
+// lookCommand checks that [Exec] finds the program name in dir: a name with
+// a slash relative to dir, any other in PATH.
+func lookCommand(dir, name string) error {
+	file := name
+	if strings.Contains(name, "/") && !filepath.IsAbs(name) {
+		file = filepath.Join(dir, name)
+	}
+	if _, err := exec.LookPath(file); err != nil {
+		return fmt.Errorf("run %s: %w", name, err)
+	}
+	return nil
+}

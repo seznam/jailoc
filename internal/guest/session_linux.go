@@ -82,6 +82,13 @@ func openSession(self string, args []string, stdin io.Reader, stdout io.Writer) 
 		return err
 	}
 	cmd := fs.Args()
+	// The session of jailoc exec --detach runs the command through Exec,
+	// whose failure would end the session only after its ID is reported.
+	if *execSession && len(cmd) > 0 {
+		if err := lookCommand(*dir, cmd[0]); err != nil {
+			return err
+		}
+	}
 	if *id == "" {
 		var argv []string
 		if len(cmd) > 0 {
