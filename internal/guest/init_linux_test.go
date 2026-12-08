@@ -46,3 +46,25 @@ func TestLookCommand(t *testing.T) {
 		})
 	}
 }
+
+// A relative PATH entry resolves from the working directory, which Exec
+// changes to dir only after lookCommand ran: a match there must not reject
+// a command Exec finds elsewhere. Not parallel: it changes the working
+// directory and PATH.
+func TestLookCommandRelativePATH(t *testing.T) {
+	cwd := t.TempDir()
+	if err := os.Mkdir(filepath.Join(cwd, "bin"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	abs := t.TempDir()
+	for _, p := range []string{filepath.Join(cwd, "bin", "tool"), filepath.Join(abs, "tool")} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // G306: executable test program
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(cwd)
+	t.Setenv("PATH", "bin:"+abs)
+	if err := lookCommand(t.TempDir(), "tool"); err != nil {
+		t.Fatalf("lookCommand(tool) = %v, want nil", err)
+	}
+}

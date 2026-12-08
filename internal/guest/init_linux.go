@@ -1028,12 +1028,14 @@ func Exec(dir string, extraEnv, args []string) error {
 // lookCommand checks that [Exec] finds the program name in dir: a name with
 // a slash relative to dir, any other in PATH. The name is not cleaned, so
 // ".." after a symlink or a missing directory resolves as it does in Exec.
+// A match in a relative PATH entry, which Exec resolves from dir and not
+// from here, is left for Exec to judge.
 func lookCommand(dir, name string) error {
 	file := name
 	if dir != "" && strings.Contains(name, "/") && !filepath.IsAbs(name) {
 		file = dir + "/" + name
 	}
-	if _, err := exec.LookPath(file); err != nil {
+	if _, err := exec.LookPath(file); err != nil && !errors.Is(err, exec.ErrDot) {
 		return fmt.Errorf("run %s: %w", name, err)
 	}
 	return nil
