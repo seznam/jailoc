@@ -18,6 +18,7 @@ import (
 	"github.com/tailscale/hujson"
 
 	"github.com/seznam/jailoc/internal/agent"
+	"github.com/seznam/jailoc/internal/config"
 	"github.com/seznam/jailoc/internal/guest"
 	"github.com/seznam/jailoc/internal/vm"
 )
@@ -100,11 +101,15 @@ func agentReferenceSnapshots(h agent.Harness, home string, shares []vm.Share, co
 			c.creds.dirs = append(c.creds.dirs, protected{dir: name, info: info})
 		}
 	}
-	// Git reads its credential store from $XDG_CONFIG_HOME/git when set.
+	// Git reads its credential store from $XDG_CONFIG_HOME/git when set, and
+	// --config or JAILOC_CONFIG can put the jailoc configuration anywhere.
+	files := []string{config.ConfigPath()}
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		store := filepath.Join(xdg, "git", "credentials")
-		if info, err := os.Stat(store); err == nil && info.Mode().IsRegular() { //nolint:gosec // G703: Git credential store
-			c.creds.files = append(c.creds.files, protected{dir: strings.TrimPrefix(displayHome(store, home), "~/"), info: info})
+		files = append(files, filepath.Join(xdg, "git", "credentials"))
+	}
+	for _, p := range files {
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() { //nolint:gosec // G703: Git credential store or jailoc configuration
+			c.creds.files = append(c.creds.files, protected{dir: strings.TrimPrefix(displayHome(p, home), "~/"), info: info})
 		}
 	}
 	for _, r := range h.References {

@@ -847,6 +847,34 @@ func TestAgentReferenceSnapshotsServiceJSON(t *testing.T) {
 	}
 }
 
+// TestAgentReferenceSnapshotsCustomConfig checks that the jailoc
+// configuration that JAILOC_CONFIG names is not copied when the agent
+// configuration names it.
+func TestAgentReferenceSnapshotsCustomConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("JAILOC_CONFIG", filepath.Join(home, "private.toml"))
+	writeHome(t, home, map[string]string{
+		".claude/CLAUDE.md": "@~/private.toml @~/link.md",
+		"private.toml":      "[defaults]\n",
+	})
+	if err := os.Symlink("private.toml", filepath.Join(home, "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := agent.Lookup("claude")
+	var warnings []string
+	refs := agentReferenceSnapshots(h, home, nil, nil, map[string]bool{}, func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	})
+	if len(refs) != 0 {
+		t.Errorf("copied = %+v, want nothing", refs)
+	}
+	for _, name := range []string{"~/private.toml", "~/link.md"} {
+		if !slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, "not copying "+name+",") }) {
+			t.Errorf("warnings = %q, want one about %s", warnings, name)
+		}
+	}
+}
+
 // TestAgentReferenceSnapshotsLinkedConfig checks that a configuration file
 // that is a link is read for references only when the file it leads to is
 // copied too, since the VM otherwise sees a dangling link.
@@ -897,6 +925,32 @@ func TestStageSnapshotsGitFileInAgentConfig(t *testing.T) {
 	}
 	err = stageWorkspaceSnapshots(t, ws)
 	want := "~/.config/opencode/opencode.json:1: the key apiKey has a literal secret value"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("stageSnapshots: %v\nwant %q", err, want)
+	}
+}
+
+// TestStageSnapshotsGitFileBehindJSONLink checks that a file a Git variable
+// names gets the JSON checks of the agent configuration when a link with a
+// JSON name in the agent configuration leads to it.
+func TestStageSnapshotsGitFileBehindJSONLink(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	writeHome(t, home, map[string]string{
+		".gitconfig":                 "[commit]\n\ttemplate = ~/prompts/provider\n",
+		"prompts/provider":           `{"apiKey": "abc123def456ghi"}`,
+		".config/opencode/AGENTS.md": "rules",
+	})
+	if err := os.Symlink("../../prompts/provider", filepath.Join(home, ".config/opencode/opencode.json")); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := workspace.Resolve(&config.Config{Workspaces: map[string]config.Workspace{"w": {Agent: "opencode"}}}, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = stageWorkspaceSnapshots(t, ws)
+	want := "~/prompts/provider:1: the key apiKey has a literal secret value"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("stageSnapshots: %v\nwant %q", err, want)
 	}
