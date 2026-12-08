@@ -130,8 +130,8 @@ Skipped when `desktop.chrome = false`. Images used directly (steps 1 and 3) get 
 
 ### Agent layer (steps 2, 4 and 5)
 
-- The workspace's [coding agent](configuration.md#coding-agents) is installed with `npm install -g` of its pinned package (Antigravity CLI: its checksum-verified GitHub release binary).
-- The base image needs `npm` on `PATH` (Antigravity CLI: `curl`, `tar` and `sha256sum`).
+- The workspace's [coding agent](configuration.md#coding-agents) is installed with `npm install -g` of its pinned package (Antigravity CLI: its checksum-verified GitHub release binary; Freehand: `uv tool install` of its pinned PyPI package).
+- The base image needs `npm` on `PATH` (Antigravity CLI and Freehand: `curl`, `tar` and `sha256sum`).
 
 Skipped with `agents.<agent>.install = false`. Images used directly (steps 1 and 3) get no agent layer and must contain the agent binary.
 
