@@ -392,6 +392,28 @@ func TestAgentInstallRelease(t *testing.T) {
 	}
 }
 
+func TestAgentInstallPyPI(t *testing.T) {
+	t.Parallel()
+
+	h := agent.Harness{
+		Package: "pkg",
+		Version: "2.0.0",
+		PyPI:    &agent.PyPI{Version: "2.0.0", Uploaded: "2026-01-02T03:04:05Z"},
+	}
+	install := " UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy \\\n" +
+		"    uv tool install --python /usr/bin/python3 --compile-bytecode --exclude-newer 2026-01-02T03:04:05Z 'pkg==2.0.0' \\\n" +
+		"    && if [ -n \"$JAILOC_CLEAN_CACHES\" ]; then rm -rf /root/.cache/uv; fi\n"
+	copyUV := "COPY --from=" + uvImage + " /uv /usr/local/bin/uv\n"
+	got := agentInstall(h)
+	if want := copyUV + "RUN --mount=type=cache,target=/root/.cache/uv" + install; got != want {
+		t.Fatalf("agentInstall() =\n%s\nwant\n%s", got, want)
+	}
+	classic := string(forBuilder(build.BuilderV1, []byte(got), map[string]*string{}))
+	if want := copyUV + "RUN" + install; classic != want {
+		t.Fatalf("agentInstall() for the classic builder =\n%s\nwant\n%s", classic, want)
+	}
+}
+
 func TestForBuilder(t *testing.T) {
 	t.Parallel()
 

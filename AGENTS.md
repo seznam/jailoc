@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-`jailoc` — CLI tool that runs coding agents (OpenCode 1/2, Claude Code, GitHub Copilot CLI, OmO, pi, Antigravity CLI; one per workspace) in sandboxed libkrun micro-VMs. Each workspace gets its own VM with virtio-fs directory shares, a host-side userspace network broker that denies private networks, and SSH-based agent sessions.
+`jailoc` — CLI tool that runs coding agents (OpenCode 1/2, Claude Code, GitHub Copilot CLI, OmO, pi, Antigravity CLI, Mistral Vibe; one per workspace) in sandboxed libkrun micro-VMs. Each workspace gets its own VM with virtio-fs directory shares, a host-side userspace network broker that denies private networks, and SSH-based agent sessions.
 
 **Module**: `github.com/seznam/jailoc`
 **Language**: Go 1.26+
@@ -19,7 +19,7 @@ cmd/jailoc-netbroker/       Host-side network broker process, one per workspace 
 cmd/jailoc-listener-broker/ Root-owned listener on 127.0.0.1:443 and [::1]:443 for the HTTPS proxy (embedded via internal/brokerbin, installed by `jailoc proxy install`)
 internal/
   cmd/                       Cobra CLI: root (attach/new/continue sessions) + add, config, down, list, logs, migrate, proxy, reload, restart, sessions, status, up
-  agent/                     Built-in coding agent harnesses (opencode1, opencode2, claude, copilot, omo, pi, agy; opencode = alias of opencode2): npm package or GitHub release binary, session flags, env, persisted dirs, default mounts
+  agent/                     Built-in coding agent harnesses (opencode1, opencode2, claude, copilot, omo, pi, agy, vibe; opencode = alias of opencode2): npm package, GitHub release binary or PyPI package, session flags, env, persisted dirs, default mounts
   config/                    TOML config parsing, validation (rejects v1 settings), mutation (~/.config/jailoc/config.toml), default config content
   workspace/                 Workspace name → resolved paths, allowed hosts/networks, CWD matching
   docker/                    Docker Engine SDK — image resolution/build on the host, v1 volume export for migrate

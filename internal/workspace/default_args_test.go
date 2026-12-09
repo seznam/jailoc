@@ -39,6 +39,7 @@ func TestResolveBuiltinDefaultArgs(t *testing.T) {
 		{"omo cleared", "omo", &[]string{}, []string{"omo", "--extension", agent.PluginDir + "/pi.js"}},
 		{"copilot cleared", "copilot", &[]string{}, []string{"copilot"}},
 		{"agy cleared", "agy", &[]string{}, []string{"agy"}},
+		{"vibe replaced", "vibe", &[]string{"--trust"}, []string{"vibe", "--trust"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

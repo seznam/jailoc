@@ -547,7 +547,7 @@ func TestVMShares(t *testing.T) {
 	}
 
 	// Every harness keeps its state directories on the state disk.
-	for _, name := range []string{"copilot", "agy"} {
+	for _, name := range []string{"copilot", "agy", "vibe"} {
 		ws.Agent, _ = agent.Lookup(name)
 		binds, err = vmGuestData(ws, cacheDir, shares, true)
 		if err != nil {
