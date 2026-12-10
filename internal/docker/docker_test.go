@@ -392,6 +392,36 @@ func TestAgentInstallRelease(t *testing.T) {
 	}
 }
 
+func TestAgentInstallPyPI(t *testing.T) {
+	t.Parallel()
+
+	h := agent.Harness{
+		Binary:  "cli",
+		Version: "1.2.3",
+		PyPI:    &agent.PyPI{Package: "cli-ai", Extras: []string{"a", "b"}, Python: "3.12", Setup: "\"$python\" -m setup"},
+	}
+	want := "RUN --mount=type=cache,target=/root/.cache/uv set -eu; \\\n" +
+		"    case \"$(uname -m)\" in \\\n" +
+		"      x86_64) triple=x86_64-unknown-linux-musl sha=" + uvSHA256["x86_64-unknown-linux-musl"] + " ;; \\\n" +
+		"      aarch64) triple=aarch64-unknown-linux-musl sha=" + uvSHA256["aarch64-unknown-linux-musl"] + " ;; \\\n" +
+		"      *) echo \"unsupported architecture $(uname -m)\" >&2; exit 1 ;; \\\n" +
+		"    esac; \\\n" +
+		"    tmp=$(mktemp -d); \\\n" +
+		"    curl -fsSL -o \"$tmp/uv.tar.gz\" \"https://github.com/astral-sh/uv/releases/download/" + uvVersion + "/uv-${triple}.tar.gz\"; \\\n" +
+		"    echo \"${sha}  $tmp/uv.tar.gz\" | sha256sum -c -; \\\n" +
+		"    tar -xzf \"$tmp/uv.tar.gz\" -C \"$tmp\" --strip-components=1; \\\n" +
+		"    export UV_NO_CONFIG=1 UV_CACHE_DIR=/root/.cache/uv UV_LINK_MODE=copy UV_PYTHON_PREFERENCE=only-managed \\\n" +
+		"      UV_PYTHON_INSTALL_DIR='/opt/cli/python' UV_TOOL_DIR='/opt/cli/tools' UV_TOOL_BIN_DIR=/usr/local/bin; \\\n" +
+		"    \"$tmp/uv\" tool install --python '3.12' 'cli-ai[a,b]==1.2.3'; \\\n" +
+		"    python='/opt/cli/tools/cli-ai/bin/python'; \\\n" +
+		"    \"$python\" -m setup; \\\n" +
+		"    rm -rf \"$tmp\"; \\\n" +
+		"    if [ -n \"$JAILOC_CLEAN_CACHES\" ]; then rm -rf /root/.cache/uv; fi\n"
+	if got := agentInstall(h); got != want {
+		t.Fatalf("agentInstall() =\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestForBuilder(t *testing.T) {
 	t.Parallel()
 

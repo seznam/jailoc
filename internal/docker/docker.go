@@ -595,6 +595,9 @@ func agentInstall(h agent.Harness) string {
 	if h.Release != nil {
 		return releaseInstall(h.Binary, *h.Release)
 	}
+	if h.PyPI != nil {
+		return pypiInstall(h.Binary, h.Version, *h.PyPI)
+	}
 	// npm installs the pinned version without running curl | bash. npm 11 runs
 	// install scripts of global packages only when allowed; harnesses use them
 	// to set up their native binaries. The npm cache lives in a BuildKit cache
@@ -627,6 +630,46 @@ func releaseInstall(binary string, r agent.Release) string {
 
 // unameMachine is the uname -m output of the architectures of a release.
 var unameMachine = map[string]string{"x64": "x86_64", "arm64": "aarch64"}
+
+// uvVersion is the uv release that installs PyPI agents and uvSHA256 are the
+// checksums of its static Linux builds by uv target triple.
+const uvVersion = "0.13.13"
+
+var uvSHA256 = map[string]string{
+	"x86_64-unknown-linux-musl":  "926d1122d4033fc7ff0d710d65430d98fdb2fad1fd527ee7fb78ad244910a271",
+	"aarch64-unknown-linux-musl": "f6eab0649a3544e687ef5ecacac27130054fbbb53251f9bc97302bd10cd95fbe",
+}
+
+// pypiInstall returns the RUN instruction that installs version of p with a
+// checksum-verified uv as a uv tool under /opt/binary, on a Python that uv
+// downloads there and verifies, links its executables into /usr/local/bin
+// and runs p.Setup. Everything belongs to root, so the agent can't replace
+// it, and uv itself is not kept. The uv cache lives in a BuildKit cache
+// mount; see forBuilder for the classic builder.
+func pypiInstall(binary, version string, p agent.PyPI) string {
+	dir := "/opt/" + binary
+	var b strings.Builder
+	b.WriteString("RUN --mount=type=cache,target=/root/.cache/uv set -eu; \\\n    case \"$(uname -m)\" in \\\n")
+	for _, arch := range agent.ReleaseArchs {
+		triple := unameMachine[arch] + "-unknown-linux-musl"
+		fmt.Fprintf(&b, "      %s) triple=%s sha=%s ;; \\\n", unameMachine[arch], triple, uvSHA256[triple])
+	}
+	b.WriteString("      *) echo \"unsupported architecture $(uname -m)\" >&2; exit 1 ;; \\\n" +
+		"    esac; \\\n" +
+		"    tmp=$(mktemp -d); \\\n")
+	fmt.Fprintf(&b, "    curl -fsSL -o \"$tmp/uv.tar.gz\" \"https://github.com/astral-sh/uv/releases/download/%s/uv-${triple}.tar.gz\"; \\\n", uvVersion)
+	b.WriteString("    echo \"${sha}  $tmp/uv.tar.gz\" | sha256sum -c -; \\\n" +
+		"    tar -xzf \"$tmp/uv.tar.gz\" -C \"$tmp\" --strip-components=1; \\\n")
+	fmt.Fprintf(&b, "    export UV_NO_CONFIG=1 UV_CACHE_DIR=/root/.cache/uv UV_LINK_MODE=copy UV_PYTHON_PREFERENCE=only-managed \\\n"+
+		"      UV_PYTHON_INSTALL_DIR='%[1]s/python' UV_TOOL_DIR='%[1]s/tools' UV_TOOL_BIN_DIR=/usr/local/bin; \\\n", dir)
+	fmt.Fprintf(&b, "    \"$tmp/uv\" tool install --python '%s' '%s'; \\\n", p.Python, p.Requirement(version))
+	if p.Setup != "" {
+		fmt.Fprintf(&b, "    python='%s/tools/%s/bin/python'; \\\n    %s; \\\n", dir, p.Package, p.Setup)
+	}
+	fmt.Fprintf(&b, "    rm -rf \"$tmp\"; \\\n"+
+		"    if [ -n \"$%s\" ]; then rm -rf /root/.cache/uv; fi\n", cleanCachesArg)
+	return b.String()
+}
 
 // injectBaseArg inserts "ARG BASE\n" after any leading parser directives (# syntax=...,
 // # escape=..., # check=...) so that ${BASE} is substitutable in FROM instructions without

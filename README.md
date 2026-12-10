@@ -9,7 +9,7 @@
 [![Go Version](https://img.shields.io/github/go-mod/go-version/seznam/jailoc)](go.mod)
 [![License](https://img.shields.io/github/license/seznam/jailoc)](LICENSE)
 
-Give your coding agent its own computer, not your whole host. jailoc runs OpenCode, Claude Code, GitHub Copilot CLI, OmO, pi or Antigravity CLI in a libkrun micro-VM per workspace, with only the directories you share and only the network your rules allow.
+Give your coding agent its own computer, not your whole host. jailoc runs OpenCode, Claude Code, GitHub Copilot CLI, OmO, pi, Antigravity CLI or Freehand in a libkrun micro-VM per workspace, with only the directories you share and only the network your rules allow.
 
 📖 **[Full documentation](https://seznam.github.io/jailoc/)**
 
