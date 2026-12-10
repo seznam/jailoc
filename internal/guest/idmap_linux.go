@@ -95,28 +95,38 @@ func switchRoot(dir string) error {
 	return nil
 }
 
-// mountShare mounts a virtio-fs share at target, idmapped when m is set.
-func (m *idmapper) mountShare(tag, target string, readOnly bool) error {
+// mountShare mounts the virtio-fs share s at its guest path, idmapped when m
+// is set.
+func (m *idmapper) mountShare(s Share) error {
 	if m == nil {
 		flags := uintptr(syscall.MS_NOSUID | syscall.MS_NODEV)
-		if readOnly {
+		if s.ReadOnly {
 			flags |= syscall.MS_RDONLY
 		}
-		return syscall.Mount(tag, target, "virtiofs", flags, "")
+		data := ""
+		if s.DAX {
+			data = "dax=always"
+		}
+		return syscall.Mount(s.Tag, s.GuestPath, "virtiofs", flags, data)
 	}
 	fs, err := unix.Fsopen("virtiofs", unix.FSOPEN_CLOEXEC)
 	if err != nil {
 		return fmt.Errorf("open virtiofs: %w", err)
 	}
 	defer func() { _ = unix.Close(fs) }()
-	if err := unix.FsconfigSetString(fs, "source", tag); err != nil {
+	if err := unix.FsconfigSetString(fs, "source", s.Tag); err != nil {
 		return fmt.Errorf("set source: %w", err)
+	}
+	if s.DAX {
+		if err := unix.FsconfigSetString(fs, "dax", "always"); err != nil {
+			return fmt.Errorf("set dax: %w", err)
+		}
 	}
 	if err := unix.FsconfigCreate(fs); err != nil {
 		return fmt.Errorf("create superblock: %w", err)
 	}
 	attrs := unix.MOUNT_ATTR_NOSUID | unix.MOUNT_ATTR_NODEV
-	if readOnly {
+	if s.ReadOnly {
 		attrs |= unix.MOUNT_ATTR_RDONLY
 	}
 	mnt, err := unix.Fsmount(fs, unix.FSMOUNT_CLOEXEC, attrs)
@@ -140,7 +150,7 @@ func (m *idmapper) mountShare(tag, target string, readOnly bool) error {
 	if err2 != nil {
 		return fmt.Errorf("set idmapping: %w", err2)
 	}
-	if err := unix.MoveMount(mnt, "", unix.AT_FDCWD, target, unix.MOVE_MOUNT_F_EMPTY_PATH); err != nil {
+	if err := unix.MoveMount(mnt, "", unix.AT_FDCWD, s.GuestPath, unix.MOVE_MOUNT_F_EMPTY_PATH); err != nil {
 		return fmt.Errorf("attach: %w", err)
 	}
 	return nil

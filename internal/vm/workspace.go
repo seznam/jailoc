@@ -28,6 +28,7 @@ const (
 	internalTag    = "jailocint"
 	internalROTag  = "jailocro"
 	rootTag        = "jailocroot"
+	framesTag      = "jailocframes"
 )
 
 type fileContent struct {
@@ -108,6 +109,12 @@ func prepareGuest(spec Spec, layers []string) (map[string]fileContent, error) {
 	cfg.Shares = append(cfg.Shares,
 		guest.Share{Tag: internalTag, GuestPath: guest.HostDir},
 		guest.Share{Tag: internalROTag, GuestPath: guest.ReadOnlyHostDir, ReadOnly: true})
+	if desktopFrames(spec) {
+		if err := os.MkdirAll(DesktopFramesDir(spec.StateDir), 0o700); err != nil {
+			return nil, fmt.Errorf("create desktop frames dir: %w", err)
+		}
+		cfg.Shares = append(cfg.Shares, guest.Share{Tag: framesTag, GuestPath: guest.DesktopFramesDir, DAX: true})
+	}
 	if spec.StateDisk || spec.CacheDisk {
 		stateDev, cacheDev := workspaceDiskDevices(spec)
 		if spec.StateDisk {
@@ -149,27 +156,37 @@ const simplifiedOwnership = runtime.GOOS == "darwin"
 var virtioIRQs = map[string]int{"amd64": 19, "arm64": 128}
 
 // fixedDevices counts the virtio devices of a workspace VM besides its
-// shares and optional disks (Docker data, tmp): balloon, rng, console,
-// network, root filesystem, root image share, internal share and internal
-// read-only share.
+// shares and optional devices (Docker data, tmp, state and cache disks,
+// desktop frames share): balloon, rng, console, network, root filesystem,
+// root image share, internal share and internal read-only share.
 const fixedDevices = 8
+
+// framesDAXWindow is the size of the DAX window of the desktop frames share,
+// room for several 4K BGRA frames.
+const framesDAXWindow = 256 << 20
 
 // MaxShares returns how many shares a workspace VM on this host boots with.
 // Beyond it libkrun runs out of interrupt lines for the devices; the Docker
 // data disk and the tmp disk (docker, diskTmp) each take one of them, and so
-// does every true value of extraDisks (state disk, cache disk).
-func MaxShares(docker, diskTmp bool, extraDisks ...bool) int {
-	return maxShares(runtime.GOARCH, docker, diskTmp, extraDisks...)
+// does every true value of extraDevices (state disk, cache disk, desktop
+// frames share).
+func MaxShares(docker, diskTmp bool, extraDevices ...bool) int {
+	return maxShares(runtime.GOARCH, docker, diskTmp, extraDevices...)
 }
 
 // SpecMaxShares returns how many shares the workspace VM described by spec
-// has room for: MaxShares less one per disk it attaches (workspaceDisks). A
-// running VM keeps that limit until it restarts.
+// has room for: MaxShares less one per disk it attaches (workspaceDisks) and
+// one for the desktop frames share. A running VM keeps that limit until it
+// restarts.
 func SpecMaxShares(spec Spec) int {
-	return maxShares(runtime.GOARCH, spec.Docker, tmpOnDisk(spec), spec.StateDisk, spec.CacheDisk)
+	return maxShares(runtime.GOARCH, spec.Docker, tmpOnDisk(spec), spec.StateDisk, spec.CacheDisk, desktopFrames(spec))
 }
 
-func maxShares(arch string, docker, diskTmp bool, extraDisks ...bool) int {
+// desktopFrames reports whether the VM described by spec gets the desktop
+// frames share.
+func desktopFrames(spec Spec) bool { return spec.DesktopFrames }
+
+func maxShares(arch string, docker, diskTmp bool, extraDevices ...bool) int {
 	n := virtioIRQs[arch] - fixedDevices
 	if docker {
 		n--
@@ -177,7 +194,7 @@ func maxShares(arch string, docker, diskTmp bool, extraDisks ...bool) int {
 	if diskTmp {
 		n--
 	}
-	for _, extra := range extraDisks {
+	for _, extra := range extraDevices {
 		if extra {
 			n--
 		}
@@ -190,13 +207,16 @@ func maxShares(arch string, docker, diskTmp bool, extraDisks ...bool) int {
 // images, is shared read-only, and the guest assembles its root as an
 // overlay of them; env is the image's environment.
 func workspaceOptions(spec Spec, files map[string]fileContent, imageDir string, env []string, redactor *consoleRedactor) []microvm.Option {
-	mounts := make([]microvm.VirtioFSMount, 0, len(spec.Shares)+2)
+	mounts := make([]microvm.VirtioFSMount, 0, len(spec.Shares)+3)
 	for i, s := range spec.Shares {
 		mounts = append(mounts, microvm.VirtioFSMount{Tag: shareTag(i), HostPath: s.HostPath, ReadOnly: s.ReadOnly, SimplifiedOwnership: simplifiedOwnership})
 	}
 	mounts = append(mounts,
 		microvm.VirtioFSMount{Tag: internalTag, HostPath: GuestDataDir(spec.StateDir), SimplifiedOwnership: simplifiedOwnership},
 		microvm.VirtioFSMount{Tag: internalROTag, HostPath: GuestReadOnlyDir(spec.StateDir), ReadOnly: true, SimplifiedOwnership: simplifiedOwnership})
+	if desktopFrames(spec) {
+		mounts = append(mounts, microvm.VirtioFSMount{Tag: framesTag, HostPath: DesktopFramesDir(spec.StateDir), SimplifiedOwnership: simplifiedOwnership, DAXWindowSize: framesDAXWindow})
+	}
 	opts := commonOptions(spec, redactor)
 	if disks := workspaceDisks(spec); len(disks) > 0 {
 		// In attach order: the Docker disk is /dev/vda (guest.DockerDisk),

@@ -1,0 +1,220 @@
+From a574401d17182bbb3a0ece192a228d33960980dd Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Josef=20Kol=C3=A1=C5=99?= <josef.kolar@firma.seznam.cz>
+Date: Wed, 2 Dec 2026 12:47:19 +0100
+Subject: [PATCH] virtio/fs/macos: map read-only DAX windows HVF accepts
+
+HVF refuses to map a MAP_SHARED mapping of a file opened O_RDONLY into the
+guest, whatever permissions are requested (hv_vm_map returns 0xfae94001 on
+macOS 27 for R, RX, RW and RWX). setupmapping backed every DAX window the
+guest requested without SetupmappingFlags::WRITE that way, so add_mapping
+failed with "Error adding memory map: MemoryMap" and the guest got EIO on
+its first read fault in a DAX file. A MAP_PRIVATE mapping does map, but
+stops seeing later writes to the file.
+
+Open the file O_RDWR for read-only windows too and keep them read-only in
+the guest: GpuAddMapping now carries whether the window is writable, and
+read-only windows are mapped with HV_MEMORY_READ | HV_MEMORY_EXEC. Files
+the host may not write fall back to a private mapping. Guest RAM and
+virtio-gpu blobs keep read, write and execute access.
+---
+ .../src/virtio/fs/macos/passthrough.rs        | 35 ++++++++++++++-----
+ src/devices/src/virtio/gpu/virtio_gpu.rs      |  1 +
+ src/hvf/src/lib.rs                            | 11 +++++-
+ src/utils/src/worker_message.rs               |  4 ++-
+ src/vmm/src/lib.rs                            |  3 +-
+ src/vmm/src/macos/vstate.rs                   |  8 +++--
+ src/vmm/src/worker.rs                         |  2 +-
+ 7 files changed, 50 insertions(+), 14 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/macos/passthrough.rs b/src/devices/src/virtio/fs/macos/passthrough.rs
+index 40c3a276..05b418ce 100644
+--- a/src/devices/src/virtio/fs/macos/passthrough.rs
++++ b/src/devices/src/virtio/fs/macos/passthrough.rs
+@@ -2726,13 +2726,9 @@ impl FileSystem for PassthroughFs {
+             return Err(linux_error(io::Error::from_raw_os_error(libc::ENOSYS)));
+         }
+ 
+-        let open_flags = if (flags & fuse::SetupmappingFlags::WRITE.bits()) != 0 {
+-            libc::O_RDWR
+-        } else {
+-            libc::O_RDONLY
+-        };
++        let writable = (flags & fuse::SetupmappingFlags::WRITE.bits()) != 0;
+ 
+-        let prot_flags = if (flags & fuse::SetupmappingFlags::WRITE.bits()) != 0 {
++        let prot_flags = if writable {
+             libc::PROT_READ | libc::PROT_WRITE
+         } else {
+             libc::PROT_READ
+@@ -2746,7 +2742,29 @@ impl FileSystem for PassthroughFs {
+ 
+         debug!("setupmapping: ino {inode:?} guest_addr={guest_addr:x} len={len}");
+ 
+-        let file = self.open_inode(inode, open_flags)?;
++        // HVF maps no MAP_SHARED mapping of a file opened O_RDONLY into the
++        // guest, whatever permissions are asked for. A read-only window
++        // therefore opens the file O_RDWR as well and is kept read-only by
++        // mapping it into the guest without write access. A file the host
++        // may not write falls back to a private mapping: HVF maps it, but it
++        // does not see later changes to the file.
++        let (file, map_flags) = if writable {
++            (self.open_inode(inode, libc::O_RDWR)?, libc::MAP_SHARED)
++        } else {
++            match self.open_inode(inode, libc::O_RDWR) {
++                Ok(file) => (file, libc::MAP_SHARED),
++                Err(e)
++                    if matches!(
++                        e.raw_os_error(),
++                        Some(libc::EACCES) | Some(libc::EPERM) | Some(libc::EROFS)
++                    ) =>
++                {
++                    debug!("setupmapping: ino {inode:?} is read-only on the host, mapping it privately");
++                    (self.open_inode(inode, libc::O_RDONLY)?, libc::MAP_PRIVATE)
++                }
++                Err(e) => return Err(e),
++            }
++        };
+         let fd = file.as_raw_fd();
+ 
+         let host_addr = unsafe {
+@@ -2754,7 +2772,7 @@ impl FileSystem for PassthroughFs {
+                 null_mut(),
+                 len as usize,
+                 prot_flags,
+-                libc::MAP_SHARED,
++                map_flags,
+                 fd,
+                 foffset as libc::off_t,
+             )
+@@ -2774,6 +2792,7 @@ impl FileSystem for PassthroughFs {
+                 host_addr as u64,
+                 guest_addr,
+                 len,
++                writable,
+             ))
+             .unwrap();
+         if !reply_receiver.recv().unwrap() {
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index e06444d7..d47f62f1 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -943,6 +943,7 @@ impl VirtioGpu {
+                         map_ptr,
+                         guest_addr,
+                         resource.size,
++                        true,
+                     ))
+                     .unwrap();
+                 if !reply_receiver.recv().unwrap() {
+diff --git a/src/hvf/src/lib.rs b/src/hvf/src/lib.rs
+index b2d6d0d0..2d1a33bb 100644
+--- a/src/hvf/src/lib.rs
++++ b/src/hvf/src/lib.rs
+@@ -306,18 +306,27 @@ impl HvfVm {
+         }
+     }
+ 
++    /// Maps host memory into the guest. A read-only host mapping (for example
++    /// a MAP_SHARED mapping of a file opened O_RDONLY) has no write access in
++    /// its maximum protection, and HVF refuses to grant the guest more than
++    /// that, so such memory must be mapped with `writable` set to false.
+     pub fn map_memory(
+         &self,
+         host_start_addr: u64,
+         guest_start_addr: u64,
+         size: u64,
++        writable: bool,
+     ) -> Result<(), Error> {
++        let mut flags = HV_MEMORY_READ | HV_MEMORY_EXEC;
++        if writable {
++            flags |= HV_MEMORY_WRITE;
++        }
+         let ret = unsafe {
+             hv_vm_map(
+                 host_start_addr as *mut core::ffi::c_void,
+                 guest_start_addr,
+                 size.try_into().unwrap(),
+-                (HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC).into(),
++                flags.into(),
+             )
+         };
+         if ret != HV_SUCCESS {
+diff --git a/src/utils/src/worker_message.rs b/src/utils/src/worker_message.rs
+index 50a4fcf9..7fb1a892 100644
+--- a/src/utils/src/worker_message.rs
++++ b/src/utils/src/worker_message.rs
+@@ -14,8 +14,10 @@ pub enum WorkerMessage {
+     ),
+     #[cfg(target_arch = "x86_64")]
+     IrqLine(crossbeam_channel::Sender<bool>, u32, bool),
++    /// Map host memory into the guest: reply sender, host address, guest
++    /// address, length, and whether the guest may write to the mapping.
+     #[cfg(target_os = "macos")]
+-    GpuAddMapping(crossbeam_channel::Sender<bool>, u64, u64, u64),
++    GpuAddMapping(crossbeam_channel::Sender<bool>, u64, u64, u64, bool),
+     #[cfg(target_os = "macos")]
+     GpuRemoveMapping(crossbeam_channel::Sender<bool>, u64, u64),
+     ConvertMemory(crossbeam_channel::Sender<bool>, MemoryProperties),
+diff --git a/src/vmm/src/lib.rs b/src/vmm/src/lib.rs
+index 0f0f8c25..7616785d 100644
+--- a/src/vmm/src/lib.rs
++++ b/src/vmm/src/lib.rs
+@@ -385,9 +385,10 @@ impl Vmm {
+         host_addr: u64,
+         guest_addr: u64,
+         len: u64,
++        writable: bool,
+     ) {
+         self.vm
+-            .add_mapping(reply_sender, host_addr, guest_addr, len);
++            .add_mapping(reply_sender, host_addr, guest_addr, len, writable);
+     }
+ 
+     #[cfg(target_os = "macos")]
+diff --git a/src/vmm/src/macos/vstate.rs b/src/vmm/src/macos/vstate.rs
+index ccafa1c7..8212788b 100644
+--- a/src/vmm/src/macos/vstate.rs
++++ b/src/vmm/src/macos/vstate.rs
+@@ -123,6 +123,7 @@ impl Vm {
+                     host_addr as u64,
+                     region.start_addr().raw_value(),
+                     region.len(),
++                    true,
+                 )
+                 .map_err(Error::SetUserMemoryRegion)?;
+         }
+@@ -136,13 +137,16 @@ impl Vm {
+         host_addr: u64,
+         guest_addr: u64,
+         len: u64,
++        writable: bool,
+     ) {
+-        debug!("add_mapping: host_addr={host_addr:x}, guest_addr={guest_addr:x}, len={len}");
++        debug!(
++            "add_mapping: host_addr={host_addr:x}, guest_addr={guest_addr:x}, len={len}, writable={writable}"
++        );
+         if let Err(e) = self.hvf_vm.unmap_memory(guest_addr, len) {
+             error!("Error removing memory map: {e:?}");
+         }
+ 
+-        if let Err(e) = self.hvf_vm.map_memory(host_addr, guest_addr, len) {
++        if let Err(e) = self.hvf_vm.map_memory(host_addr, guest_addr, len, writable) {
+             error!("Error adding memory map: {e:?}");
+             reply_sender.send(false).unwrap();
+         } else {
+diff --git a/src/vmm/src/worker.rs b/src/vmm/src/worker.rs
+index 50cbbe77..2dcb2c57 100644
+--- a/src/vmm/src/worker.rs
++++ b/src/vmm/src/worker.rs
+@@ -38,7 +38,7 @@ impl super::Vmm {
+     fn match_worker_message(&self, msg: WorkerMessage) {
+         match msg {
+             #[cfg(target_os = "macos")]
+-            WorkerMessage::GpuAddMapping(s, h, g, l) => self.add_mapping(s, h, g, l),
++            WorkerMessage::GpuAddMapping(s, h, g, l, w) => self.add_mapping(s, h, g, l, w),
+             #[cfg(target_os = "macos")]
+             WorkerMessage::GpuRemoveMapping(s, g, l) => self.remove_mapping(s, g, l),
+             #[cfg(target_arch = "x86_64")]
+-- 
+2.53.0
+

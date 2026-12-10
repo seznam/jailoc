@@ -15,11 +15,20 @@
 #         that reaches the end of a raw disk punches a hole instead of
 #         truncating the image file (libkrun 1.19.8, 05898284; changes
 #         only Cargo.toml and Cargo.lock).
-# Drop 0001 once go-microvm pins a libkrun release that contains it, and 0004
-# once it pins 1.19.8 or later. The IRQ patches touch only x86_64 code (on
-# aarch64 they apply and change nothing); 0003 touches only the macOS source,
-# which the Linux build ignores. 0004 adds crates that the builder image has
-# not cached, so cargo downloads them during the build.
+#   0005  end the VMM worker thread once its channel is closed instead of
+#         spinning on recv() errors (libkrun 1.19.8, e2ad81d1); needed by 0006.
+#   0006  start the VMM worker thread on macOS without a GPU, so virtio-fs
+#         DAX mappings get a reply instead of hanging the guest (libkrun
+#         1.19.8, 7519abbc).
+#   0007  back read-only virtio-fs DAX windows with a file opened O_RDWR
+#         and map them into HVF without write access; HVF maps no shared
+#         mapping of an O_RDONLY file, so the guest got EIO on its first
+#         read fault in a DAX file (not upstream).
+# Drop 0001 once go-microvm pins a libkrun release that contains it, and
+# 0004-0006 once it pins 1.19.8 or later. The IRQ patches touch only x86_64
+# code (on aarch64 they apply and change nothing); 0003, 0006 and 0007 touch
+# only macOS code, which the Linux build ignores. 0004 adds crates that the
+# builder image has not cached, so cargo downloads them during the build.
 # The patches are applied to the source tree inside the builder image,
 # which has the matching toolchain, and the result replaces libkrun.so.1.
 #
