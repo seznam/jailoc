@@ -66,7 +66,7 @@ The listener broker has to be installed to serve the default 80 and 443: only a 
 
 `jailoc up` and `jailoc restart` automatically start or update the background HTTPS proxy when a workspace has `proxy` routes, `jailoc reload` applies route changes, and `jailoc down` drops the workspace's routes (stopping the proxy when no proxy workspaces remain). `jailoc status` shows the running proxy and its route URLs.
 
-- jailoc creates a local CA in `~/.local/share/jailoc/proxy` and reuses it: a root certificate (`ca.crt`, the one you trust) and an intermediate that signs a leaf certificate (`cert.crt`) covering `<workspace>.jailoc.local` and `*.<workspace>.jailoc.local` for every proxy workspace. It issues a new leaf when a workspace is added or the leaf is close to expiry. There is no option to supply your own certificate.
+- jailoc creates a local CA in `~/.local/share/jailoc/proxy` and reuses it: a root certificate (`ca.crt`, the one you trust) and an intermediate that signs a leaf certificate (`cert.crt`) covering `<workspace>.jailoc.local` and `*.<workspace>.jailoc.local` for every proxy workspace. The keys are ECDSA P-384. It issues a new leaf when a workspace is added or the leaf is close to expiry. There is no option to supply your own certificate.
 - The root and the intermediate both carry a critical name constraint: they can only vouch for names under `jailoc.local` and no IP addresses.
 - With the [listener broker](#install-the-host-setup) installed, the proxy serves the broker's `http_port` and `https_port` (80 and 443 by default); the broker, which runs as root, owns the reserved ports and hands connections to the proxy over a Unix socket. Without it, the proxy runs standalone and binds `127.0.0.1` on the same `http_port` (plain-HTTP redirect) and `https_port` (HTTPS) itself, so the ports must be ones your user can bind; see [Set up the host manually](#set-up-the-host-manually). `jailoc proxy --listen` overrides only the HTTPS bind address. `jailoc proxy status` shows the proxy, and `jailoc proxy stop` stops it.
 - The proxy also runs a DNS responder on `127.0.0.1:<dns_port>` (5399 by default), as your user. It answers `jailoc.local` and every name below it with loopback addresses, whichever workspaces run, and nothing else. The resolver setup of `jailoc proxy install` sends only `jailoc.local` queries to it, so those names resolve while the background proxy runs, which is while proxy workspaces run. See [Name resolution](#name-resolution).
@@ -138,6 +138,20 @@ Once the broker is installed, `jailoc up`, `jailoc restart` and `jailoc proxy` a
 !!! warning "NSS databases need `certutil`"
 
     jailoc adds the CA to the NSS databases with `certutil` from your NSS tools package (`libnss3-tools` on Debian and Ubuntu, `nss-tools` on Fedora and RHEL). Without `certutil`, the system store is still trusted, but Firefox and Chrome on Linux are not. Install `certutil` and run `jailoc proxy install` again, or import the certificate by hand: in Firefox, open Settings, Privacy & Security, View Certificates, Authorities, import `~/.local/share/jailoc/proxy/ca.crt` and trust it for websites.
+
+#### Rotate the proxy CA
+
+If `jailoc proxy status` reports a legacy P-256 CA, rotate it **before March 15, 2027**. Chrome's [announced change](https://blog.google/security/keeping-https-connections-safe-in-chrome/) concerns publicly trusted CAs. It's unclear whether it also applies to locally installed roots.
+
+If you used `jailoc proxy install`, run it again. After confirmation, jailoc replaces the old root in the stores it managed and restarts the attached background proxy. `jailoc up` and `jailoc proxy` keep the existing CA.
+
+For a [manual setup](#set-up-the-host-manually), stop the proxy and use only the trust store commands in [Clean up](#clean-up) to remove the old root from each store where you trusted it. On macOS you need the old `ca.crt` for this step. Then remove only the root file, keeping `install.json`:
+
+```bash
+rm ~/.local/share/jailoc/proxy/ca.crt
+```
+
+Start the proxy to generate the new CA, then repeat the manual trust steps for the new `ca.crt`.
 
 #### Name resolution
 
@@ -311,6 +325,7 @@ Also remove the CA from Firefox's certificate manager when you imported it by ha
 | Symptom | Check |
 |---------|-------|
 | Certificate warning | The CA isn't trusted by this browser; run `jailoc proxy status`, then `jailoc proxy install` again. Firefox without `certutil` needs the manual import under [Install the host setup](#install-the-host-setup). |
+| `jailoc proxy status` warns about the CA key type | The CA doesn't use P-384 keys. Rotate it as described in [Rotate the proxy CA](#rotate-the-proxy-ca). |
 | Name doesn't resolve | `jailoc proxy status` shows the resolution mode. In resolver mode, check that the background proxy runs (`jailoc proxy status`) and that `dns_port` matches the resolver file or link; after a change, run `jailoc proxy install` again. In `/etc/hosts` mode, it lists missing entries; run `jailoc proxy install` again after you add a workspace or a proxy route. Secure DNS in the browser can bypass the system resolver and `/etc/hosts`. |
 | Warning that the DNS responder port is in use | Another process holds `dns_port`. The proxy keeps serving HTTP and HTTPS, but resolver-mode names don't resolve. Free the port or set another `dns_port`, run `jailoc proxy install` again and restart the proxy. |
 | Connection refused on `https_port` or `http_port` | The listener broker isn't running or the proxy isn't attached to it; check `jailoc proxy status`. For a manual setup, the proxy isn't running. |

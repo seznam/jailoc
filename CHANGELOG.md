@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Notes
+
+* **Proxy users:** If `jailoc proxy status` reports a legacy P-256 CA, rerun `jailoc proxy install` or [rotate and trust the new root manually](https://seznam.github.io/jailoc/how-to/proxy-routes/#rotate-the-proxy-ca) before March 15, 2027. Proxy and inspection certificates now use ECDSA P-384. `jailoc up` rotates the workspace inspection CA automatically.
+
 ## [2.13.0](https://github.com/seznam/jailoc/compare/v2.12.0...v2.13.0) (2026-12-08)
 
 
