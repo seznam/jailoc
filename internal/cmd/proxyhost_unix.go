@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // G505: macOS `security delete-certificate -Z` identifies certificates by their SHA-1
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -772,7 +773,10 @@ type proxyInstallInputs struct {
 	caPath   string
 	caSHA256 string
 	rootPEM  []byte
-	cfg      *config.Config
+	// legacy reports a proxy CA with P-256 keys, which the install replaces
+	// after confirmation.
+	legacy bool
+	cfg    *config.Config
 }
 
 // proxyInstallOutcome is what the locked part of an install leaves for the
@@ -782,8 +786,11 @@ type proxyInstallOutcome struct {
 	installed bool
 	trustErr  error
 	// restart is the background proxy running in listener broker mode before
-	// the broker service was restarted; it must attach again.
+	// the broker service was restarted or the proxy CA was replaced; it must
+	// start again.
 	restart *proxyState
+	// rotated is true when the install replaced the proxy CA.
+	rotated bool
 }
 
 func runProxyInstall(cmd *cobra.Command, yes bool) error {
@@ -807,7 +814,7 @@ func runProxyInstall(cmd *cobra.Command, yes bool) error {
 		return err
 	}
 	caSHA256, _ := caFingerprints(root.Raw)
-	in := proxyInstallInputs{home: home, caPath: caPath, caSHA256: caSHA256, rootPEM: rootPEM, cfg: cfg}
+	in := proxyInstallInputs{home: home, caPath: caPath, caSHA256: caSHA256, rootPEM: rootPEM, legacy: isLegacyProxyRoot(root), cfg: cfg}
 
 	var res proxyInstallOutcome
 	if err := withProxyHostLock(func() error {
@@ -837,6 +844,8 @@ func runProxyInstall(cmd *cobra.Command, yes bool) error {
 		if res.restart != nil {
 			if err := d.restartProxy(ctx, slices.Sorted(maps.Keys(res.restart.Workspaces)), out); err != nil {
 				_, _ = color.New(color.FgYellow).Fprintf(errw, "WARNING: could not attach the background proxy to the restarted listener broker (%v); run `jailoc proxy stop`, then start a workspace again\n", err)
+			} else if res.rotated {
+				_, _ = fmt.Fprintln(out, "Restarted the background proxy with the new proxy CA.")
 			} else {
 				_, _ = fmt.Fprintln(out, "Attached the background proxy to the restarted listener broker.")
 			}
@@ -856,6 +865,20 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 	prev, err := proxyhost.ReadInstallState(statePath)
 	if err != nil {
 		return proxyInstallOutcome{}, err
+	}
+	// A legacy CA is replaced by one with P-384 keys once the user confirms.
+	// Until then the new CA exists only in memory, and everything below plans
+	// with it.
+	legacyRootPEM := in.rootPEM
+	var next *proxyCA
+	if in.legacy {
+		ca, err := newProxyCA(proxyKeyCurve(), time.Now())
+		if err != nil {
+			return proxyInstallOutcome{}, err
+		}
+		next = &ca
+		in.rootPEM = ca.rootPEM
+		in.caSHA256, _ = caFingerprints(ca.root.Raw)
 	}
 	desired, err := desiredProxyHostNames(in.cfg)
 	if err != nil {
@@ -1007,13 +1030,16 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 	// The restart attaches the proxy to the new broker with the current
 	// configuration: a proxy that serves another one would be replaced by
 	// one that serves different routes.
-	if needService {
+	if needService || next != nil {
 		if _, err := restartableBrokerProxy(d); err != nil {
 			return proxyInstallOutcome{}, err
 		}
 	}
 
 	summary := proxyInstallSummary(d, in.home, helperPath, unitPath, ports, needService, hostsChanged, len(desired), plan, sysCA, nssDBs, certutilErr == nil, res)
+	if next != nil {
+		summary += "\nAs you, jailoc will replace the legacy P-256 proxy CA with a new P-384 one, remove the old one from the stores where install trusted it, and restart the background proxy."
+	}
 	p := d.prompt(yes)
 	ok, err := p.confirm(ctx, "Install host support for jailoc proxy?", summary, true)
 	if err != nil {
@@ -1025,9 +1051,14 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 	}
 
 	var restart *proxyState
-	if needService {
+	if needService || next != nil {
 		// The proxy may have changed while the user was confirming.
 		if restart, err = restartableBrokerProxy(d); err != nil {
+			return proxyInstallOutcome{}, err
+		}
+	}
+	if next != nil {
+		if err := replaceProxyCA(proxyCADir(), legacyRootPEM, *next); err != nil {
 			return proxyInstallOutcome{}, err
 		}
 	}
@@ -1139,7 +1170,7 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 	if err := proxyhost.WriteInstallState(statePath, state); err != nil {
 		return proxyInstallOutcome{}, errors.Join(trustErr, err)
 	}
-	return proxyInstallOutcome{installed: true, trustErr: trustErr, restart: restart}, nil
+	return proxyInstallOutcome{installed: true, trustErr: trustErr, restart: restart, rotated: next != nil}, nil
 }
 
 // restartableBrokerProxy returns the background proxy that is attached to the
@@ -1971,6 +2002,17 @@ func proxyCAStatus(d proxyHostDeps, home string) string {
 	if n := len(slices.DeleteFunc(slices.Clone(st.NSSDatabases), func(db string) bool { return !d.dirExists(db) })); n > 0 {
 		recorded = append(recorded, fmt.Sprintf("%d NSS database(s)", n))
 	}
+	status := proxyCATrustStatus(short, st, root, verified, recorded)
+	if isLegacyProxyRoot(root) {
+		status += fmt.Sprintf("; legacy P-256 CA, rotate before %s: run `jailoc proxy install` or, for manual setups, stop the proxy, untrust the old root, remove %s by hand, restart the proxy and trust the new P-384 root",
+			proxyLegacyCADeadline, short)
+	}
+	return status
+}
+
+// proxyCATrustStatus describes where the proxy CA root is trusted. verified
+// and recorded are the locations of the two kinds.
+func proxyCATrustStatus(short string, st proxyhost.InstallState, root *x509.Certificate, verified, recorded []string) string {
 	switch {
 	case st.CACertSHA256 == "" || len(verified)+len(recorded) == 0:
 		return short + " (not trusted in any store by `jailoc proxy install`; trust it in your browser or run `jailoc proxy install`)"

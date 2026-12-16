@@ -3455,3 +3455,107 @@ func TestProxyStatusSeparatesRecordedFromVerifiedTrust(t *testing.T) {
 	}
 	assertContains(t, h2.mustRunStatus(), "(unreadable)")
 }
+
+// Replacing a legacy P-256 proxy CA.
+
+// useLegacyCAHarness is an installed darwin host whose proxy CA is a legacy
+// one, trusted in the login keychain and in a Firefox database, with a broker
+// proxy attached.
+func useLegacyCAHarness(t *testing.T) (h *hostHarness, legacy proxyCA, nssDB string) {
+	t.Helper()
+	h = useHostHarness(t, "darwin", hostTestConfig, hostTestOriginal)
+	nssDB = h.addNSSDatabase("Library/Application Support/Firefox/Profiles/abc.default")
+	h.mustRun("install", "--yes")
+	h.rotateCA()
+	legacy = writeLegacyProxyCA(t)
+	st := h.installState()
+	st.CACertSHA256, _ = caFingerprints(legacy.root.Raw)
+	st.CACertPEM = legacy.rootPEM
+	if len(st.NSSDatabases) == 0 || !st.MacOSKeychainCert {
+		t.Fatalf("the first install did not record keychain and NSS trust: %+v", st)
+	}
+	if err := proxyhost.WriteInstallState(proxyInstallStatePath(), st); err != nil {
+		t.Fatal(err)
+	}
+	h.useNSSInspection(map[string][]byte{nssDB: legacy.rootPEM})
+	h.proxy = &proxyState{ListenerBroker: true, Config: proxyConfigPath(), Workspaces: map[string][]string{"app": nil}}
+	h.priv, h.commands, h.imports, h.restarted = nil, nil, nil, nil
+	return h, legacy, nssDB
+}
+
+func TestProxyInstallDeclineKeepsLegacyCA(t *testing.T) {
+	h, legacy, _ := useLegacyCAHarness(t)
+	stateBefore := h.installState()
+	h.answers = "n\n"
+
+	out := h.mustRun("install")
+	assertContains(t, out, "Aborted.")
+	if onDisk, err := os.ReadFile(proxyCACertPath()); err != nil || !bytes.Equal(onDisk, legacy.rootPEM) {
+		t.Errorf("a declined install replaced the legacy CA (read err %v)", err)
+	}
+	if len(h.priv) != 0 || len(h.commands) != 0 || len(h.restarted) != 0 {
+		t.Errorf("a declined install ran %d privileged and %d user commands and restarted %v", len(h.priv), len(h.commands), h.restarted)
+	}
+	if got := h.installState(); got.CACertSHA256 != stateBefore.CACertSHA256 {
+		t.Errorf("the declined install changed the recorded CA to %s", got.CACertSHA256)
+	}
+}
+
+func TestProxyStatusShowsLegacyCADeadline(t *testing.T) {
+	h, _, _ := useLegacyCAHarness(t)
+	out := h.mustRunStatus()
+	for _, want := range []string{"legacy P-256 CA", "March 15, 2027", "`jailoc proxy install`", "remove " + shortenHome(proxyCACertPath(), h.home) + " by hand"} {
+		assertContains(t, out, want)
+	}
+	h.mustRun("install", "--yes")
+	if out := h.mustRunStatus(); strings.Contains(out, "legacy") || strings.Contains(out, "March 15, 2027") {
+		t.Errorf("status still reports a legacy CA after the replacement:\n%s", out)
+	}
+}
+
+func TestProxyInstallReplacesLegacyCA(t *testing.T) {
+	h, legacy, nssDB := useLegacyCAHarness(t)
+	legacySHA1 := pemSHA1(legacy.rootPEM)
+
+	out := h.mustRun("install", "--yes")
+	assertContains(t, out, "Restarted the background proxy with the new proxy CA.")
+
+	onDisk, err := os.ReadFile(proxyCACertPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, canonical, err := parseProxyRootPEM(onDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(onDisk, legacy.rootPEM) || isLegacyProxyRoot(root) {
+		t.Fatal("the legacy CA was not replaced by a P-384 one")
+	}
+	if got := h.installState().CACertSHA256; got != sha256Hex(root.Raw) {
+		t.Errorf("recorded CA = %s, want the new root %s", got, sha256Hex(root.Raw))
+	}
+	// The old CA leaves the keychain and NSS before the new one is trusted,
+	// and the new one is what the tools import.
+	del := h.commandIndex("security", "delete-certificate", "-Z", legacySHA1)
+	add := h.commandIndex("security", "add-trusted-cert")
+	if del < 0 || add < 0 || del > add {
+		t.Errorf("want the legacy CA (%s) deleted before the new one is trusted, got %v", legacySHA1, h.commands)
+	}
+	if !h.hasCommand("certutil", "-d", "sql:"+nssDB, "-D") || !h.hasCommand("certutil", "-d", "sql:"+nssDB, "-A") {
+		t.Errorf("the NSS database %s did not swap the CA: %v", nssDB, h.commands)
+	}
+	for _, imp := range h.imports {
+		if !bytes.Equal(imp.data, canonical) {
+			t.Errorf("a trust tool imported something other than the new root:\n%s", imp.data)
+		}
+	}
+	if len(h.imports) == 0 {
+		t.Error("nothing was imported")
+	}
+	if want := [][]string{{"app"}}; !reflect.DeepEqual(h.restarted, want) {
+		t.Errorf("restarted proxies = %v, want %v", h.restarted, want)
+	}
+	if len(h.priv) != 0 {
+		t.Errorf("an installed, running broker was touched: %d privileged call(s)", len(h.priv))
+	}
+}
