@@ -75,8 +75,8 @@ func TestEnsureInspectCAGeneratesContractCA(t *testing.T) {
 		t.Fatalf("serial %v is too small", cert.SerialNumber)
 	}
 	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
-	if !ok || pub.Curve != elliptic.P256() {
-		t.Fatalf("public key = %T, want ECDSA P-256", cert.PublicKey)
+	if !ok || pub.Curve != elliptic.P384() {
+		t.Fatalf("public key = %T, want ECDSA P-384", cert.PublicKey)
 	}
 	assertContains(t, cert.Subject.CommonName, "jailoc inspection CA api ")
 	if len(strings.TrimPrefix(cert.Subject.CommonName, "jailoc inspection CA api ")) != 8 {
@@ -242,6 +242,70 @@ func TestEnsureInspectCARegeneratesUnusablePair(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEnsureInspectCARegeneratesNonP384Pair covers a CA written by an earlier
+// jailoc with a P-256 key: it is well-formed and matching, yet must be replaced
+// on the next up so the broker signs leaf certificates under a P-384 CA.
+func TestEnsureInspectCARegeneratesNonP384Pair(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	certPath, keyPath, current, err := ensureInspectCA("api")
+	if err != nil {
+		t.Fatalf("ensureInspectCA() error = %v", err)
+	}
+	oldCert, oldKey := newTestP256CAPair(t)
+	writeTestFile(t, certPath, oldCert)
+	writeTestFile(t, keyPath, oldKey)
+	if _, ok := loadInspectCA(certPath, keyPath); ok {
+		t.Fatal("P-256 pair loaded as a usable inspection CA")
+	}
+
+	_, _, after, err := ensureInspectCA("api")
+	if err != nil {
+		t.Fatalf("ensureInspectCA() after migration error = %v", err)
+	}
+	if bytes.Equal(after, oldCert) || bytes.Equal(after, current) {
+		t.Fatal("P-256 CA was not replaced by a new CA")
+	}
+	pub, ok := parseTestCACert(t, after).PublicKey.(*ecdsa.PublicKey)
+	if !ok || pub.Curve != elliptic.P384() {
+		t.Fatalf("regenerated public key = %v, want ECDSA P-384", pub)
+	}
+	if !bytes.Equal(readTestFile(t, certPath), after) {
+		t.Fatal("regenerated certificate was not written")
+	}
+	if _, ok := loadInspectCA(certPath, keyPath); !ok {
+		t.Fatal("regenerated pair does not load")
+	}
+}
+
+// newTestP256CAPair is a matching CA certificate and PKCS#8 key as earlier
+// jailoc versions wrote them.
+func newTestP256CAPair(t *testing.T) (certPEM, keyPEM []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(3),
+		Subject:               pkix.Name{CommonName: "jailoc inspection CA api old", Organization: []string{"jailoc"}},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("CreateCertificate() error = %v", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("MarshalPKCS8PrivateKey() error = %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 }
 
 // newTestCertificateNotCA is a well-formed self-signed leaf certificate that
