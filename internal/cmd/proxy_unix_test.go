@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -1929,4 +1930,123 @@ func TestEnsureProxyCARejectsExtraPEMData(t *testing.T) {
 			t.Errorf("returned PEM is not the canonical encoding of the validated root:\n%s", rootPEM)
 		}
 	})
+}
+
+// writeLegacyProxyCA writes a proxy CA with P-256 keys into the proxy CA
+// directory, as earlier jailoc versions created it.
+func writeLegacyProxyCA(t *testing.T) proxyCA {
+	t.Helper()
+	dir := proxyCADir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ca, err := newProxyCA(elliptic.P256(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProxyCA(dir, ca); err != nil {
+		t.Fatal(err)
+	}
+	return ca
+}
+
+// writeP256ProxyLeaf writes a cached leaf with a P-256 key that ca signed,
+// as earlier jailoc versions issued it, and returns its DER.
+func writeP256ProxyLeaf(t *testing.T, ca proxyCA, dnsNames []string) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: proxyDomain}, DNSNames: dnsNames,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(proxyLeafValidity),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.inter, key.Public(), ca.interKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.interDER})...)
+	if err := os.WriteFile(filepath.Join(proxyCADir(), proxyLeafCert), chain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proxyCADir(), proxyLeafKey), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return der
+}
+
+func TestEnsureProxyCertCreatesP384Keys(t *testing.T) {
+	cfg, targets := proxyCertTestSetup(t)
+	cert, _, err := ensureProxyCert(cfg, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := proxyCADir()
+	ca, err := readProxyCA(filepath.Join(dir, proxyCACert), filepath.Join(dir, proxyIntermediateCrt), filepath.Join(dir, proxyIntermediateKey), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if isLegacyProxyRoot(ca.root) {
+		t.Error("a new CA is a legacy one")
+	}
+	for name, pub := range map[string]any{"root": ca.root.PublicKey, "intermediate": ca.inter.PublicKey, "leaf": cert.Leaf.PublicKey} {
+		if key, ok := pub.(*ecdsa.PublicKey); !ok || key.Curve != elliptic.P384() {
+			t.Errorf("%s key = %T, want ECDSA P-384", name, pub)
+		}
+	}
+}
+
+func TestEnsureProxyCertKeepsLegacyCAAndRenewsP256Leaf(t *testing.T) {
+	cfg, targets := proxyCertTestSetup(t)
+	legacy := writeLegacyProxyCA(t)
+	dnsNames, _ := proxyCertSANs(cfg, targets)
+	oldLeaf := writeP256ProxyLeaf(t, legacy, dnsNames)
+	rootBefore, err := os.ReadFile(proxyCACertPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cert, _, err := ensureProxyCert(cfg, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(cert.Certificate[0], oldLeaf) {
+		t.Fatal("a cached P-256 leaf was reused")
+	}
+	if !hasProxyKeyCurve(cert.Leaf.PublicKey) {
+		t.Errorf("renewed leaf key = %T, want ECDSA P-384", cert.Leaf.PublicKey)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(legacy.root)
+	intermediates := x509.NewCertPool()
+	intermediates.AddCert(legacy.inter)
+	if _, err := cert.Leaf.Verify(x509.VerifyOptions{DNSName: "app.one.jailoc.local", Roots: roots, Intermediates: intermediates}); err != nil {
+		t.Fatalf("the renewed leaf does not chain to the legacy root: %v", err)
+	}
+
+	// Ordinary use leaves the legacy CA alone and then reuses the P-384 leaf.
+	again, _, err := ensureProxyCert(cfg, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(again.Certificate[0], cert.Certificate[0]) {
+		t.Error("the renewed P-384 leaf was not reused")
+	}
+	_, root, rootPEM, err := ensureProxyCA(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootAfter, err := os.ReadFile(proxyCACertPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(rootAfter, rootBefore) || !bytes.Equal(rootPEM, rootBefore) || !bytes.Equal(root.Raw, legacy.root.Raw) {
+		t.Error("ordinary use replaced the legacy CA")
+	}
 }
