@@ -73,7 +73,11 @@ jobs:
       # where advisories without a fix or not reachable in practice (e.g.
       # daemon-side Moby issues in the Docker client module) can be triaged.
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -format sarif ./... > govulncheck.sarif
+      # Work around duplicate result.stacks entries rejected by code scanning upload:
+      # https://github.com/golang/go/issues/81953
+      - name: Deduplicate govulncheck SARIF stacks
+        run: jq -e '(.runs[].results[] | select(.stacks != null) | .stacks) |= unique' govulncheck.sarif > govulncheck-deduplicated.sarif
       - uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
-          sarif_file: govulncheck.sarif
+          sarif_file: govulncheck-deduplicated.sarif
           category: govulncheck

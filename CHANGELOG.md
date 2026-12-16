@@ -1,5 +1,70 @@
 # Changelog
 
+## [2.13.0](https://github.com/seznam/jailoc/compare/v2.12.0...v2.13.0) (2026-12-08)
+
+
+### Features
+
+* **build:** add test-mac-e2e task for VM tests on a Mac ([508175f](https://github.com/seznam/jailoc/commit/508175f6eebff491fd2e1e6588a7aca2152ee3e4))
+* **build:** add test-mac-e2e task for VM tests on a Mac ([df8727b](https://github.com/seznam/jailoc/commit/df8727b58b38efd28ceb9c945b9ebc9771537891))
+* **cmd:** add jailoc du and jailoc clean to show and free workspace disk space ([81e129a](https://github.com/seznam/jailoc/commit/81e129ad8451009c2e17110ebd36438ac0eb0452))
+* **cmd:** add jailoc du and jailoc clean to show and free workspace disk space ([1c9567a](https://github.com/seznam/jailoc/commit/1c9567aa2bd86ada099b3e78809284e3ee68bc39))
+* **cmd:** name the session in notifications by the terminal title ([026908d](https://github.com/seznam/jailoc/commit/026908df39dc72499cdff2ce2d6e10a25e097a41))
+* **cmd:** name the session in notifications by the terminal title ([699dad2](https://github.com/seznam/jailoc/commit/699dad28c1dc5f6694c71490a68a1e85108f993c))
+* **config:** allowlist imported agent and Git configuration and block secrets ([cb7aec1](https://github.com/seznam/jailoc/commit/cb7aec104c7ae3139a6ff3b05f0b7f30dbad55a1))
+* **config:** allowlist imported agent and Git configuration and block secrets ([e5cc647](https://github.com/seznam/jailoc/commit/e5cc647dfadeab7e2c7e7bb6f6349d25837293a6))
+* **config:** copy files the agent configuration names and add import_config_extra ([dc5d83f](https://github.com/seznam/jailoc/commit/dc5d83fe7fc8300ded0fdd85ace7f51d5083696e))
+* **exec:** add --detach to run a command in a background session ([f99d137](https://github.com/seznam/jailoc/commit/f99d137d01de2a26bc02ce092b63ec22fc3e01c2))
+* **exec:** add --detach to run a command in a background session ([9c965b4](https://github.com/seznam/jailoc/commit/9c965b4e81ef5552557a43271456775dbbc39573))
+
+
+### Bug Fixes
+
+* **build:** quote e2e task paths for checkouts with spaces ([28e40c7](https://github.com/seznam/jailoc/commit/28e40c7104ce3a9d389b424070d3cc0df53fe0da))
+* **build:** strip the tarball directory when unpacking the e2e runtime ([f161dde](https://github.com/seznam/jailoc/commit/f161dde0b6cc05abb10e765379b0fa59b9f14f4f))
+* **cmd:** check credential identity and file identity of agent references and the TUI plugin list ([aae6903](https://github.com/seznam/jailoc/commit/aae6903ed2be16180a7d4f158b1e435f15de1aa1))
+* **cmd:** check decoded JSON strings for token formats ([be42111](https://github.com/seznam/jailoc/commit/be421119506d862b43e1c46f5b897d81d175bca0))
+* **cmd:** check named files as JSON when their guest name is JSON ([b3b3daa](https://github.com/seznam/jailoc/commit/b3b3daa1308d80ec7f32b609fb6b8d82b5676af3))
+* **cmd:** check staged snapshots outside the guest share before publishing them ([f1ca553](https://github.com/seznam/jailoc/commit/f1ca5536899a407ce609b1db3d159080d0a00e13))
+* **cmd:** check the staged configuration copy, decoded Git values and quoted subsections ([998f4a7](https://github.com/seznam/jailoc/commit/998f4a7efdf5cad3ffed085db73e30eadebd6c81))
+* **cmd:** deny cloud and jailoc state roots for references and check JSON links across snapshots ([d946490](https://github.com/seznam/jailoc/commit/d946490eb38fecdabf7b68ff31e08800dee4695d))
+* **cmd:** deny the Copilot login, skip non-regular references, span code across lines and fix secret hints ([f943f95](https://github.com/seznam/jailoc/commit/f943f956dfebaf0d1852aa7659e346ee48f82198))
+* **cmd:** deny the OpenCode service file, follow only copied files, close fences strictly and bound scanned copies ([6d32f9b](https://github.com/seznam/jailoc/commit/6d32f9ba373b1337035cfa5afc2636b4f5ec9c49))
+* **cmd:** drop trailing Git comments and index lines once in the secret check ([ea64e08](https://github.com/seznam/jailoc/commit/ea64e086e9f1ae0efcdaf65162d13a12abb16c7e))
+* **cmd:** follow agent file references the way each harness resolves them ([ef49b74](https://github.com/seznam/jailoc/commit/ef49b7432a544ab87d6d2c637603ca8f56c96a29))
+* **cmd:** follow references only from copied files and resolve JSON links across snapshots ([231507d](https://github.com/seznam/jailoc/commit/231507d393b4da2813eea496e6eb28ae2f00b8fe))
+* **cmd:** follow symlinks to kept runtimes and list archived homes without glob ([a8a39eb](https://github.com/seznam/jailoc/commit/a8a39eb37eeb1fbd3516f5020ab35697a870d197))
+* **cmd:** keep busy builders, starting runtimes and linked orphans in jailoc clean ([0db10f9](https://github.com/seznam/jailoc/commit/0db10f92e94932bbf026ced752c26b9e29640702))
+* **cmd:** keep configured VM runtimes and linked-to orphans in jailoc clean ([95ac3ac](https://github.com/seznam/jailoc/commit/95ac3acb0ea17ff999f0f6bde5c4a500a23cbc1d))
+* **cmd:** keep referenced file paths under the home directory and walk JSON fields iteratively ([5133833](https://github.com/seznam/jailoc/commit/5133833b3b864a0b6be858308249676e88ab3a43))
+* **cmd:** list VM specs without glob so the home path cannot hide them ([65435b9](https://github.com/seznam/jailoc/commit/65435b9e2a90821193aaa71734f8692234559475))
+* **cmd:** name the OOM kills when an agent session fails ([9fc150a](https://github.com/seznam/jailoc/commit/9fc150a5382ef230a15cf77fa2b29dbfaac40d7c))
+* **cmd:** name the OOM kills when an agent session fails ([3f4fa51](https://github.com/seznam/jailoc/commit/3f4fa514e2b7b21fec726389f9ee698fda67c425))
+* **cmd:** polish jailoc clean and exec --detach found in 2.13 RC testing ([0f39995](https://github.com/seznam/jailoc/commit/0f39995986e04e99f799122ccf0e74222988a3d0))
+* **cmd:** polish jailoc clean and exec --detach found in 2.13 RC testing ([ff086c7](https://github.com/seznam/jailoc/commit/ff086c74d51f481f79098e06b77e49462471aa94))
+* **cmd:** protect the custom jailoc configuration file and check Git-named files behind JSON links as JSON ([4968ca5](https://github.com/seznam/jailoc/commit/4968ca5ef440c6233b7807d835f762204ddd87d6))
+* **cmd:** skip references in config entries with a share inside and honor multi-backtick code spans ([5b26d15](https://github.com/seznam/jailoc/commit/5b26d155513e8ce61b2df736d0097b15436e15d2))
+* **cmd:** skip references of replaced default files and check files behind JSON links as JSON ([bc6b1ae](https://github.com/seznam/jailoc/commit/bc6b1ae60cd1d047038e728156a5421ce02a1fb0))
+* **cmd:** skip workspaces whose VM state dirs overlap in jailoc clean ([6dcb503](https://github.com/seznam/jailoc/commit/6dcb503c289a539e60d04701326b7eb113d31c2d))
+* **cmd:** take the notification title in stream order and match a trimmed OC prefix ([106727a](https://github.com/seznam/jailoc/commit/106727af2331a5b30e0054764dd4fee0983af3a3))
+* **cmd:** track session OOM reports across clock skew ([412d215](https://github.com/seznam/jailoc/commit/412d2152a06ffc412c57490e9247a32e2135662b))
+* **cmd:** track terminal titles inside tmux passthrough wrappers ([5bb7555](https://github.com/seznam/jailoc/commit/5bb755528bcee0fde2646ba3d4fb82a513e773bd))
+* **cmd:** wait for late OOM reports on every failed agent exit ([9f78d49](https://github.com/seznam/jailoc/commit/9f78d49962f372fec99f01200a7b1a6815b6b8a3))
+* **exec:** bump guest protocol for session open --exec ([2f2e2ec](https://github.com/seznam/jailoc/commit/2f2e2eca76235c54934992e19b91a47e49297c79))
+* **exec:** report guest failure after the session ID ([19e3e4a](https://github.com/seznam/jailoc/commit/19e3e4a5183e0c9328675a745b31d71a4840bbdc))
+* **guest:** check exec --detach command without cleaning its path ([5cf5134](https://github.com/seznam/jailoc/commit/5cf5134c37d4574f9c550ea238969b776a92cda1))
+* **guest:** leave relative PATH matches of exec --detach to Exec ([ca6c75f](https://github.com/seznam/jailoc/commit/ca6c75fc7db590c68ce04f623eebf97bda9b21fd))
+* **guest:** search PATH from the exec --detach directory ([d62b0c7](https://github.com/seznam/jailoc/commit/d62b0c7ad02cdfc837ed2295b63998251119a008))
+* **vm:** give fail-closed spawner subtests their own console log ([09994ec](https://github.com/seznam/jailoc/commit/09994ec37ba444b61148bbddae14a84dd75c5a7b))
+
+
+### Tests
+
+* **cmd:** mark console log test opens as test temp paths for gosec ([debd729](https://github.com/seznam/jailoc/commit/debd729939b7fefabb0bfea845c2facc9d396fff))
+* **cmd:** mark test temp paths for gosec in du and clean tests ([5bad4cf](https://github.com/seznam/jailoc/commit/5bad4cf0ec5413a194b5be69b2e446cd04a3cd52))
+* **cmd:** mark the temp path read in the staged snapshot test for gosec ([b40a991](https://github.com/seznam/jailoc/commit/b40a991d9b5c706ddadb9b114b74975acb3857bc))
+* **netbroker:** wait for refusals before releasing the connection limit test ([f154284](https://github.com/seznam/jailoc/commit/f1542847289babc843ea56a35686b5ec8af8dabd))
+
 ## [2.12.0](https://github.com/seznam/jailoc/compare/v2.11.1...v2.12.0) (2026-12-02)
 
 
