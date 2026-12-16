@@ -63,12 +63,6 @@ task                                                   # dist/jailoc with the VM
 
 Ubuntu 26.04 with Node.js, Python 3.14, npm, four language servers (TypeScript, Pyright, YAML, Bash) and everyday CLI tools such as `rg`, `fdfind`, `jq`, `git`, `gpg`, `ssh` and `curl`. jailoc adds the workspace's coding agent and, with `enable_docker`, Docker on top. Versions are pinned in the [embedded Dockerfile](internal/embed/assets/Dockerfile); the [default image reference](https://seznam.github.io/jailoc/reference/default-image/) lists every tool.
 
-## Changelog
-
-- Documentation: [Compare jailoc with Strands Box](docs/explanation/alternatives.md#strands-box).
-
-See [CHANGELOG.md](CHANGELOG.md) for release history.
-
 ## Security
 
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md). The [security boundaries](https://seznam.github.io/jailoc/explanation/security-boundaries/) page describes what jailoc isolates and what it doesn't.
