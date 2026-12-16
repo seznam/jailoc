@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -81,6 +82,39 @@ func TestRestartOnlyChangesServices(t *testing.T) {
 			want := vm.Spec{Agent: "opencode", GuestProtocol: guest.Protocol, Guest: &guest.Config{Services: tt.want}}
 			if got := restartOnlyChanges(running, want); !slices.Equal(got, tt.changes) {
 				t.Errorf("restartOnlyChanges = %v, want %v", got, tt.changes)
+			}
+		})
+	}
+}
+
+// TestReloadServicesEncoding checks that a reload removing the last service
+// reaches the guest as an empty list, not as an absent field.
+func TestReloadServicesEncoding(t *testing.T) {
+	t.Parallel()
+	orca := []guest.Service{{Name: "orca", Argv: []string{"orca-serve"}}}
+	for _, tt := range []struct {
+		name string
+		g    guest.Config
+		want []guest.Service
+	}{
+		{"none", guest.Config{}, []guest.Service{}},
+		{"some", guest.Config{Services: orca}, orca},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			data, err := json.Marshal(guest.Reload{Services: reloadServices(tt.g)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got guest.Reload
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Services == nil {
+				t.Fatalf("decoded Services is nil (unchanged) from %s, want %v", data, tt.want)
+			}
+			if !slices.EqualFunc(*got.Services, tt.want, sameGuestService) {
+				t.Fatalf("decoded Services = %v, want %v", *got.Services, tt.want)
 			}
 		})
 	}

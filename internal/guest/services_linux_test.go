@@ -3,6 +3,7 @@ package guest
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -260,5 +261,116 @@ func TestLiveStateApplyServices(t *testing.T) {
 	}
 	if !slices.Equal(launched, []string{"orca"}) {
 		t.Fatalf("launched %v, want [orca]", launched)
+	}
+	orca := m.running["orca"].(*fakeHandle)
+
+	// The same list again keeps the service running.
+	if err := state.apply(Reload{Services: &next}); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if orca.halted || len(launched) != 1 {
+		t.Fatalf("an unchanged reload restarted the service (halted=%v, launched %v)", orca.halted, launched)
+	}
+
+	// An empty list, as a reload sends when the last service is removed,
+	// stops it.
+	none := []Service{}
+	if err := state.apply(Reload{Services: &none}); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if !orca.halted || len(m.running) != 0 {
+		t.Fatalf("an empty service list left the service running (halted=%v, running %d)", orca.halted, len(m.running))
+	}
+}
+
+// pidHandle is a halted supervisor whose service still runs as pid.
+type pidHandle struct {
+	svc Service
+	pid int
+}
+
+func (h pidHandle) service() Service { return h.svc }
+func (h pidHandle) halt() int        { return h.pid }
+func (h pidHandle) release()         {}
+
+// TestStopServicesWaitsForGroup checks that stopServices gives the whole
+// process group the TERM grace period, not only its leader: here the leader
+// exits on TERM at once while its child takes a while to clean up.
+func TestStopServicesWaitsForGroup(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	done := filepath.Join(dir, "done")
+	ready := filepath.Join(dir, "ready")
+	child := `trap 'sleep 1; echo ok > "$DONE"; exit 0' TERM; touch "$READY"; while :; do sleep 0.1; done`
+	cmd := exec.Command("/bin/sh", "-c", `/bin/sh -c "$CHILD" & wait`)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "CHILD=" + child, "DONE=" + done, "READY=" + ready}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// Reap the leader as the guest's reaper would.
+	go func() { _ = cmd.Wait() }()
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	start := time.Now()
+	stopServices(discardLogger(), []serviceHandle{pidHandle{svc: Service{Name: "svc"}, pid: cmd.Process.Pid}}, 5*time.Second)
+	if b, err := os.ReadFile(done); err != nil || string(b) != "ok\n" { //nolint:gosec // G304: test path
+		t.Fatalf("child cleanup = %q, %v; want it to finish before SIGKILL", b, err)
+	}
+	if took := time.Since(start); took >= 5*time.Second {
+		t.Errorf("stopServices took %s, want it to return once the group is gone", took)
+	}
+	if groupAlive(cmd.Process.Pid) {
+		t.Error("process group still alive after stopServices")
+	}
+}
+
+// TestServiceRunStartUsesEnvFile checks that the wrapper of a service starts
+// with EnvFile merged in, so the program is looked up on its PATH.
+func TestServiceRunStartUsesEnvFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	self := filepath.Join(dir, "guest")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\nshift 4\nexec \"$@\"\n"), 0o700); err != nil { //nolint:gosec // G306: executable test script
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "mytool"), []byte("#!/bin/sh\necho \"found $FROM_ENV_FILE\"\n"), 0o700); err != nil { //nolint:gosec // G306: executable test script
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(dir, "env")
+	if err := os.WriteFile(envFile, []byte("PATH="+bin+":/usr/bin:/bin\nFROM_ENV_FILE=yes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "svc.log")
+	log := newRotatingLog(logPath, serviceLogMax, nil)
+	t.Cleanup(func() { _ = log.Close() })
+	run := serviceRun{self: self, env: []string{"PATH=/usr/bin:/bin"}, envFile: envFile, dir: dir}
+	if _, err := run.start(Service{Name: "svc", Argv: []string{"mytool"}}, log); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, _ := os.ReadFile(logPath) //nolint:gosec // G304: test path
+		if string(b) == "found yes\n" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("log = %q, want the program found on the PATH of the env file", b)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

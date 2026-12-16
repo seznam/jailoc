@@ -117,12 +117,14 @@ func stopServices(logger *slog.Logger, handles []serviceHandle, termWait time.Du
 	for _, p := range procs {
 		signalService(logger, p.name, p.pid, syscall.SIGTERM)
 	}
+	// Wait for the whole group, not only its leader: a wrapper such as sh or
+	// npm may exit at once while the server it started still shuts down.
 	deadline := time.Now().Add(termWait)
 	for _, p := range procs {
-		for leaderRunning(p.pid) && time.Now().Before(deadline) {
+		for groupAlive(p.pid) && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
 		}
-		if leaderRunning(p.pid) {
+		if groupAlive(p.pid) {
 			logger.Warn("service ignored TERM, killing", "service", p.name, "pid", p.pid)
 		}
 	}
@@ -132,6 +134,14 @@ func stopServices(logger *slog.Logger, handles []serviceHandle, termWait time.Du
 	for _, h := range handles {
 		h.release()
 	}
+}
+
+// groupAlive reports whether the process group pgid has a process left.
+// Zombies count until the reaper collects them, which in the guest happens at
+// once.
+func groupAlive(pgid int) bool {
+	err := syscall.Kill(-pgid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // signalService signals the process group led by pid. A group that is
@@ -217,7 +227,11 @@ func (s *serviceSupervisor) halt() int {
 type serviceRun struct {
 	self string
 	env  []string
-	dir  string
+	// envFile, when set, is read at every start and added to env, so the
+	// wrapper already looks the program up on the PATH of env, env_file and
+	// the secrets, as delivered last.
+	envFile string
+	dir     string
 	// cred switches the service to the agent user; nil keeps the caller's.
 	cred *syscall.Credential
 }
@@ -240,7 +254,7 @@ func serviceLauncher(logger *slog.Logger, acct account, base []string, workDir s
 		"LOGNAME=" + acct.name,
 		"SHELL=" + acct.shell,
 	})
-	run := serviceRun{self: self, env: programLastWins(env), dir: dir, cred: &syscall.Credential{Uid: acct.uid, Gid: acct.gid}}
+	run := serviceRun{self: self, env: programLastWins(env), envFile: EnvFile, dir: dir, cred: &syscall.Credential{Uid: acct.uid, Gid: acct.gid}}
 	chown := func(path string) error {
 		if err := os.Chown(path, int(acct.uid), int(acct.gid)); err != nil {
 			return fmt.Errorf("chown %s: %w", path, err)
@@ -311,6 +325,9 @@ func (run serviceRun) start(svc Service, log io.Writer) (int, error) {
 	args := append([]string{"run", "-C", run.dir, "--"}, svc.Argv...)
 	cmd := exec.Command(run.self, args...) //nolint:gosec // G204: jailoc-guest itself; the service command comes from the host configuration
 	cmd.Env = run.env
+	if run.envFile != "" {
+		cmd.Env = programLastWins(slices.Concat(run.env, readEnvFile(run.envFile)))
+	}
 	cmd.Dir = run.dir
 	cmd.Stdout = w
 	cmd.Stderr = w

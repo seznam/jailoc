@@ -117,10 +117,12 @@ func reloadVMLocked(ctx context.Context, cfg *config.Config, ws *workspace.Resol
 	if err := deliverSecrets(ctx, stateDir, payload); err != nil {
 		return fmt.Errorf("deliver secrets to workspace %q: %w", ws.Name, err)
 	}
-	// After the secrets, so that services the reload starts get them.
-	if !slices.EqualFunc(running.Guest.Services, g.Services, sameGuestService) {
-		services := slices.Clone(g.Services)
-		if err := reloadGuestContext(ctx, stateDir, g, nil, nil, &services); err != nil {
+	// After the secrets, so that services the reload starts get them. Sent on
+	// every reload, not only when the spec differs: the spec is written before
+	// this step, so a reload that failed in between would otherwise leave the
+	// guest's services behind. The guest keeps unchanged services running.
+	if servicesReloadable(running) {
+		if err := reloadGuestContext(ctx, stateDir, g, nil, nil, reloadServices(g)); err != nil {
 			return fmt.Errorf("reload services of workspace %q: %w", ws.Name, err)
 		}
 	}
@@ -677,6 +679,17 @@ const servicesGuestProtocol = 9
 // restart.
 func servicesReloadable(running vm.Spec) bool {
 	return running.GuestProtocol >= servicesGuestProtocol
+}
+
+// reloadServices is the Reload.Services that replaces the guest's services
+// with those of g. The list is never nil, so it encodes as [] rather than
+// null, which the guest would read as "unchanged".
+func reloadServices(g guest.Config) *[]guest.Service {
+	services := slices.Clone(g.Services)
+	if services == nil {
+		services = []guest.Service{}
+	}
+	return &services
 }
 
 // sameGuestService reports whether two services run the same command under
