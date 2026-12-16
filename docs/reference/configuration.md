@@ -1475,7 +1475,7 @@ A VM started by a jailoc release whose guest protocol predates live proxy reload
 
 ### `services`
 
-`services` lists programs the workspace VM starts and keeps running. See the [how-to](../how-to/workspace-configuration.md#run-services-in-the-vm).
+`services` lists programs the workspace VM starts and keeps running. See the [how-to](../how-to/services.md).
 
 ```toml
 [[workspaces.demo.services]]
