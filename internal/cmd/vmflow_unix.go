@@ -881,6 +881,7 @@ func workspaceSpec(ctx context.Context, ws *workspace.Resolved, rt vmRuntimeFile
 		g.HostPorts = append(g.HostPorts, s.GuestPort)
 	}
 	g.Desktop = guestDesktop(ws)
+	g.Services = guestServices(ws.Services)
 	// The relay and its broker forward exist in every workspace VM, so a
 	// reload can add proxy routes later; without routes its allowlist is empty.
 	// The desktop route is one of the routes, so its port is on the allowlist.
@@ -1866,4 +1867,17 @@ func hostIDMap() *guest.IDMap {
 		return nil
 	}
 	return &guest.IDMap{UID: uint32(os.Getuid()), GID: uint32(os.Getgid())} //nolint:gosec // G115: Unix IDs are non-negative and fit in uint32
+}
+
+// guestServices converts the configured services of a workspace into those
+// of its guest configuration.
+func guestServices(services []config.Service) []guest.Service {
+	if len(services) == 0 {
+		return nil
+	}
+	out := make([]guest.Service, 0, len(services))
+	for _, s := range services {
+		out = append(out, guest.Service{Name: s.Name, Argv: slices.Clone(s.Command)})
+	}
+	return out
 }

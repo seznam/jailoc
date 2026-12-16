@@ -92,6 +92,8 @@ type Resolved struct {
 	// HostPorts are host 127.0.0.1 ports or unix sockets relayed to the
 	// guest on the gateway and guest loopback (backend "vm").
 	HostPorts []config.HostPortTarget
+	// Services are programs the workspace VM keeps running (backend "vm").
+	Services []config.Service
 	// IPv6 gives the guest IPv6 connectivity (network.ipv6).
 	IPv6            bool
 	FilteredDNS     bool
@@ -280,6 +282,7 @@ func Resolve(cfg *config.Config, name string) (*Resolved, error) {
 	r.ProxyPorts = cfg.Proxy.Ports()
 	r.Ports = config.MergePorts(cfg.Defaults.Ports, ws.Ports)
 	r.HostPorts = config.MergeHostPorts(cfg.Defaults.HostPorts, ws.HostPorts)
+	r.Services = slices.Clone(ws.Services)
 	r.AllowedHosts = mergeUnique(cfg.Defaults.AllowedHosts, ws.AllowedHosts)
 	r.AllowedNetworks = mergeUnique(cfg.Defaults.AllowedNetworks, ws.AllowedNetworks)
 	r.NetworkRules = resolveNetworkRules(cfg, ws, r.AllowedHosts, r.AllowedNetworks, r.DNSBlockedZones, h)

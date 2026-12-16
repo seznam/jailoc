@@ -255,6 +255,19 @@ func Init(logger *slog.Logger) error {
 		defer stopProxyRelay()
 	}
 
+	// Services start after privilege hardening, like the desktop, and only
+	// once the host has delivered the secrets (see serviceManager.poll).
+	launch, err := serviceLauncher(logger, acct, env, cfg.WorkDir)
+	if err != nil {
+		return err
+	}
+	services := newServiceManager(logger, launch)
+	if err := services.set(cfg.Services); err != nil {
+		return err
+	}
+	live.services = services
+	defer services.stop()
+
 	srv, err := newSSHServer(logger, cfg, acct, env)
 	if err != nil {
 		return err
@@ -277,9 +290,11 @@ func Init(logger *slog.Logger) error {
 	defer ticker.Stop()
 	for {
 		live.poll()
+		services.poll(EnvFile)
 		if _, err := os.Stat(filepath.Join(ControlDir, "shutdown")); err == nil {
 			logger.Info("shutdown requested")
 			srv.Close()
+			services.stop()
 			// Before the reaper stops, so the exits are collected.
 			stopProxyRelay()
 			desk.stop(logger)

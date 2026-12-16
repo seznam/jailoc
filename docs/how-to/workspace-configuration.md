@@ -215,6 +215,32 @@ To run Chrome inside the VM instead, with no host browser or `host_ports` entry,
 
 To cut access, remove the entry and run `jailoc reload`. Open connections are closed.
 
+## Run services in the VM
+
+To keep a program running in the workspace VM, such as a dev server or a remote IDE server, list it in `services`. The VM starts it after `jailoc up` and starts it again whenever it exits.
+
+```toml
+[workspaces.myproject]
+ports = [6769]
+
+[[workspaces.myproject.services]]
+name = "orca"
+command = ["orca-ide", "serve", "--port", "6769", "--bind", "0.0.0.0", "--pairing-address", "127.0.0.1"]
+```
+
+The program must be in the workspace image. It runs as the agent user, in the session working directory and with the session environment, including secrets. To reach it from the host, publish its port with [`ports`](#publish-ports) or a [proxy route](proxy-routes.md).
+
+Read its output in the VM:
+
+```bash
+jailoc exec -w myproject -- tail -f /var/log/jailoc-service-orca.log
+```
+
+`jailoc logs myproject` shows when each service started and exited. Add, remove or change services and run `jailoc reload`: only the changed services restart. A running service keeps its environment until it next starts. See [`services`](../reference/configuration.md#services) for the details.
+
+!!! note
+    Only `~/.cache` and the coding agent's state directories survive a VM restart. Point a service's data directory into `~/.cache` when it must keep state, such as a pairing identity, across restarts.
+
 ## Protect Git hooks and configuration
 
 Workspace paths are shared read-write, including `.git`. Git on the host runs hooks and commands named in `.git/config` (such as `core.fsmonitor`), so an agent that writes there can run code on your host. `protect_git` prevents it:
@@ -315,7 +341,7 @@ After editing the config, apply it without restarting:
 jailoc reload myproject
 ```
 
-These apply live: network rules, DNS filtering, `ports`, `host_ports`, `ssh_auth_sock`, `gpg_agent`, `ca_bundle`, `snapshots`, `env`, `env_file`, `tmp_ttl`, `proxy` routes and secrets. Running sessions keep their old environment.
+These apply live: network rules, DNS filtering, `ports`, `host_ports`, `ssh_auth_sock`, `gpg_agent`, `ca_bundle`, `snapshots`, `env`, `env_file`, `tmp_ttl`, `proxy` routes, `services` and secrets. Running sessions and services keep their old environment.
 
 `ca_bundle` applies live to the VM's trust store only. Trust that image builds baked into the image changes only with a rebuild: after you change or disable `ca_bundle`, `jailoc reload` reports that `jailoc restart` is required, and the VM and its sessions keep running until you restart. See [Build with a private CA](custom-images.md#build-with-a-private-ca).
 

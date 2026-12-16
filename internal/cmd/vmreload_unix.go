@@ -85,6 +85,11 @@ func reloadVMLocked(ctx context.Context, cfg *config.Config, ws *workspace.Resol
 	next.UpstreamProxy = want.UpstreamProxy
 	next.CABundle = want.CABundle
 	g := reloadedGuest(*running.Guest, *want.Guest, binds, proxyReloadable(running))
+	if !servicesReloadable(running) {
+		// An older guest ignores Reload.Services; restartOnlyChanges
+		// reports the change until a restart applies it.
+		g.Services = running.Guest.Services
+	}
 	next.Guest = &g
 
 	ev, err := reloadBroker(next, st.BrokerPID, brokerReloadTimeout(running, next))
@@ -111,6 +116,13 @@ func reloadVMLocked(ctx context.Context, cfg *config.Config, ws *workspace.Resol
 	}
 	if err := deliverSecrets(ctx, stateDir, payload); err != nil {
 		return fmt.Errorf("deliver secrets to workspace %q: %w", ws.Name, err)
+	}
+	// After the secrets, so that services the reload starts get them.
+	if !slices.EqualFunc(running.Guest.Services, g.Services, sameGuestService) {
+		services := slices.Clone(g.Services)
+		if err := reloadGuestContext(ctx, stateDir, g, nil, nil, &services); err != nil {
+			return fmt.Errorf("reload services of workspace %q: %w", ws.Name, err)
+		}
 	}
 	_, _ = color.New(color.FgGreen).Printf("Workspace %s reloaded\n", ws.Name)
 	warnBuildInputExposure(os.Stderr, cfg, ws.Name, running, vmRootDir())
@@ -255,6 +267,7 @@ func reloadedGuest(running, want guest.Config, binds []guest.Snapshot, liveProxy
 	g.HostPorts = want.HostPorts
 	g.Snapshots = binds
 	g.TimeZone = want.TimeZone
+	g.Services = slices.Clone(want.Services)
 	return g
 }
 
@@ -467,6 +480,9 @@ func restartOnlyChanges(running, want vm.Spec) []string {
 	if !proxyReloadable(running) && !slices.Equal(guestProxyPorts(running.Guest), guestProxyPorts(want.Guest)) {
 		out = append(out, "proxy")
 	}
+	if !servicesReloadable(running) && !slices.EqualFunc(running.Guest.Services, want.Guest.Services, sameGuestService) {
+		out = append(out, "services")
+	}
 	// Specs written before jailoc ran other agents than OpenCode name none.
 	agentChanged := cmp.Or(running.Agent, agent.Default) != want.Agent
 	if agentChanged {
@@ -621,12 +637,13 @@ func scanReloadEvent(r io.Reader) (brokerReload, bool) {
 // tmpTTL, when set, replaces the /tmp expiry; proxyPorts, when set, replaces
 // the proxy relay allowlist.
 func reloadGuest(stateDir string, g guest.Config, tmpTTL *time.Duration, proxyPorts *[]uint16) error {
-	return reloadGuestContext(context.Background(), stateDir, g, tmpTTL, proxyPorts)
+	return reloadGuestContext(context.Background(), stateDir, g, tmpTTL, proxyPorts, nil)
 }
 
 // reloadGuestContext is reloadGuest that stops waiting when ctx ends.
-func reloadGuestContext(ctx context.Context, stateDir string, g guest.Config, tmpTTL *time.Duration, proxyPorts *[]uint16) error {
-	req := guest.Reload{Seq: time.Now().UnixNano(), CABundle: g.CABundle, SSHAgent: g.SSHAgent, GPGAgent: g.GPGAgent, HostPorts: g.HostPorts, Snapshots: g.Snapshots, TimeZone: g.TimeZone, TmpTTL: tmpTTL, ProxyPorts: proxyPorts}
+// services, when set, replaces the services of the guest.
+func reloadGuestContext(ctx context.Context, stateDir string, g guest.Config, tmpTTL *time.Duration, proxyPorts *[]uint16, services *[]guest.Service) error {
+	req := guest.Reload{Seq: time.Now().UnixNano(), CABundle: g.CABundle, SSHAgent: g.SSHAgent, GPGAgent: g.GPGAgent, HostPorts: g.HostPorts, Snapshots: g.Snapshots, TimeZone: g.TimeZone, TmpTTL: tmpTTL, ProxyPorts: proxyPorts, Services: services}
 	data, err := json.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("encode reload request: %w", err)
@@ -649,4 +666,21 @@ func reloadGuestContext(ctx context.Context, stateDir string, g guest.Config, tm
 		time.Sleep(10 * time.Millisecond)
 	}
 	return fmt.Errorf("the guest did not confirm the reload within %s; it may run a jailoc-guest from another jailoc version (`jailoc restart` updates it)", reloadTimeout)
+}
+
+// servicesGuestProtocol is the first guest protocol whose guest runs services
+// and replaces them on a reload.
+const servicesGuestProtocol = 9
+
+// servicesReloadable reports whether the guest of the running VM applies
+// Reload.Services. Older guests run no services; they start with the next
+// restart.
+func servicesReloadable(running vm.Spec) bool {
+	return running.GuestProtocol >= servicesGuestProtocol
+}
+
+// sameGuestService reports whether two services run the same command under
+// the same name.
+func sameGuestService(a, b guest.Service) bool {
+	return a.Name == b.Name && slices.Equal(a.Argv, b.Argv)
 }
