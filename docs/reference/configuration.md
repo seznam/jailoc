@@ -182,7 +182,7 @@ Defaults applied to all workspaces. A workspace can override or extend them; see
 | `agents` | table | `{}` | Settings per coding agent and custom agent definitions, keyed by agent name. See [`agents`](#agents). |
 | `image` | string | (none) | Pre-built image used as the base for workspace Dockerfile builds, or used directly when no workspace `dockerfile` is set. |
 
-`agent` values: `"opencode"`, `"opencode1"`, `"opencode2"`, `"claude"`, `"copilot"`, `"omo"`, `"pi"`, `"agy"` or a [custom agent](#custom-agents).
+`agent` values: `"opencode"`, `"opencode1"`, `"opencode2"`, `"claude"`, `"copilot"`, `"omo"`, `"pi"`, `"agy"`, `"vibe"` or a [custom agent](#custom-agents).
 
 ### Environment, mounts and snapshots fields
 
@@ -307,7 +307,7 @@ Network settings of the workspace VM and its network broker. `[workspaces.<name>
 `agent_endpoints` details:
 
 - Entries are host names or `*.domain` wildcards; IP addresses, CIDRs and `*` are rejected.
-- Applies to the multi-provider agents `opencode`, `opencode1`, `opencode2`, `omo` and `pi` (and custom agents built `from` them). `claude`, `copilot` and `agy` always get their built-in endpoints; narrow them with a `deny` rule.
+- Applies to the multi-provider agents `opencode`, `opencode1`, `opencode2`, `omo` and `pi` (and custom agents built `from` them). `claude`, `copilot`, `agy` and `vibe` always get their built-in endpoints; narrow them with a `deny` rule.
 - The setup wizard and `jailoc migrate` set it to the endpoints of the model providers you select (see [`rule=agent`](#ruleagent)). Adding a workspace whose agent, set or inherited, is OpenCode, OmO or pi with the wizard asks for providers and writes the workspace list only when neither the workspace nor `[defaults.network]` sets one, and keeps an existing list. Endpoints of providers you did not select show as denied in `jailoc traffic`.
 - Unset for a workspace whose agent is OpenCode, OmO or pi: there is no `agent` rule, so the agent reaches its model and auth endpoints only through your other allow rules, and the config load prints a warning.
 
@@ -527,7 +527,7 @@ In addition to `[[defaults.network.rules]]` and `[[workspaces.<name>.network.rul
 Allow, `proto = "tcp"`, `ports = [443]`, to the coding agent's model and auth endpoints. A matching `deny` rule still overrides it.
 
 - `opencode`, `opencode1`, `opencode2`, `omo`, `pi`: the hosts in [`agent_endpoints`](#defaultsnetwork); added only when the list is non-empty. The setup wizard and `jailoc migrate` ask which model providers to allow (all selected by default; `--yes` takes all) and write the endpoints of those providers. The endpoints come from the agent being configured, so a list written for OpenCode lacks the extra login hosts of `pi`.
-- `claude`, `copilot`, `agy`: the built-in endpoints below; `agent_endpoints` does not apply.
+- `claude`, `copilot`, `agy`, `vibe`: the built-in endpoints below; `agent_endpoints` does not apply.
 
 Endpoints per `agent`:
 
@@ -561,6 +561,11 @@ Endpoints per `agent`:
     - `cloudcode-pa.googleapis.com`
     - `oauth2.googleapis.com`
     - `accounts.google.com`
+- `vibe`:
+    - `api.mistral.ai`
+    - `console.mistral.ai`
+    - `chat.mistral.ai`
+    - `auth.mistral.ai`
 
 #### Other built-in behavior
 
@@ -856,6 +861,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `omo` | OmO | `omo-ai` |
 | `pi` | pi | `@earendil-works/pi-coding-agent` |
 | `agy` | Antigravity CLI | GitHub release `google-antigravity/antigravity-cli` |
+| `vibe` | Mistral Vibe | PyPI `mistral-vibe` |
 
 **Default session command and flags**
 
@@ -868,6 +874,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `omo` | `omo --permission-preset full-access --extension /etc/jailoc-tui-plugin/pi.js` | `--continue` | `--session ID` |
 | `pi` | `pi --approve --extension /etc/jailoc-tui-plugin/pi.js` | `--continue` | `--session ID` |
 | `agy` | `agy --dangerously-skip-permissions` | `--continue` | `--conversation ID` |
+| `vibe` | `vibe --auto-approve --trust` | `--continue` | `--resume ID` |
 
 **Persistent home directories**
 
@@ -880,6 +887,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `omo` | `~/.omo` |
 | `pi` | `~/.pi` |
 | `agy` | `~/.gemini` |
+| `vibe` | `~/.vibe` |
 
 **Environment set by jailoc**
 
@@ -892,6 +900,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `omo` | `PI_OFFLINE=1`, `OMO_DISABLE_TELEMETRY=1`, `OMO_RUNTIME=node` |
 | `pi` | `PI_OFFLINE=1` |
 | `agy` | `AGY_CLI_DISABLE_AUTO_UPDATE=1` |
+| `vibe` | `VIBE_ENABLE_UPDATE_CHECKS=false`, `VIBE_ENABLE_TELEMETRY=false` |
 
 The update, model catalog and telemetry switches keep each agent within its [`agent` rule](#ruleagent): OpenCode uses the models.dev snapshot it ships, and pi and OmO use their shipped model data instead of the pi.dev catalog.
 
@@ -906,6 +915,7 @@ The update, model catalog and telemetry switches keep each agent within its [`ag
 | `omo` | `["--permission-preset", "full-access"]` |
 | `pi` | `["--approve"]` |
 | `agy` | `["--dangerously-skip-permissions"]` |
+| `vibe` | `["--auto-approve", "--trust"]` |
 
 `--standalone` of `opencode2`, and the plugin flags `--settings` and `--extension`, are not default arguments: they are always present.
 
@@ -914,14 +924,15 @@ The update, model catalog and telemetry switches keep each agent within its [`ag
 **Agent-specific behavior**
 
 - OpenCode 2 runs with `--standalone`, so each session has its own server and environment instead of sharing a background service.
-- Every agent shows the workspace name. `OPENCODE_TUI_CONFIG`, `OPENCODE_CLI_CONFIG_CONTENT`, `--settings` and `--extension` load the jailoc indicator. See [Workspace indicator](../how-to/tui-plugin.md).
+- Every agent except `vibe` shows the workspace name. `OPENCODE_TUI_CONFIG`, `OPENCODE_CLI_CONFIG_CONTENT`, `--settings` and `--extension` load the jailoc indicator. See [Workspace indicator](../how-to/tui-plugin.md).
 - For `copilot` and `agy`, jailoc adds a `statusLine` to `~/.copilot/settings.json` and `~/.gemini/antigravity-cli/settings.json` when it sets none. For `copilot` it also sets `storeTokenPlaintext = true` in `~/.copilot/settings.json` when unset, so Copilot stores logins without a system keyring.
+- For `vibe`, `--trust` loads the project's `.vibe` configuration without the trusted-folder prompt, for that session only.
 - For `claude`, jailoc sets `bypassPermissionsModeAccepted = true` in `~/.claude/.claude.json` on every VM start when the file does not set it, and `CLAUDE_CODE_SANDBOXED=1` makes Claude Code trust the working directory without its trust prompt. Background sessions (`claude --bg`, which switching sessions in Claude Code uses) start only after both, and would otherwise ask to run `claude --dangerously-skip-permissions` interactively once.
 
 **Installation**
 
 - The package versions are pinned by the jailoc release; `version` in [`agents`](#agents) installs another one.
-- jailoc installs the agent with `npm install -g`. For `agy` it downloads the release asset of the VM's architecture (x64 or arm64, glibc), checks its pinned SHA-256 and installs the binary as root into `/usr/local/bin`.
+- jailoc installs the agent with `npm install -g`. For `agy` it downloads the release asset of the VM's architecture (x64 or arm64, glibc), checks its pinned SHA-256 and installs the binary as root into `/usr/local/bin`. For `vibe` it runs `uv tool install` of the PyPI package with the base image's `/usr/bin/python3` (3.12 or later), into a root-owned environment under `/opt/uv-tools`, limited to dependency releases published before the Vibe version.
 - The agent goes into a separate layer on top of the base image, before the workspace `dockerfile` overlay, in every image jailoc builds: the [base image](image-resolution.md#step-5-embedded-dockerfile), a `[base] dockerfile`, and `defaults.image` with a workspace `dockerfile`.
 - An image used directly (workspace `image`, or `defaults.image` without a workspace `dockerfile`) must contain the agent binary.
 - Before a session starts, jailoc checks that the binary is on `PATH` in the VM.
@@ -936,7 +947,7 @@ Settings per agent live in `[defaults.agents.<name>]` and `[workspaces.<ws>.agen
 |-------|------|---------|-------------|
 | `from` | string | | Custom agents only: the built-in agent it is derived from. |
 | `install` | bool | `true` | Install the agent in the images jailoc builds. With `false`, the image must provide the binary, for example through the workspace `dockerfile`. |
-| `version` | string | (pinned) | npm or release version installed instead of the version pinned by jailoc, e.g. `"2.1.400"`. |
+| `version` | string | (pinned) | npm, release or PyPI version installed instead of the version pinned by jailoc, e.g. `"2.1.400"`. |
 | `default_args` | string[] | (built-in) | Optional default arguments of the session command line, such as the flags that enable unattended mode. A set list replaces the built-in ones. See the built-in values under [Coding agents](#coding-agents). |
 | `args` | string[] | `[]` | Arguments appended to every session command line, after `default_args`. |
 | `mounts` | string[] | `[]` | Mounts added while the agent is selected. See [Agent mounts](#agent-mounts). |
@@ -946,7 +957,7 @@ Settings per agent live in `[defaults.agents.<name>]` and `[workspaces.<ws>.agen
 
 Field notes:
 
-- `version`: must be an exact version; dist-tags such as `latest` are rejected. For `agy`, jailoc reads the checksums of another version's assets from the GitHub API.
+- `version`: must be an exact version; dist-tags such as `latest` are rejected. For `agy`, jailoc reads the checksums of another version's assets from the GitHub API. For `vibe`, the version is a PEP 440 version such as `3.3.0rc1`, and jailoc reads its upload time from the PyPI API.
 - `default_args`: an unset field inherits the value from `[defaults]` (or the base agent for a custom agent), falling back to the built-in `default_args` of the agent's harness. `default_args = []` clears them, and a non-empty list replaces them. Each entry is one argument. It doesn't touch the always-present arguments (`--standalone` of `opencode2`, `--settings` and `--extension` of the plugin) or `args`. Each of `default_args` and `args` is inherited independently of the other.
 - `default_args` is not a permission policy. Removing a flag doesn't prevent the agent from running without prompts: imported agent settings, or entries in `args`, can still enable a permission bypass. The VM remains the boundary.
 - `args`: a workspace list replaces the `[defaults]` list; `args = []` clears it. `args = []` removes only the extra arguments you added; the built-in `default_args` stay. `default_args = []` removes the built-in defaults; `args` stay.
@@ -1187,6 +1198,7 @@ The files of the variables other than `include.path` and `includeIf.<condition>.
 | `claude` | `@path` imports in `CLAUDE.md` and the `*.md` files of `~/.claude/rules`, up to four imports deep; `command` hooks and `fileSuggestion` of `settings.json` |
 | `copilot` | the `bash` value, else the `command` value, of `command` hooks in the `*.json` files directly in `~/.copilot/hooks` |
 | `agy` | `@[label](path)` includes in `GEMINI.md`, up to four includes deep |
+| `vibe` | the `command` of `[[hooks]]` entries in `~/.vibe/hooks.toml` |
 | `pi` | none |
 
 - A path is written `~/...` or relative to the file that names it; Claude Code imports escape spaces with `\`. URLs, quoted Claude Code imports, paths in code spans and code blocks, and Claude Code imports inside HTML comments are skipped. A plain `@file` in `GEMINI.md` is not an include.
@@ -1196,7 +1208,7 @@ The files of the variables other than `include.path` and `includeIf.<condition>.
 - A hook is followed only when its whole command is a script path, such as `~/bin/hook.sh` or `$HOME/bin/hook.sh`. A command with arguments, shell syntax or the `exec` form is not followed; a command that mentions `~/` or `$HOME` produces a warning.
 - Skill directories named by the OpenCode `skills` setting are not followed; copy them with [`snapshots`](#snapshots) or share them with [`paths`](#paths).
 - Only regular files under the home directory are copied, each to the same path under `/home/agent`. The copy reads the file without following links, so a file replaced by a link after the check is not copied.
-- jailoc never copies `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.docker`, `~/.kube`, `~/.config/gh`, `~/.git-credentials`, `~/.config/git/credentials`, `$XDG_CONFIG_HOME/git/credentials`, `~/.netrc`, `~/.claude.json`, `~/.claude/.credentials.json`, `~/.copilot/config.json`, `~/.local/share/opencode/auth.json`, `~/.config/opencode/service.json`, `~/.pi/agent/auth.json`, `~/.config/jailoc`, `~/.cache/jailoc-vm`, `~/.local/share/jailoc`, the configuration file that `--config` or `JAILOC_CONFIG` names, or a link to them; it prints a warning instead.
+- jailoc never copies `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.docker`, `~/.kube`, `~/.config/gh`, `~/.git-credentials`, `~/.config/git/credentials`, `$XDG_CONFIG_HOME/git/credentials`, `~/.netrc`, `~/.claude.json`, `~/.claude/.credentials.json`, `~/.copilot/config.json`, `~/.local/share/opencode/auth.json`, `~/.config/opencode/service.json`, `~/.pi/agent/auth.json`, `~/.vibe/.env`, `~/.vibe/oidc_tokens.json`, `~/.vibe/mcp_oauth_tokens.json`, `~/.config/jailoc`, `~/.cache/jailoc-vm`, `~/.local/share/jailoc`, the configuration file that `--config` or `JAILOC_CONFIG` names, or a link to them; it prints a warning instead.
 - Other keys are not followed, such as `apiKey` or `"{file:~/.secrets/key}"` outside a prompt, `apiKeyHelper` and `statusLine` of Claude Code, and the `settings.json` of `pi`.
 - A file is followed only when the agent configuration that names it is copied; `import_config` leaves out both, and a configured [`snapshots`](#snapshots) entry that replaces a configuration file stops jailoc from reading it.
 - jailoc prints the files it copies this way at each start, grouped by the file that names them, and copies at most 256 of them.
@@ -1237,13 +1249,14 @@ When `true`, jailoc adds read-only snapshots of the selected agent's host config
 | `claude` | `~/.claude/CLAUDE.md`, `~/.claude/RTK.md`, `~/.claude/settings.json`, `~/.claude/agents`, `~/.claude/commands`, `~/.claude/hooks`, `~/.claude/skills`, `~/.claude/output-styles`, `~/.claude/rules` |
 | `copilot` | `~/.copilot/copilot-instructions.md`, `~/.copilot/instructions`, `~/.copilot/agents`, `~/.copilot/hooks`, `~/.copilot/skills`, `~/.copilot/mcp-config.json` |
 | `agy` | `~/.gemini/GEMINI.md` |
+| `vibe` | `~/.vibe/AGENTS.md`, `~/.vibe/hooks.toml`, `~/.vibe/agents`, `~/.vibe/prompts`, `~/.vibe/skills`, `~/.vibe/plugins` |
 | `omo` | `~/.omo/omo.jsonc`, `~/.omo/omo.json` |
 | `pi` | `~/.pi/agent/AGENTS.md`, `~/.pi/agent/SYSTEM.md`, `~/.pi/agent/APPEND_SYSTEM.md`, `~/.pi/agent/models.json`, `~/.pi/agent/keybindings.json`, `~/.pi/agent/mcp.json`, `~/.pi/agent/extensions`, `~/.pi/agent/skills`, `~/.pi/agent/prompts`, `~/.pi/agent/themes` |
 
 - Missing sources are skipped. A directory is copied with everything inside it, except as noted for OpenCode.
 - The agent's [`import_config`](#agents) narrows the list to the entries it names, and its `import_config_extra` adds entries to it.
 - Files that the copied configuration names are copied too, see [Named files](#named-files).
-- Logins, sessions and the agents' own `config.json` and `settings.json` of `copilot`, and `settings.json` and `auth.json` of `pi`, stay in the persistent state directory.
+- Logins, sessions and the agents' own `config.json` and `settings.json` of `copilot`, `settings.json` and `auth.json` of `pi`, and `config.toml` and `.env` of `vibe`, stay in the persistent state directory.
 - The OpenCode copy gets the `.gitignore` OpenCode would write (unless the host directory has one).
 - The OpenCode 2 copy includes `service.json` with `{"disabled":true}` so CLI commands run without `--standalone` (such as `opencode debug config`) use a private server instead of failing on the read-only directory.
 - OpenCode doesn't install the dependencies of local plugins in the read-only directory: plugins listed in `plugin` still install into `~/.cache`, but a local plugin that imports a package needs it installed in the image.
@@ -1645,7 +1658,7 @@ A detected native command does not guarantee a visible notification: macOS notif
 
 ### `agent` and `agents`
 
-- `agent` must be `opencode`, `opencode1`, `opencode2`, `claude`, `copilot`, `omo`, `pi`, `agy` or a custom agent defined in the workspace's or the defaults' `agents`.
+- `agent` must be `opencode`, `opencode1`, `opencode2`, `claude`, `copilot`, `omo`, `pi`, `agy`, `vibe` or a custom agent defined in the workspace's or the defaults' `agents`.
 - A key of `agents` that is not a built-in agent is a custom agent:
     - its name must match `^[a-z0-9-]+$`;
     - `from`, set in that table or in the defaults' table of the same name, must be a built-in agent (custom agents cannot be derived from custom agents).

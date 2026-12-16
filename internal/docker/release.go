@@ -45,43 +45,15 @@ func resolveRelease(ctx context.Context, apiBase string, r agent.Release, versio
 // GitHub API. An optional trailing ca is trusted in addition to the system
 // roots, through a private clone of http.DefaultTransport.
 func releaseChecksums(ctx context.Context, apiBase string, r agent.Release, version string, ca ...*BuildCA) (map[string]string, error) {
-	buildCA, err := optionalBuildCA(ca)
-	if err != nil {
-		return nil, fmt.Errorf("fetch release %s of %s: %w", version, r.Repo, err)
-	}
-	client := &http.Client{Timeout: 30 * time.Second}
-	if buildCA != nil {
-		var transport *http.Transport
-		transport, err = buildcaHTTPTransport(buildCA)
-		if err != nil {
-			return nil, fmt.Errorf("fetch release %s of %s: %w", version, r.Repo, err)
-		}
-		defer transport.CloseIdleConnections()
-		client.Transport = transport
-	}
-
-	rawURL := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBase, r.Repo, url.PathEscape(version))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create request for %s: %w", rawURL, err)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := client.Do(req) //nolint:gosec // the URL is built from a built-in repository and a validated version
-	if err != nil {
-		return nil, fmt.Errorf("fetch release %s of %s: %w", version, r.Repo, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch release %s of %s: unexpected status %d", version, r.Repo, resp.StatusCode)
-	}
 	var release struct {
 		Assets []struct {
 			Name   string `json:"name"`
 			Digest string `json:"digest"`
 		} `json:"assets"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&release); err != nil {
-		return nil, fmt.Errorf("decode release %s of %s: %w", version, r.Repo, err)
+	rawURL := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBase, r.Repo, url.PathEscape(version))
+	if err := fetchJSON(ctx, rawURL, "application/vnd.github+json", &release, ca); err != nil {
+		return nil, fmt.Errorf("fetch release %s of %s: %w", version, r.Repo, err)
 	}
 	sums := make(map[string]string, len(agent.ReleaseArchs))
 	for _, arch := range agent.ReleaseArchs {
@@ -101,4 +73,40 @@ func releaseChecksums(ctx context.Context, apiBase string, r agent.Release, vers
 		}
 	}
 	return sums, nil
+}
+
+// fetchJSON decodes the JSON document at rawURL into v. An optional ca is
+// trusted in addition to the system roots, through a private clone of
+// http.DefaultTransport.
+func fetchJSON(ctx context.Context, rawURL, accept string, v any, ca []*BuildCA) error {
+	buildCA, err := optionalBuildCA(ca)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	if buildCA != nil {
+		transport, err := buildcaHTTPTransport(buildCA)
+		if err != nil {
+			return err
+		}
+		defer transport.CloseIdleConnections()
+		client.Transport = transport
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return fmt.Errorf("create request for %s: %w", rawURL, err)
+	}
+	req.Header.Set("Accept", accept)
+	resp, err := client.Do(req) //nolint:gosec // the URL is built from a built-in API, package and a validated version
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected status %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(v); err != nil {
+		return fmt.Errorf("decode %s: %w", rawURL, err)
+	}
+	return nil
 }

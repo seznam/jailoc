@@ -5,12 +5,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLookup(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"opencode", "opencode1", "opencode2", "claude", "copilot", "omo", "pi", "agy"} {
+	for _, name := range []string{"opencode", "opencode1", "opencode2", "claude", "copilot", "omo", "pi", "agy", "vibe"} {
 		h, ok := Lookup(name)
 		if !ok || h.Name != name {
 			t.Fatalf("Lookup(%q) = %+v, %v", name, h, ok)
@@ -48,7 +49,15 @@ func TestHarnessDefinitions(t *testing.T) {
 				t.Fatalf("incomplete harness: %+v", h)
 			}
 			if (h.Package == "") == (h.Release == nil) {
-				t.Fatalf("harness %s needs either an npm package or a release", h.Name)
+				t.Fatalf("harness %s needs either a package or a release", h.Name)
+			}
+			if p := h.PyPI; p != nil {
+				if p.Version != h.Version {
+					t.Fatalf("PyPI release %s, want version %s", p.Version, h.Version)
+				}
+				if _, err := time.Parse(time.RFC3339, p.Uploaded); err != nil {
+					t.Fatalf("PyPI upload time: %v", err)
+				}
 			}
 			if r := h.Release; r != nil {
 				if r.Repo == "" || r.Binary == "" || !strings.Contains(r.Asset, "{arch}") || r.Version != h.Version {
@@ -61,7 +70,7 @@ func TestHarnessDefinitions(t *testing.T) {
 				}
 			}
 			if strings.HasPrefix(h.Version, "v") {
-				t.Fatalf("version %q must be an npm version without v", h.Version)
+				t.Fatalf("version %q must be a package version without v", h.Version)
 			}
 			if len(h.State) == 0 {
 				t.Fatal("harness persists no state")
@@ -95,6 +104,7 @@ func TestCommand(t *testing.T) {
 	pi, _ := Lookup("pi")
 	copilot, _ := Lookup("copilot")
 	agy, _ := Lookup("agy")
+	vibe, _ := Lookup("vibe")
 	opencode, _ := Lookup("opencode")
 	opencode1, _ := Lookup("opencode1")
 	tests := []struct {
@@ -120,6 +130,8 @@ func TestCommand(t *testing.T) {
 		{"copilot plain", copilot, nil, "", false, []string{"copilot", "--allow-all"}},
 		{"agy conversation", agy, nil, "c1", false, []string{"agy", "--dangerously-skip-permissions", "--conversation", "c1"}},
 		{"agy continue", agy, nil, "", true, []string{"agy", "--dangerously-skip-permissions", "--continue"}},
+		{"vibe resume", vibe, nil, "s1", false, []string{"vibe", "--auto-approve", "--trust", "--resume", "s1"}},
+		{"vibe continue", vibe, nil, "", true, []string{"vibe", "--auto-approve", "--trust", "--continue"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

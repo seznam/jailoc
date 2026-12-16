@@ -411,6 +411,15 @@ func BuildWorkspaceLayers(ctx context.Context, base string, l WorkspaceLayers, c
 		h.Release = &r
 		l.Agent = &h
 	}
+	if l.Agent != nil && l.Agent.PyPI != nil {
+		h := *l.Agent
+		p, err := resolvePyPI(ctx, pypiAPI, h.Package, *h.PyPI, h.Version, ca)
+		if err != nil {
+			return "", fmt.Errorf("resolve the %s %s release: %w", h.Title, h.Version, err)
+		}
+		h.PyPI = &p
+		l.Agent = &h
+	}
 	return buildLayerImage(ctx, base, "jailoc-layers", l.label(), buildArgs, func(user string) []byte {
 		return layersDockerfile(l, user)
 	}, ca)
@@ -590,10 +599,13 @@ func chromeInstall(run []byte, version string) string {
 	return b.String()
 }
 
-// agentInstall returns the RUN instruction that installs h.
+// agentInstall returns the instructions that install h.
 func agentInstall(h agent.Harness) string {
 	if h.Release != nil {
 		return releaseInstall(h.Binary, *h.Release)
+	}
+	if h.PyPI != nil {
+		return pypiInstall(h)
 	}
 	// npm installs the pinned version without running curl | bash. npm 11 runs
 	// install scripts of global packages only when allowed; harnesses use them

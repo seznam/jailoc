@@ -113,6 +113,17 @@ func (r Release) AssetName(arch string) string {
 // ReleaseArchs are the architectures of a Release, as in its asset names.
 var ReleaseArchs = []string{"x64", "arm64"}
 
+// PyPI marks an agent whose Package is a Python package that the built-in
+// image layer installs with uv instead of npm.
+type PyPI struct {
+	// Version is the release Uploaded is for.
+	Version string
+	// Uploaded is when the last file of Version was uploaded (RFC 3339).
+	// The install ignores dependency releases uploaded after it, so the
+	// image gets the dependencies that were current for Version.
+	Uploaded string
+}
+
 // StateDir is a home directory of the agent kept across VM restarts.
 type StateDir struct {
 	// Name is the directory under the workspace's persistent home on the
@@ -164,12 +175,14 @@ type Harness struct {
 	// Binary is the command that starts the agent.
 	Binary string
 	// Package and Version are the pinned npm package the built-in image
-	// layer installs.
+	// layer installs, or the Python package with PyPI set.
 	Package string
 	Version string
 	// Release, when set instead of Package, is the native binary of
 	// Version that the built-in image layer installs.
 	Release *Release
+	// PyPI, when set, makes Package a Python package from PyPI.
+	PyPI *PyPI
 	// Continue is the flag that continues the agent's last conversation.
 	Continue string
 	// Resume is the flag that takes the conversation ID to resume.
@@ -612,6 +625,37 @@ var harnesses = []Harness{
 		References:  []Reference{{Path: ".gemini/GEMINI.md", Kind: AntigravityIncludes}},
 		TUIPlugin:   AgyStatusLine,
 		Endpoints:   []string{"generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "accounts.google.com"},
+	},
+	{
+		Name:     "vibe",
+		Title:    "Mistral Vibe",
+		Binary:   "vibe",
+		Package:  "mistral-vibe",
+		Version:  "3.2.1",
+		PyPI:     &PyPI{Version: "3.2.1", Uploaded: "2026-12-03T16:02:09Z"},
+		Continue: "--continue",
+		Resume:   "--resume",
+		// --trust loads the project's .vibe configuration without the
+		// trusted-folder prompt, for this session only.
+		DefaultArgs: []string{"--auto-approve", "--trust"},
+		// Turn off the PyPI version check and the telemetry, experiment
+		// and error reporting services.
+		Env: []string{"VIBE_ENABLE_UPDATE_CHECKS=false", "VIBE_ENABLE_TELEMETRY=false"},
+		// Sessions, logs, trusted folders and the API key, which falls back
+		// to ~/.vibe/.env without a keyring.
+		State: []StateDir{{Name: "vibe", Path: "/home/agent/.vibe"}},
+		// Not config.toml: Vibe writes the selected model and other
+		// preferences there.
+		ConfigFiles: []ConfigFile{
+			{Path: ".vibe/AGENTS.md"},
+			{Path: ".vibe/hooks.toml"},
+			{Path: ".vibe/agents"},
+			{Path: ".vibe/prompts"},
+			{Path: ".vibe/skills"},
+			{Path: ".vibe/plugins"},
+		},
+		References: []Reference{{Path: ".vibe/hooks.toml", Kind: VibeHookCommands}},
+		Endpoints:  []string{"api.mistral.ai", "console.mistral.ai", "chat.mistral.ai", "auth.mistral.ai"},
 	},
 }
 

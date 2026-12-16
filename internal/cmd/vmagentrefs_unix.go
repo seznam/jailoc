@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/BurntSushi/toml"
 	"github.com/tailscale/hujson"
 
 	"github.com/seznam/jailoc/internal/agent"
@@ -42,6 +43,7 @@ var referenceDenied = []string{
 	".git-credentials", ".config/git/credentials", ".netrc",
 	".claude.json", ".claude/.credentials.json", ".copilot/config.json",
 	".local/share/opencode/auth.json", ".config/opencode/service.json", ".pi/agent/auth.json",
+	".vibe/.env", ".vibe/oidc_tokens.json", ".vibe/mcp_oauth_tokens.json",
 }
 
 // referenceStateDirs are the jailoc directories under the home directory
@@ -326,7 +328,7 @@ func (c *referenceCollector) readRefs(p string, kind agent.ReferenceKind, hops i
 				c.readRefs(target, kind, hops+1)
 			}
 		}
-	case agent.ClaudeCommands, agent.CopilotHookCommands:
+	case agent.ClaudeCommands, agent.CopilotHookCommands, agent.VibeHookCommands:
 		commands, err := hookCommands(data, kind)
 		if err != nil {
 			c.warn("cannot read %s for the files it names: %v", displayHome(p, c.home), err)
@@ -640,10 +642,13 @@ type hookCommand struct {
 }
 
 // hookCommands returns the commands of Claude Code settings (command hooks
-// and the file suggestion command) or of a GitHub Copilot CLI hook file
-// (command hooks: bash, else command; exec form exec). Credential helpers
-// such as apiKeyHelper are not followed.
+// and the file suggestion command), of a GitHub Copilot CLI hook file
+// (command hooks: bash, else command; exec form exec) or of a Mistral Vibe
+// hooks.toml. Credential helpers such as apiKeyHelper are not followed.
 func hookCommands(data []byte, kind agent.ReferenceKind) ([]hookCommand, error) {
+	if kind == agent.VibeHookCommands {
+		return vibeHookCommands(data)
+	}
 	v, err := hujson.Parse(data)
 	if err != nil {
 		return nil, err
@@ -676,6 +681,24 @@ func hookCommands(data []byte, kind agent.ReferenceKind) ([]hookCommand, error) 
 				break
 			}
 		}
+	}
+	return out, nil
+}
+
+// vibeHookCommands returns the commands of the [[hooks]] entries of a
+// Mistral Vibe hooks.toml, which run in a shell.
+func vibeHookCommands(data []byte) ([]hookCommand, error) {
+	var file struct {
+		Hooks []struct {
+			Command string `toml:"command"`
+		} `toml:"hooks"`
+	}
+	if _, err := toml.Decode(string(data), &file); err != nil {
+		return nil, err
+	}
+	out := make([]hookCommand, 0, len(file.Hooks))
+	for _, h := range file.Hooks {
+		out = append(out, hookCommand{command: h.Command})
 	}
 	return out, nil
 }

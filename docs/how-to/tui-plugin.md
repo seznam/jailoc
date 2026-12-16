@@ -1,6 +1,6 @@
 # How to use the workspace indicator
 
-The workspace indicator shows `🔒 jailoc / <name>` in the agent's interface, so you can tell a jailoc session from one on the host. Every built-in agent shows it:
+The workspace indicator shows `🔒 jailoc / <name>` in the agent's interface, so you can tell a jailoc session from one on the host. Every built-in agent except Mistral Vibe shows it:
 
 | Agent | Where it shows | How jailoc loads it |
 |-------|----------------|---------------------|

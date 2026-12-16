@@ -1,6 +1,6 @@
 # How jailoc Works
 
-jailoc is a CLI tool that runs coding agents ([OpenCode](https://opencode.ai), Claude Code, GitHub Copilot CLI, OmO, pi or Antigravity CLI, one per workspace) inside per-workspace micro-VMs. Each workspace boots its own libkrun virtual machine, and that VM has three properties:
+jailoc is a CLI tool that runs coding agents ([OpenCode](https://opencode.ai), Claude Code, GitHub Copilot CLI, OmO, pi, Antigravity CLI or Mistral Vibe, one per workspace) inside per-workspace micro-VMs. Each workspace boots its own libkrun virtual machine, and that VM has three properties:
 
 - **Its own kernel.** The agent's processes never run on the host kernel.
 - **Only the directories you share.** The VM sees the host directories shared with it and nothing else on the host.

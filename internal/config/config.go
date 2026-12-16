@@ -36,7 +36,7 @@ const (
 # ubuntu_mirror = "http://cz.archive.ubuntu.com/ubuntu"  # Ubuntu archive of the embedded images
 
 [defaults]
-# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy or an agent defined under agents
+# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy, vibe or an agent defined under agents
 # image = ""
 # env = ["KEY=VALUE"]
 # env_file = ["/path/to/.env"]
@@ -162,7 +162,7 @@ allow = [
 
 [workspaces.default]
 paths = []
-# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy or an agent defined under agents
+# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy, vibe or an agent defined under agents
 # image = ""
 # env = ["KEY=VALUE"]
 # env_file = ["/path/to/.env"]
@@ -1771,6 +1771,9 @@ var (
 	// are rejected: the image layer is rebuilt only when its Dockerfile,
 	// which holds the version, changes.
 	agentVersionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
+	// pypiVersionRe matches exact public PEP 440 versions in normalized
+	// form, the versions of a Python package agent.
+	pypiVersionRe = regexp.MustCompile(`^(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?$`)
 )
 
 // validateAgent checks the agent of a scope and its agents tables. A key
@@ -1800,7 +1803,11 @@ func validateAgent(name string, agents, inherited map[string]AgentSettings, extr
 			}
 			h.Name = key
 		}
-		if s.Version != "" && !agentVersionRe.MatchString(s.Version) {
+		versionRe := agentVersionRe
+		if h.PyPI != nil {
+			versionRe = pypiVersionRe
+		}
+		if s.Version != "" && !versionRe.MatchString(s.Version) {
 			return fmt.Errorf("agents.%s: invalid version %q: must be an exact version such as 1.2.3", key, s.Version)
 		}
 		if s.Profile != nil {
