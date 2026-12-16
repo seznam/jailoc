@@ -729,6 +729,9 @@ pid = os.fork()
 if pid == 0:
     os.setsid()
     s = socket.socket()
+    # Like real servers: TIME_WAIT left by the probes below must not block
+    # the port, while a child still listening on it does.
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(("127.0.0.1", 7777))
     s.listen()
     with open("/tmp/vmtest-svc.child", "w") as f:
