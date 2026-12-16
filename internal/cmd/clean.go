@@ -73,6 +73,9 @@ configuration.`,
 		if err != nil {
 			return err
 		}
+		if err := checkSharedFlags(name, cmd.Flags().Changed, cleanSelected); err != nil {
+			return err
+		}
 		interactive := term.IsTerminal(int(os.Stdin.Fd())) //nolint:gosec // G115: file descriptors fit in int
 		if !interactive && !cleanYes && !isAccessibleEnv() {
 			return errors.New("clean asks for confirmation; run it in a terminal or pass --yes")
@@ -83,6 +86,20 @@ configuration.`,
 		}
 		return cleanVM(cmd.Context(), cfg, name, opts)
 	},
+}
+
+// checkSharedFlags rejects --images and --runtime turned on explicitly for the
+// workspace name: the shared caches are cleaned only without a workspace.
+func checkSharedFlags(name string, changed func(string) bool, selected map[string]*bool) error {
+	if name == "" {
+		return nil
+	}
+	for _, c := range []string{cleanImages, cleanRuntime} {
+		if changed(c) && *selected[c] {
+			return fmt.Errorf("--%s cleans a cache all workspaces share; run jailoc clean without a workspace", c)
+		}
+	}
+	return nil
 }
 
 func init() {

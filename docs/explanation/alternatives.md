@@ -9,7 +9,7 @@ Facts about third-party tools describe their documented behaviour and default se
 jailoc is built around five requirements:
 
 - **A separate kernel.** The agent runs as root with `sudo` and may run its own Docker daemon. A kernel bug or a misconfigured privilege must end in the guest, not on the host.
-- **Network policy enforced outside the sandbox.** Root in the guest must not be able to change it. Private and reserved networks, cloud metadata and the host itself are denied by default; the public internet is allowed. See [Network Isolation](network-isolation.md).
+- **Network policy enforced outside the sandbox.** Root in the guest must not be able to change it. Destinations without an allow rule are denied, and a wildcard allow rule does not open private networks. See [Network Isolation](network-isolation.md).
 - **Local and unmodified agents.** Workspaces run on the developer's machine, with the agent's own CLI and TUI, against the developer's checkout. jailoc does not prescribe the user's instructions, tools, Git workflow or ticket system.
 - **macOS and Linux hosts.** Apple silicon Macs and Linux with KVM, with the same behaviour.
 - **Ordinary Docker images.** Workspace images are Dockerfiles, so existing toolchains and presets carry over.
@@ -36,6 +36,7 @@ No single alternative below meets all five out of the box. Some meet more of the
 | Landlock | ❌ Kernel access-control rules | Linux | ⚠️ TCP port rules | ❌ | ✅ GPL-2.0 (Linux kernel) |
 | Seatbelt (`sandbox-exec`) | ❌ Kernel policy (MAC) | macOS | ⚠️ IP and port rules | ❌ | ❌ Closed, part of macOS |
 | Claude Code, Codex, Gemini CLI sandboxes | ❌ Seatbelt, bubblewrap, or a container | macOS, Linux (Windows for some) | ⚠️ Proxy with a domain allowlist (Claude Code, Codex) | ✅ | ⚠️ Codex, Gemini CLI and Claude Code's sandbox runtime Apache-2.0; Claude Code proprietary |
+| [Strands Box](#strands-box) | ❌ Process sandbox, shared kernel | macOS (Apple silicon), Linux (arm64, x86_64) | ⚠️ HTTP(S) gateway with host, resolved IP and request policy; the `Open` starter permits LAN access | ✅ | ✅ Apache-2.0 |
 | Microsoft MXC | ⚠️ Per-OS backend (Seatbelt, bubblewrap, Windows containers, experimental micro-VM) | Windows, Linux, macOS | ⚠️ Policy-defined, backend-dependent | ✅ | ✅ MIT |
 | Firecracker, Cloud Hypervisor, QEMU `microvm` | ✅ Hardware VM | Linux (Cloud Hypervisor also Windows) | ❌ None; TAP and NAT are left to the user | ❌ | ✅ Apache-2.0, Apache-2.0/BSD-3, GPL-2.0 |
 | Lima, Colima, OrbStack, Vagrant | ⚠️ General-purpose Linux VM, shared by projects | macOS, Linux | ❌ None beyond the VM's NAT | ❌ | ⚠️ Lima Apache-2.0, Colima MIT; OrbStack proprietary, paid for commercial use; Vagrant BUSL-1.1 |
@@ -82,7 +83,7 @@ Containers share the host kernel, so a kernel bug, a mounted Docker socket or `-
 - Before anything starts, it refuses `.env` files in the workspace unless they are symlinks into the `secrets/` directory of agent-sandbox's own configuration directory and ignored by a tracked `.gitignore`.
 - Docker inside the sandbox is not supported, and the agent does not get root.
 
-jailoc boots a separate kernel, enforces IP and DNS policy and allows the public internet by default.
+jailoc boots a separate kernel and enforces IP and DNS policy, with explicit rules for public and private destinations.
 
 ### systemd-nspawn
 
@@ -133,6 +134,16 @@ Claude Code and Codex CLI run commands under Seatbelt on macOS and bubblewrap on
 
 They can run inside a jailoc workspace.
 
+### Strands Box
+
+[Strands Box](https://github.com/strands-agents/box/tree/v0.4.1) runs a host-installed agent such as Claude Code, Codex, Kiro CLI or pi. It uses [Seatbelt on macOS and namespaces and seccomp on Linux](https://github.com/strands-agents/box/blob/v0.4.1/docs/design/platform-differences.md), so it needs no guest image or hypervisor. A profile combines agent, provider and tool packs; projects that use the same profile share its agent state. jailoc keeps agent state per workspace by default and runs the tools in a Linux guest.
+
+- **Action policy.** [Dogwood](https://github.com/strands-agents/box/blob/v0.4.1/docs/cli/how-box-works.md#policy) governs brokered shell commands, HTTP requests and MCP calls. Rules can use history, for example to cap requests per hour, and `box runs history` shows which rule decided each request. By default, [Dogwood file rules](https://github.com/strands-agents/box/blob/v0.4.1/docs/cli/file-rules.md) apply to the brokered shell and Python; the agent's native file tools and external programs use OS filesystem grants. jailoc controls what the VM can reach but does not authorize individual shell commands or MCP calls.
+- **Network.** Box's [HTTP(S) gateway](https://github.com/strands-agents/box/blob/v0.4.1/docs/design/egress.md) checks the hostname, resolved IP and each HTTP request, terminating TLS to inspect it. The default interactive [`Open` starter](https://github.com/strands-agents/box/blob/v0.4.1/resources/policies/open/README.md) permits LAN access; [`Scoped`](https://github.com/strands-agents/box/blob/v0.4.1/resources/policies/scoped/README.md) limits destinations to what packs and profiles allow. jailoc instead filters DNS and TCP/UDP flows, denies unmatched destinations and inspects TLS only when an [HTTP rule](network-isolation.md#tls-inspection) calls for it.
+- **Credentials.** Box can [keep an API token on the host](https://github.com/strands-agents/box/blob/v0.4.1/docs/cli/how-box-works.md#credentials) and substitute it for a placeholder on permitted requests to a configured destination. Processes in the box can use the route without seeing the token. jailoc [workspace secrets](secrets.md) enter the guest as environment variables or files in memory and are readable by the agent; forwarded SSH and GPG private keys stay on the host.
+
+Box fits a host-native workflow that needs command or MCP policy, or API access without giving the agent the raw token. jailoc fits work that needs a separate kernel, [detachable sessions](../how-to/sessions.md), an in-guest Docker daemon or forwarded dev servers. Box's [experimental ingress](https://github.com/strands-agents/box/blob/v0.4.1/docs/design/ingress.md) covers the agent's own listener, not dev servers it starts through ordinary tool packs.
+
 ### Microsoft MXC
 
 [MXC](https://github.com/microsoft/mxc) is one JSON policy format over per-OS backends: Windows containers and Sandbox, bubblewrap or LXC on Linux, Seatbelt on macOS, and an experimental micro-VM. Its documentation says its profiles are not yet security boundaries.
@@ -176,7 +187,7 @@ Apple's [`container`](https://github.com/apple/container) runs each container in
 
 ### microsandbox
 
-[microsandbox](https://github.com/superradcompany/microsandbox) also runs OCI images in libkrun VMs, with a similar default policy (public internet allowed, private and metadata destinations blocked, DNS filtering). It is an SDK sandbox for code an application sends it; jailoc manages interactive agent workspaces with persistent state and SSH sessions.
+[microsandbox](https://github.com/superradcompany/microsandbox) also runs OCI images in libkrun VMs. Its default network policy allows the public internet, blocks private and metadata destinations, and filters DNS. It is an SDK sandbox for code an application sends it; jailoc manages interactive agent workspaces with persistent state and SSH sessions.
 
 ### Arrakis
 
@@ -192,7 +203,7 @@ Most local sandboxes that filter traffic either run a firewall inside the sandbo
 
 - **Firewall rules inside the sandbox** are under the control of anything that gets root there. jailoc's guest has root by design, so its policy has to live on the host.
 - **Host firewall rules** (iptables, nftables, pf) need root on the host, differ between Linux and macOS, and are shared state that VPN clients, Docker and other tools also modify.
-- **An HTTP proxy** sees only traffic that is sent to it and decides by domain name. Raw TCP, UDP, SSH and DNS need separate handling, and a domain says nothing about the address it resolves to.
+- **An HTTP proxy** only sees traffic sent through it. Raw TCP, UDP, SSH and DNS need separate handling, and a hostname check alone says nothing about the resolved address.
 
 The guest's only network device is connected to a per-workspace broker process, which runs a full TCP/IP stack in userspace and opens a host socket only for flows its policy allows. The broker:
 

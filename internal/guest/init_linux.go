@@ -1024,3 +1024,34 @@ func Exec(dir string, extraEnv, args []string) error {
 	}
 	return syscall.Exec(path, args, env) //nolint:gosec // G204: command chosen by the jailoc host
 }
+
+// lookCommand checks that [Exec] finds the program name in dir: a name with
+// a slash relative to dir, any other in PATH, searched as exec.LookPath
+// searches it after Exec changes to dir. The name is not cleaned, so ".."
+// after a symlink or a missing directory resolves as it does in Exec.
+func lookCommand(dir, name string) error {
+	if strings.Contains(name, "/") {
+		file := name
+		if dir != "" && !filepath.IsAbs(name) {
+			file = dir + "/" + name
+		}
+		if _, err := exec.LookPath(file); err != nil {
+			return fmt.Errorf("run %s: %w", name, err)
+		}
+		return nil
+	}
+	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
+		file := filepath.Join(cmp.Or(entry, "."), name)
+		if filepath.IsAbs(file) {
+			if _, err := exec.LookPath(file); err == nil {
+				return nil
+			}
+			continue
+		}
+		// Exec rejects a match in a relative entry, which resolves from dir.
+		if _, err := exec.LookPath(cmp.Or(dir, ".") + "/" + file); err == nil {
+			return fmt.Errorf("run %s: %w", name, &exec.Error{Name: name, Err: exec.ErrDot})
+		}
+	}
+	return fmt.Errorf("run %s: %w", name, &exec.Error{Name: name, Err: exec.ErrNotFound})
+}
