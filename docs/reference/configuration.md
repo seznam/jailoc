@@ -1491,10 +1491,11 @@ command = ["orca-ide", "serve", "--port", "6769", "--bind", "0.0.0.0", "--pairin
 - Workspace-only: `[defaults]` has no `services`.
 - At most 16 services per workspace. Validation rejects an empty `command`, an empty program and arguments with a NUL byte.
 - jailoc-guest starts the services after `jailoc up` delivers the [secrets](#secrets), in the working directory of a session (the first `paths` entry, or `/home/agent`), as the agent user, with the environment of a new session, including `env`, `env_file` and environment secrets.
-- Each service runs in its own session and process group. When it exits, for any reason, it is started again after 1 second, doubling up to 30 seconds while it keeps exiting within a minute of its start.
+- Each service runs in its own session and process group, and in its own cgroup, `/sys/fs/cgroup/jailoc.services/<name>`, which holds every process it starts, also ones that move to another session. When the started process exits, for any reason, the guest kills what is left in the cgroup and starts the service again after 1 second, doubling up to 30 seconds while it keeps exiting within a minute of its start.
 - Standard output and standard error go to `/var/log/jailoc-service-<name>.log` in the VM, rotated to `.1` at 1 MiB. The guest console log, which [`jailoc logs`](cli.md#jailoc-logs) prints, records each start and exit.
 - `jailoc reload` starts added services, stops removed ones and restarts those whose `command` changed, after delivering the secrets. A service that keeps running keeps the environment of its last start; changes to `env`, `env_file` and secrets reach it when it next starts.
-- A stopped service gets `SIGTERM` for its process group and, after 5 seconds, `SIGKILL`. `jailoc down` and `jailoc restart` stop every service.
+- A stopped service gets `SIGTERM` for every process in its cgroup and, when any is left after 5 seconds, `SIGKILL`. `jailoc down` and `jailoc restart` stop every service.
+- On a guest kernel without cgroup v2 or `cgroup.kill`, services run without cgroups: signals reach only the process group of the service, so a process that left it keeps running after a restart. The guest console log warns about it.
 - Services are not sessions: [`jailoc sessions`](cli.md#jailoc-sessions) does not list them.
 - A VM started by a jailoc release that predates `services` runs none; `jailoc reload` lists `services` as a change that needs `jailoc restart`.
 

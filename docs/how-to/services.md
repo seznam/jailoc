@@ -35,7 +35,7 @@ The service runs like a new agent session:
 The VM starts services once the secrets have arrived, a moment after the VM boots.
 
 !!! warning
-    The command must stay in the foreground. A program that forks into the background and exits (a daemon mode, `nohup … &`, a wrapper script that starts the real server and returns) looks like a crash, so the VM starts it again and again. Use the program's foreground mode, for example `orca-ide serve` rather than a script that runs it in the background.
+    The command must stay in the foreground. A program that forks into the background and exits (a daemon mode, `nohup … &`, a wrapper script that starts the real server and returns) looks like a crash: the VM ends what it left running and starts the command again and again. Use the program's foreground mode, for example `orca-ide serve` rather than a script that runs it in the background.
 
 ## Reach the service from the host
 
@@ -78,7 +78,7 @@ Services are not sessions, so `jailoc sessions` doesn't list them and `jailoc --
 
 ## Restart after a crash
 
-When a service exits, for any reason, the VM starts it again after 1 second. If it keeps exiting within a minute of starting, the wait doubles each time, up to 30 seconds, so a broken service doesn't spin the CPU. Once it runs for a minute, the wait goes back to 1 second.
+When a service exits, for any reason, the VM ends any processes it left running and starts it again after 1 second. If it keeps exiting within a minute of starting, the wait doubles each time, up to 30 seconds, so a broken service doesn't spin the CPU. Once it runs for a minute, the wait goes back to 1 second.
 
 To restart a service by hand, end its process; the VM starts it again:
 
@@ -104,6 +104,8 @@ jailoc reload myproject
 A running service keeps the environment it started with. Changes to `env`, `env_file` and secrets reach it when it next starts: after a crash, a change to its `command` or `jailoc restart`.
 
 `jailoc down` and `jailoc restart` stop every service. A stopped service gets `SIGTERM` and, if it is still running after 5 seconds, `SIGKILL`.
+
+Stopping or restarting a service ends every process it started, also background processes in a session of their own, such as children a Node launcher starts with `detached: true`. A process left behind can't keep a port the restarted service needs.
 
 ## Keep the service's state across restarts
 

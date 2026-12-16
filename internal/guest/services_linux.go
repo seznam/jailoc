@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sync"
 	"syscall"
@@ -30,10 +31,11 @@ type serviceManager struct {
 // serviceHandle is a running service supervisor.
 type serviceHandle interface {
 	service() Service
-	// halt stops the supervisor and returns the process group leader of the
-	// service it started last, still to be stopped, or 0.
-	halt() int
-	// release closes the output log once the service is gone.
+	// halt stops the supervisor and returns the processes of its service,
+	// still to be stopped, or nil.
+	halt() serviceProcs
+	// release closes the output log and removes the cgroup once the service
+	// is gone.
 	release()
 }
 
@@ -99,37 +101,38 @@ func (m *serviceManager) stop() {
 	stopServices(m.logger, handles, serviceTermWait)
 }
 
-// stopServices halts the supervisors, sends TERM to the process groups of
-// their services, waits up to termWait for the leaders to exit and kills the
-// groups, which also ends children that ignore TERM.
+// stopServices halts the supervisors, sends TERM to the processes of their
+// services (their cgroups, or process groups without one), waits up to
+// termWait for all of them to exit and kills what is left, which also ends
+// processes that ignore TERM.
 func stopServices(logger *slog.Logger, handles []serviceHandle, termWait time.Duration) {
 	type proc struct {
-		name string
-		pid  int
+		name  string
+		procs serviceProcs
 	}
 	var procs []proc
 	for _, h := range handles {
-		if pid := h.halt(); pid > 0 {
-			procs = append(procs, proc{h.service().Name, pid})
+		if p := h.halt(); p != nil {
+			procs = append(procs, proc{h.service().Name, p})
 		}
 		logger.Info("service stopped", "service", h.service().Name)
 	}
 	for _, p := range procs {
-		signalService(logger, p.name, p.pid, syscall.SIGTERM)
+		p.procs.signal(logger, p.name, syscall.SIGTERM)
 	}
-	// Wait for the whole group, not only its leader: a wrapper such as sh or
-	// npm may exit at once while the server it started still shuts down.
+	// Wait for every process, not only the one started: a wrapper such as sh
+	// or npm may exit at once while the server it started still shuts down.
 	deadline := time.Now().Add(termWait)
 	for _, p := range procs {
-		for groupAlive(p.pid) && time.Now().Before(deadline) {
+		for p.procs.alive() && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
 		}
-		if groupAlive(p.pid) {
-			logger.Warn("service ignored TERM, killing", "service", p.name, "pid", p.pid)
+		if p.procs.alive() {
+			logger.Warn("service ignored TERM, killing", "service", p.name)
 		}
 	}
 	for _, p := range procs {
-		signalService(logger, p.name, p.pid, syscall.SIGKILL)
+		p.procs.kill(logger, p.name)
 	}
 	for _, h := range handles {
 		h.release()
@@ -160,8 +163,8 @@ type serviceLoop struct {
 	start func() (int, error)
 	// running reports whether the service process pid still runs.
 	running func(pid int) bool
-	// reap ends what is left of the process group of pid after the leader
-	// exited.
+	// reap ends what is left of the service after the process pid exited:
+	// its cgroup, or its process group without one.
 	reap func(pid int)
 	now  func() time.Time
 	// wait sleeps d and reports true, or returns false as soon as stop is
@@ -198,9 +201,13 @@ func (l serviceLoop) run(logger *slog.Logger, stop <-chan struct{}) {
 // serviceSupervisor keeps one service running.
 type serviceSupervisor struct {
 	svc    Service
+	logger *slog.Logger
 	stopCh chan struct{}
 	done   chan struct{}
 	log    *rotatingLog
+	// cgroup holds the processes of the service; empty when the guest runs
+	// services without cgroups.
+	cgroup serviceCgroup
 	mu     sync.Mutex
 	// pid is the service started last; 0 before the first start and after
 	// its group was reaped.
@@ -209,16 +216,27 @@ type serviceSupervisor struct {
 
 func (s *serviceSupervisor) service() Service { return s.svc }
 
-func (s *serviceSupervisor) release() { _ = s.log.Close() }
+func (s *serviceSupervisor) release() {
+	_ = s.log.Close()
+	if s.cgroup != "" {
+		s.cgroup.remove(s.logger, s.svc.Name)
+	}
+}
 
-func (s *serviceSupervisor) halt() int {
+func (s *serviceSupervisor) halt() serviceProcs {
 	close(s.stopCh)
 	<-s.done
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pid := s.pid
 	s.pid = 0
-	return pid
+	switch {
+	case s.cgroup != "":
+		return s.cgroup
+	case pid > 0:
+		return processGroup(pid)
+	}
+	return nil
 }
 
 // serviceRun is how the guest starts the processes of services: as the
@@ -234,6 +252,17 @@ type serviceRun struct {
 	dir     string
 	// cred switches the service to the agent user; nil keeps the caller's.
 	cred *syscall.Credential
+	// cgroupRoot, when set, holds a cgroup per service that the service is
+	// started into.
+	cgroupRoot string
+}
+
+// cgroup returns the cgroup of svc, or "" without cgroups.
+func (run serviceRun) cgroup(svc Service) serviceCgroup {
+	if run.cgroupRoot == "" {
+		return ""
+	}
+	return serviceCgroup(filepath.Join(run.cgroupRoot, svc.Name))
 }
 
 // serviceLauncher returns the launch function of the guest's service
@@ -255,28 +284,30 @@ func serviceLauncher(logger *slog.Logger, acct account, base []string, workDir s
 		"SHELL=" + acct.shell,
 	})
 	run := serviceRun{self: self, env: programLastWins(env), envFile: EnvFile, dir: dir, cred: &syscall.Credential{Uid: acct.uid, Gid: acct.gid}}
-	chown := func(path string) error {
-		if err := os.Chown(path, int(acct.uid), int(acct.gid)); err != nil {
-			return fmt.Errorf("chown %s: %w", path, err)
-		}
-		return nil
+	if err := initServiceCgroups(serviceCgroupRoot); err != nil {
+		logger.Warn("services run without cgroups; processes that leave their process group outlive a restart", "error", err)
+	} else {
+		run.cgroupRoot = serviceCgroupRoot
 	}
+	toAgent := func(path string) error { return chown(path, acct) }
 	return func(svc Service) serviceHandle {
-		return startServiceSupervisor(logger, svc, run, newRotatingLog(ServiceLogPath(svc.Name), serviceLogMax, chown))
+		return startServiceSupervisor(logger, svc, run, newRotatingLog(ServiceLogPath(svc.Name), serviceLogMax, toAgent))
 	}, nil
 }
 
 func startServiceSupervisor(logger *slog.Logger, svc Service, run serviceRun, log *rotatingLog) *serviceSupervisor {
 	s := &serviceSupervisor{
 		svc:    svc,
+		logger: logger,
 		stopCh: make(chan struct{}),
 		done:   make(chan struct{}),
 		log:    log,
+		cgroup: run.cgroup(svc),
 	}
 	loop := serviceLoop{
 		name: svc.Name,
 		start: func() (int, error) {
-			pid, err := run.start(svc, s.log)
+			pid, err := run.start(logger, svc, s.log)
 			if err != nil {
 				return 0, err
 			}
@@ -292,7 +323,14 @@ func startServiceSupervisor(logger *slog.Logger, svc Service, run serviceRun, lo
 			if s.pid != pid {
 				return
 			}
-			signalService(logger, svc.Name, pid, syscall.SIGKILL)
+			// Processes the service started may have left its process
+			// group; the cgroup still holds them, and one left running
+			// could keep a port the next start needs.
+			if s.cgroup != "" {
+				s.cgroup.kill(logger, svc.Name)
+			} else {
+				signalService(logger, svc.Name, pid, syscall.SIGKILL)
+			}
 			s.pid = 0
 		},
 		now: time.Now,
@@ -314,10 +352,20 @@ func startServiceSupervisor(logger *slog.Logger, svc Service, run serviceRun, lo
 	return s
 }
 
-// start starts svc in its own session and process group with its output
-// going to log. Its exit status is collected by the reaper, so it is tracked
-// by PID only.
-func (run serviceRun) start(svc Service, log io.Writer) (int, error) {
+// start starts svc in its own session and process group, and in its cgroup
+// when the guest has them, with its output going to log. Its exit status is
+// collected by the reaper, so it is tracked by PID only.
+func (run serviceRun) start(logger *slog.Logger, svc Service, log io.Writer) (int, error) {
+	attr := &syscall.SysProcAttr{Setsid: true, Credential: run.cred}
+	if cg := run.cgroup(svc); cg != "" {
+		dir, err := cg.open(logger, svc.Name)
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = dir.Close() }()
+		attr.UseCgroupFD = true
+		attr.CgroupFD = int(dir.Fd()) //nolint:gosec // G115: file descriptors fit in int
+	}
 	r, w, err := os.Pipe()
 	if err != nil {
 		return 0, fmt.Errorf("create output pipe: %w", err)
@@ -331,7 +379,7 @@ func (run serviceRun) start(svc Service, log io.Writer) (int, error) {
 	cmd.Dir = run.dir
 	cmd.Stdout = w
 	cmd.Stderr = w
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: run.cred}
+	cmd.SysProcAttr = attr
 	err = cmd.Start()
 	_ = w.Close()
 	if err != nil {

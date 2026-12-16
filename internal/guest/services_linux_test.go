@@ -6,10 +6,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // fakeService drives serviceLoop with a clock that wait advances. Each start
@@ -108,9 +111,9 @@ type fakeHandle struct {
 	released bool
 }
 
-func (h *fakeHandle) service() Service { return h.svc }
-func (h *fakeHandle) halt() int        { h.halted = true; return 0 }
-func (h *fakeHandle) release()         { h.released = true }
+func (h *fakeHandle) service() Service   { return h.svc }
+func (h *fakeHandle) halt() serviceProcs { h.halted = true; return nil }
+func (h *fakeHandle) release()           { h.released = true }
 
 func TestServiceManager(t *testing.T) {
 	t.Parallel()
@@ -198,7 +201,7 @@ func TestServiceRunStart(t *testing.T) {
 	log := newRotatingLog(logPath, serviceLogMax, nil)
 	t.Cleanup(func() { _ = log.Close() })
 	run := serviceRun{self: self, env: []string{"PATH=/usr/bin:/bin", "SERVICE_TEST=hello"}, dir: dir}
-	pid, err := run.start(Service{Name: "svc", Argv: []string{"/bin/sh", "-c", `echo "$SERVICE_TEST from $(pwd)"; echo err >&2`}}, log)
+	pid, err := run.start(discardLogger(), Service{Name: "svc", Argv: []string{"/bin/sh", "-c", `echo "$SERVICE_TEST from $(pwd)"; echo err >&2`}}, log)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -289,9 +292,9 @@ type pidHandle struct {
 	pid int
 }
 
-func (h pidHandle) service() Service { return h.svc }
-func (h pidHandle) halt() int        { return h.pid }
-func (h pidHandle) release()         {}
+func (h pidHandle) service() Service   { return h.svc }
+func (h pidHandle) halt() serviceProcs { return processGroup(h.pid) }
+func (h pidHandle) release()           {}
 
 // TestStopServicesWaitsForGroup checks that stopServices gives the whole
 // process group the TERM grace period, not only its leader: here the leader
@@ -359,7 +362,7 @@ func TestServiceRunStartUsesEnvFile(t *testing.T) {
 	log := newRotatingLog(logPath, serviceLogMax, nil)
 	t.Cleanup(func() { _ = log.Close() })
 	run := serviceRun{self: self, env: []string{"PATH=/usr/bin:/bin"}, envFile: envFile, dir: dir}
-	if _, err := run.start(Service{Name: "svc", Argv: []string{"mytool"}}, log); err != nil {
+	if _, err := run.start(discardLogger(), Service{Name: "svc", Argv: []string{"mytool"}}, log); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -372,5 +375,112 @@ func TestServiceRunStartUsesEnvFile(t *testing.T) {
 			t.Fatalf("log = %q, want the program found on the PATH of the env file", b)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// testCgroupRoot creates a cgroup for the test below the cgroup v2 root, or
+// skips the test where it cannot (not root, no cgroup v2).
+func testCgroupRoot(t *testing.T) string {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to create cgroups")
+	}
+	root := filepath.Join("/sys/fs/cgroup", "jailoc-test-"+strconv.Itoa(os.Getpid())+"-"+t.Name())
+	if err := initServiceCgroups(root); err != nil {
+		t.Skipf("no cgroup v2 with cgroup.kill: %v", err)
+	}
+	t.Cleanup(func() {
+		entries, _ := os.ReadDir(root)
+		for _, e := range entries {
+			if e.IsDir() {
+				cg := serviceCgroup(filepath.Join(root, e.Name()))
+				cg.kill(discardLogger(), e.Name())
+				_ = os.Remove(string(cg))
+			}
+		}
+		_ = os.Remove(root)
+	})
+	return root
+}
+
+// waitPID waits for path to hold a PID other than not and returns it.
+func waitPID(t *testing.T, path string, not int) int {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		b, _ := os.ReadFile(path) //nolint:gosec // G304: test path
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid != not {
+			return pid
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s holds %q, want a new PID", path, b)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// processGone waits up to d for pid to exit (or be a zombie).
+func processGone(pid int, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for {
+		if !leaderRunning(pid) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestServiceCgroupEndsDetachedChildren checks that a service whose launcher
+// dies leaves no process behind, also one in its own session that would keep
+// a port, before it starts again, and that stopping it ends the restarted
+// one too and removes its cgroup.
+func TestServiceCgroupEndsDetachedChildren(t *testing.T) {
+	t.Parallel()
+	root := testCgroupRoot(t)
+	dir := t.TempDir()
+	self := filepath.Join(dir, "guest")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\nshift 4\nexec \"$@\"\n"), 0o700); err != nil { //nolint:gosec // G306: executable test script
+		t.Fatal(err)
+	}
+	launcherPID, childPID := filepath.Join(dir, "launcher"), filepath.Join(dir, "child")
+	// The child moves to a session of its own, like a Node child started with
+	// detached: true, and ignores TERM.
+	script := `echo $$ > "$LAUNCHER"; setsid sh -c 'trap "" TERM; echo $$ > "$CHILD"; while :; do sleep 0.1; done' & wait`
+	svc := Service{Name: "svc", Argv: []string{"/bin/sh", "-c", script}}
+	run := serviceRun{self: self, env: []string{"PATH=/usr/bin:/bin", "LAUNCHER=" + launcherPID, "CHILD=" + childPID}, dir: dir, cgroupRoot: root}
+	log := newRotatingLog(filepath.Join(dir, "svc.log"), serviceLogMax, nil)
+	s := startServiceSupervisor(discardLogger(), svc, run, log)
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			stopServices(discardLogger(), []serviceHandle{s}, time.Second)
+		}
+	})
+
+	launcher := waitPID(t, launcherPID, 0)
+	child := waitPID(t, childPID, 0)
+	if sid, err := unix.Getsid(child); err != nil || sid == launcher {
+		t.Fatalf("child session = %d, %v; want one of its own", sid, err)
+	}
+	if err := syscall.Kill(launcher, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if !processGone(child, 5*time.Second) {
+		t.Fatal("the detached child outlived its launcher")
+	}
+	// The supervisor starts the service again after its backoff.
+	waitPID(t, launcherPID, launcher)
+	next := waitPID(t, childPID, child)
+
+	stopServices(discardLogger(), []serviceHandle{s}, 500*time.Millisecond)
+	stopped = true
+	if !processGone(next, time.Second) {
+		t.Error("the child of the restarted service outlived stopServices")
+	}
+	if _, err := os.Stat(string(run.cgroup(svc))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("service cgroup left after stop: %v", err)
 	}
 }
