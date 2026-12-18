@@ -3455,3 +3455,282 @@ func TestProxyStatusSeparatesRecordedFromVerifiedTrust(t *testing.T) {
 	}
 	assertContains(t, h2.mustRunStatus(), "(unreadable)")
 }
+
+// Replacing a legacy P-256 proxy CA.
+
+// useLegacyCAHarness is an installed darwin host whose proxy CA is a legacy
+// one, trusted in the login keychain and in a Firefox database, with a broker
+// proxy attached.
+func useLegacyCAHarness(t *testing.T) (h *hostHarness, legacy proxyCA, nssDB string) {
+	t.Helper()
+	h = useHostHarness(t, "darwin", hostTestConfig, hostTestOriginal)
+	nssDB = h.addNSSDatabase("Library/Application Support/Firefox/Profiles/abc.default")
+	h.mustRun("install", "--yes")
+	h.rotateCA()
+	legacy = writeLegacyProxyCA(t)
+	st := h.installState()
+	st.CACertSHA256, _ = caFingerprints(legacy.root.Raw)
+	st.CACertPEM = legacy.rootPEM
+	if len(st.NSSDatabases) == 0 || !st.MacOSKeychainCert {
+		t.Fatalf("the first install did not record keychain and NSS trust: %+v", st)
+	}
+	if err := proxyhost.WriteInstallState(proxyInstallStatePath(), st); err != nil {
+		t.Fatal(err)
+	}
+	h.useNSSInspection(map[string][]byte{nssDB: legacy.rootPEM})
+	h.proxy = &proxyState{ListenerBroker: true, Config: proxyConfigPath(), Workspaces: map[string][]string{"app": nil}}
+	h.priv, h.commands, h.imports, h.restarted = nil, nil, nil, nil
+	return h, legacy, nssDB
+}
+
+func TestProxyInstallDeclineKeepsLegacyCA(t *testing.T) {
+	h, legacy, _ := useLegacyCAHarness(t)
+	stateBefore := h.installState()
+	h.answers = "n\n"
+
+	out := h.mustRun("install")
+	assertContains(t, out, "Aborted.")
+	if onDisk, err := os.ReadFile(proxyCACertPath()); err != nil || !bytes.Equal(onDisk, legacy.rootPEM) {
+		t.Errorf("a declined install replaced the legacy CA (read err %v)", err)
+	}
+	if len(h.priv) != 0 || len(h.commands) != 0 || len(h.restarted) != 0 {
+		t.Errorf("a declined install ran %d privileged and %d user commands and restarted %v", len(h.priv), len(h.commands), h.restarted)
+	}
+	if got := h.installState(); got.CACertSHA256 != stateBefore.CACertSHA256 {
+		t.Errorf("the declined install changed the recorded CA to %s", got.CACertSHA256)
+	}
+}
+
+func TestProxyStatusShowsLegacyCADeadline(t *testing.T) {
+	h, _, _ := useLegacyCAHarness(t)
+	out := h.mustRunStatus()
+	for _, want := range []string{"legacy P-256 CA", "March 15, 2027", "`jailoc proxy install`", "remove " + shortenHome(proxyCACertPath(), h.home) + " by hand"} {
+		assertContains(t, out, want)
+	}
+	h.mustRun("install", "--yes")
+	if out := h.mustRunStatus(); strings.Contains(out, "legacy") || strings.Contains(out, "March 15, 2027") {
+		t.Errorf("status still reports a legacy CA after the replacement:\n%s", out)
+	}
+}
+
+func TestProxyInstallReplacesLegacyCA(t *testing.T) {
+	h, legacy, nssDB := useLegacyCAHarness(t)
+	legacySHA1 := pemSHA1(legacy.rootPEM)
+
+	out := h.mustRun("install", "--yes")
+	assertContains(t, out, "Restarted the background proxy with the new proxy CA.")
+
+	onDisk, err := os.ReadFile(proxyCACertPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, canonical, err := parseProxyRootPEM(onDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(onDisk, legacy.rootPEM) || isLegacyProxyRoot(root) {
+		t.Fatal("the legacy CA was not replaced by a P-384 one")
+	}
+	if got := h.installState().CACertSHA256; got != sha256Hex(root.Raw) {
+		t.Errorf("recorded CA = %s, want the new root %s", got, sha256Hex(root.Raw))
+	}
+	// The old CA leaves the keychain and NSS before the new one is trusted,
+	// and the new one is what the tools import.
+	del := h.commandIndex("security", "delete-certificate", "-Z", legacySHA1)
+	add := h.commandIndex("security", "add-trusted-cert")
+	if del < 0 || add < 0 || del > add {
+		t.Errorf("want the legacy CA (%s) deleted before the new one is trusted, got %v", legacySHA1, h.commands)
+	}
+	if !h.hasCommand("certutil", "-d", "sql:"+nssDB, "-D") || !h.hasCommand("certutil", "-d", "sql:"+nssDB, "-A") {
+		t.Errorf("the NSS database %s did not swap the CA: %v", nssDB, h.commands)
+	}
+	for _, imp := range h.imports {
+		if !bytes.Equal(imp.data, canonical) {
+			t.Errorf("a trust tool imported something other than the new root:\n%s", imp.data)
+		}
+	}
+	if len(h.imports) == 0 {
+		t.Error("nothing was imported")
+	}
+	if want := [][]string{{"app"}}; !reflect.DeepEqual(h.restarted, want) {
+		t.Errorf("restarted proxies = %v, want %v", h.restarted, want)
+	}
+	if len(h.priv) != 0 {
+		t.Errorf("an installed, running broker was touched: %d privileged call(s)", len(h.priv))
+	}
+}
+
+// assertCARecoverySteps checks that err keeps the cause and says how to
+// finish a rotation that failed after the new CA replaced the legacy one.
+func assertCARecoverySteps(t *testing.T, err error, cause string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("want an error after the CA was replaced")
+	}
+	for _, want := range []string{cause, "new proxy CA stays", "`jailoc proxy stop`", "`jailoc proxy install`", "`jailoc up`"} {
+		assertContains(t, err.Error(), want)
+	}
+}
+
+func useLegacyLinuxCA(t *testing.T) (*hostHarness, proxyCA) {
+	t.Helper()
+	h := useHostHarness(t, "linux", hostTestConfig, hostTestOriginal)
+	h.mustRun("install", "--yes")
+	h.rotateCA()
+	legacy := writeLegacyProxyCA(t)
+	st := h.installState()
+	st.CACertSHA256, _ = caFingerprints(legacy.root.Raw)
+	st.CACertPEM = legacy.rootPEM
+	h.files[hostTestSystemCA] = legacy.rootPEM
+	st.SystemCACertSHA256 = sha256Hex(legacy.rootPEM)
+	if err := proxyhost.WriteInstallState(proxyInstallStatePath(), st); err != nil {
+		t.Fatal(err)
+	}
+	h.proxy = &proxyState{ListenerBroker: true, Config: proxyConfigPath(), Workspaces: map[string][]string{"app": nil}}
+	h.restarted = nil
+	return h, legacy
+}
+
+func TestProxyInstallRotationFailureKeepsNewCAAndSaysHowToRecover(t *testing.T) {
+	h, legacy := useLegacyLinuxCA(t)
+	// The user cancels sudo, so the system store keeps the legacy CA.
+	h.privErr = errors.New("sudo: a password is required")
+	_, err := h.run("install", "--yes")
+	assertCARecoverySteps(t, err, "sudo: a password is required")
+	if strings.Contains(err.Error(), "verify") {
+		t.Errorf("guidance about an unrecorded system CA although the store was not changed: %v", err)
+	}
+	newRoot, rerr := os.ReadFile(proxyCACertPath())
+	if rerr != nil || bytes.Equal(newRoot, legacy.rootPEM) {
+		t.Fatalf("the new CA was not kept (read err %v)", rerr)
+	}
+	if len(h.restarted) != 0 {
+		t.Errorf("a failed install restarted %v", h.restarted)
+	}
+
+	// The documented recovery installs the CA that stayed.
+	h.privErr = nil
+	h.mustRun("install", "--yes")
+	if onDisk, rerr := os.ReadFile(proxyCACertPath()); rerr != nil || !bytes.Equal(onDisk, newRoot) {
+		t.Fatalf("the recovery install rotated the CA again (read err %v)", rerr)
+	}
+	root, _, perr := parseProxyRootPEM(newRoot)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if got := h.installState().CACertSHA256; got != sha256Hex(root.Raw) {
+		t.Errorf("recorded CA = %s, want the new root %s", got, sha256Hex(root.Raw))
+	}
+}
+
+func TestProxyInstallRotationFailureAfterSystemCAWasWrittenKeepsNewCA(t *testing.T) {
+	t.Run("recorded", func(t *testing.T) {
+		h, legacy := useLegacyLinuxCA(t)
+		h.privErr, h.privErrApplied = errors.New("update-ca-certificates failed"), true
+		_, err := h.run("install", "--yes")
+		assertCARecoverySteps(t, err, "update-ca-certificates failed")
+		if strings.Contains(err.Error(), "verify") {
+			t.Errorf("guidance about an unrecorded system CA although install.json records it: %v", err)
+		}
+		newRoot, rerr := os.ReadFile(proxyCACertPath())
+		if rerr != nil || bytes.Equal(newRoot, legacy.rootPEM) {
+			t.Fatalf("the new CA was not kept (read err %v)", rerr)
+		}
+		if got := h.installState().SystemCACertSHA256; got != sha256Hex(h.files[hostTestSystemCA]) {
+			t.Errorf("install.json records the system CA as %q, want the file's hash", got)
+		}
+		if len(h.restarted) != 0 {
+			t.Errorf("a failed install restarted %v", h.restarted)
+		}
+	})
+
+	for _, scriptFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("not recorded, scriptFails=%t", scriptFails), func(t *testing.T) {
+			h, legacy := useLegacyLinuxCA(t)
+			if scriptFails {
+				h.privErr, h.privErrApplied = errors.New("update-ca-certificates failed"), true
+			}
+			statePath := proxyInstallStatePath()
+			// The script finishes its work, then install.json cannot be written.
+			h.beforePriv = func() {
+				if err := os.Rename(statePath, statePath+".saved"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(statePath, "blocker"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := h.run("install", "--yes")
+			assertCARecoverySteps(t, err, "replace install state")
+			for _, want := range []string{hostTestSystemCA, "verify", sha256Hex(h.files[hostTestSystemCA]), "update-ca-certificates --fresh"} {
+				assertContains(t, err.Error(), want)
+			}
+			if onDisk, rerr := os.ReadFile(proxyCACertPath()); rerr != nil || bytes.Equal(onDisk, legacy.rootPEM) {
+				t.Fatalf("the new CA was not kept (read err %v)", rerr)
+			}
+			if len(h.restarted) != 0 {
+				t.Errorf("a failed install restarted %v", h.restarted)
+			}
+		})
+	}
+}
+
+func TestProxyInstallRotationFinalStateWriteFailureKeepsNewCAAndSaysHowToRecover(t *testing.T) {
+	h, legacy, _ := useLegacyCAHarness(t)
+	statePath := proxyInstallStatePath()
+	saved := statePath + ".saved"
+	// While the keychain trusts the new CA, the state written before it is
+	// set aside and a directory in its place makes the final write fail.
+	h.commandErr = func(args []string) error {
+		if args[0] == "security" && args[1] == "add-trusted-cert" {
+			if err := os.Rename(statePath, saved); err != nil {
+				return err
+			}
+			return os.MkdirAll(filepath.Join(statePath, "blocker"), 0o700)
+		}
+		return nil
+	}
+	_, err := h.run("install", "--yes")
+	assertCARecoverySteps(t, err, "replace install state")
+	newRoot, rerr := os.ReadFile(proxyCACertPath())
+	if rerr != nil || bytes.Equal(newRoot, legacy.rootPEM) {
+		t.Fatalf("the new CA the keychain trusts was not kept (read err %v)", rerr)
+	}
+	if len(h.restarted) != 0 {
+		t.Errorf("an install that failed to record its state restarted %v", h.restarted)
+	}
+
+	h.commandErr = nil
+	if err := os.RemoveAll(statePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(saved, statePath); err != nil {
+		t.Fatal(err)
+	}
+	h.mustRun("install", "--yes")
+	if onDisk, rerr := os.ReadFile(proxyCACertPath()); rerr != nil || !bytes.Equal(onDisk, newRoot) {
+		t.Fatalf("the recovery install rotated the CA again (read err %v)", rerr)
+	}
+	root, _, perr := parseProxyRootPEM(newRoot)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if st := h.installState(); !st.MacOSKeychainCert || st.CACertSHA256 != sha256Hex(root.Raw) {
+		t.Errorf("the recovery install did not record the keychain trust of the new CA: %+v", st)
+	}
+}
+
+func TestProxyInstallRotationTrustFailureSaysHowToRecover(t *testing.T) {
+	h, legacy, _ := useLegacyCAHarness(t)
+	h.commandErr = func(args []string) error {
+		if args[0] == "security" && args[1] == "add-trusted-cert" {
+			return errors.New("user canceled")
+		}
+		return nil
+	}
+	_, err := h.run("install", "--yes")
+	assertCARecoverySteps(t, err, "user canceled")
+	if onDisk, rerr := os.ReadFile(proxyCACertPath()); rerr != nil || bytes.Equal(onDisk, legacy.rootPEM) {
+		t.Fatalf("the new CA was not kept (read err %v)", rerr)
+	}
+}

@@ -47,7 +47,7 @@ type testCA struct {
 
 func newTestCA(t *testing.T, cn string) *testCA {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,6 +296,35 @@ func readBody(t *testing.T, resp *http.Response) string {
 		t.Fatalf("read body: %v", err)
 	}
 	return string(b)
+}
+
+// TestInspectorLeafIsP384 pins the leaf key curve: the broker issues P-384
+// leaf certificates that chain to the P-384 inspection CA.
+func TestInspectorLeafIsP384(t *testing.T) {
+	t.Parallel()
+	ca := newTestCA(t, "leaf curve")
+	insp, err := loadInspector(&inspectFile{CACert: ca.certPath, CAKey: ca.keyPath})
+	if err != nil {
+		t.Fatalf("loadInspector: %v", err)
+	}
+	issued, err := insp.leaf("api.example.com")
+	if err != nil {
+		t.Fatalf("leaf: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(issued.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse leaf: %v", err)
+	}
+	pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	if !ok || pub.Curve != elliptic.P384() {
+		t.Fatalf("leaf public key = %T, want ECDSA P-384", leaf.PublicKey)
+	}
+	if key, ok := issued.PrivateKey.(*ecdsa.PrivateKey); !ok || key.Curve != elliptic.P384() {
+		t.Fatalf("leaf private key = %T, want ECDSA P-384", issued.PrivateKey)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "api.example.com", Roots: ca.pool}); err != nil {
+		t.Fatalf("leaf does not chain to the CA: %v", err)
+	}
 }
 
 func TestInspectNarrowsHost(t *testing.T) {
