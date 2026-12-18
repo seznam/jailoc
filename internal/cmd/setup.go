@@ -104,7 +104,7 @@ type setupResult struct {
 	startNow bool
 }
 
-var setupAgentOptions = []string{"opencode", "omo", "pi", "claude", "copilot", "agy", "opencode1"}
+var setupAgentOptions = []string{"opencode", "omo", "pi", "claude", "copilot", "agy", "freehand", "opencode1"}
 
 func agentSelectOptions(includeInherit bool) []huh.Option[string] {
 	var opts []huh.Option[string]
@@ -373,6 +373,7 @@ func detectPreferredAgent() string {
 		{"claude", filepath.Join(home, ".claude")},
 		{"copilot", filepath.Join(home, ".copilot")},
 		{"agy", filepath.Join(home, ".gemini")},
+		{"freehand", filepath.Join(home, ".freehand")},
 	}
 	for _, c := range candidates {
 		if _, err := os.Stat(c.path); err == nil {

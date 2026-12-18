@@ -1,6 +1,6 @@
 # How to use the workspace indicator
 
-The workspace indicator shows `🔒 jailoc / <name>` in the agent's interface, so you can tell a jailoc session from one on the host. Every built-in agent shows it:
+The workspace indicator shows `🔒 jailoc / <name>` in the agent's interface, so you can tell a jailoc session from one on the host. Every built-in agent except Freehand shows it:
 
 | Agent | Where it shows | How jailoc loads it |
 |-------|----------------|---------------------|
@@ -11,6 +11,8 @@ The workspace indicator shows `🔒 jailoc / <name>` in the agent's interface, s
 | OmO (`omo`) | Footer status | `--extension /etc/jailoc-tui-plugin/pi.js` |
 | pi (`pi`) | Footer status | `--extension /etc/jailoc-tui-plugin/pi.js` |
 | Antigravity CLI (`agy`) | Status line | `statusLine` in `~/.gemini/antigravity-cli/settings.json` |
+
+Freehand (`freehand`) has no status line or extension that jailoc can load, so its sessions show no indicator.
 
 ## Load the indicator
 
@@ -23,7 +25,7 @@ The indicator is bundled with jailoc and needs no configuration. At `jailoc up`,
 
 ## Get notifications from OpenCode
 
-The OpenCode 1 and OpenCode 2 plugins also report when the agent finishes or needs input, and jailoc turns the reports into [session notifications](sessions.md#get-notified-when-the-agent-needs-you). The reports are private terminal sequences that jailoc removes from the session output, so they never reach your terminal as they are. Subagent sessions don't report. Claude Code, GitHub Copilot CLI, OmO, pi and Antigravity CLI don't report either, so jailoc sends no notifications for them.
+The OpenCode 1 and OpenCode 2 plugins also report when the agent finishes or needs input, and jailoc turns the reports into [session notifications](sessions.md#get-notified-when-the-agent-needs-you). The reports are private terminal sequences that jailoc removes from the session output, so they never reach your terminal as they are. Subagent sessions don't report. Claude Code, GitHub Copilot CLI, OmO, pi, Antigravity CLI and Freehand don't report either, so jailoc sends no notifications for them.
 
 | Report | OpenCode 1 | OpenCode 2 |
 |---|---|---|

@@ -182,7 +182,7 @@ Defaults applied to all workspaces. A workspace can override or extend them; see
 | `agents` | table | `{}` | Settings per coding agent and custom agent definitions, keyed by agent name. See [`agents`](#agents). |
 | `image` | string | (none) | Pre-built image used as the base for workspace Dockerfile builds, or used directly when no workspace `dockerfile` is set. |
 
-`agent` values: `"opencode"`, `"opencode1"`, `"opencode2"`, `"claude"`, `"copilot"`, `"omo"`, `"pi"`, `"agy"` or a [custom agent](#custom-agents).
+`agent` values: `"opencode"`, `"opencode1"`, `"opencode2"`, `"claude"`, `"copilot"`, `"omo"`, `"pi"`, `"agy"`, `"freehand"` or a [custom agent](#custom-agents).
 
 ### Environment, mounts and snapshots fields
 
@@ -295,7 +295,7 @@ Network settings of the workspace VM and its network broker. `[workspaces.<name>
 | `dns` | string | (host resolver) | Routable numeric IPv4 resolver used for permitted DNS queries. |
 | `rules` | table[] | `[]` | Allow and deny egress rules (`[[<scope>.network.rules]]`). Combined across `[defaults]` and the workspace; `deny` always wins over `allow`. |
 | `internal_zones` | string[] | `[]` | DNS zones whose names may resolve to private addresses. Combined across `[defaults]` and the workspace. See [Internal zones](#internal-zones). |
-| `agent_endpoints` | string[] | (unset) | Hosts of the [`agent` rule](#ruleagent) for OpenCode, OmO and pi workspaces: the model and auth endpoints the agent may reach. Unset or `[]`: no `agent` rule for them. A set workspace list replaces the defaults list. Ignored for Claude Code, Copilot CLI and Antigravity. |
+| `agent_endpoints` | string[] | (unset) | Hosts of the [`agent` rule](#ruleagent) for OpenCode, OmO, pi and Freehand workspaces: the model and auth endpoints the agent may reach. Unset or `[]`: no `agent` rule for them. A set workspace list replaces the defaults list. Ignored for Claude Code, Copilot CLI and Antigravity. |
 | `upstream_proxy` | table | (none) | Chain allowed TCP egress through an HTTP proxy with `CONNECT`. See [`[defaults.network.upstream_proxy]`](#defaultsnetworkupstream_proxy). A set workspace table replaces the defaults table as a whole. |
 
 `ipv6` details:
@@ -307,7 +307,7 @@ Network settings of the workspace VM and its network broker. `[workspaces.<name>
 `agent_endpoints` details:
 
 - Entries are host names or `*.domain` wildcards; IP addresses, CIDRs and `*` are rejected.
-- Applies to the multi-provider agents `opencode`, `opencode1`, `opencode2`, `omo` and `pi` (and custom agents built `from` them). `claude`, `copilot` and `agy` always get their built-in endpoints; narrow them with a `deny` rule.
+- Applies to the multi-provider agents `opencode`, `opencode1`, `opencode2`, `omo`, `pi` and `freehand` (and custom agents built `from` them). `claude`, `copilot` and `agy` always get their built-in endpoints; narrow them with a `deny` rule.
 - The setup wizard and `jailoc migrate` set it to the endpoints of the model providers you select (see [`rule=agent`](#ruleagent)). Adding a workspace whose agent, set or inherited, is OpenCode, OmO or pi with the wizard asks for providers and writes the workspace list only when neither the workspace nor `[defaults.network]` sets one, and keeps an existing list. Endpoints of providers you did not select show as denied in `jailoc traffic`.
 - Unset for a workspace whose agent is OpenCode, OmO or pi: there is no `agent` rule, so the agent reaches its model and auth endpoints only through your other allow rules, and the config load prints a warning.
 
@@ -526,7 +526,7 @@ In addition to `[[defaults.network.rules]]` and `[[workspaces.<name>.network.rul
 
 Allow, `proto = "tcp"`, `ports = [443]`, to the coding agent's model and auth endpoints. A matching `deny` rule still overrides it.
 
-- `opencode`, `opencode1`, `opencode2`, `omo`, `pi`: the hosts in [`agent_endpoints`](#defaultsnetwork); added only when the list is non-empty. The setup wizard and `jailoc migrate` ask which model providers to allow (all selected by default; `--yes` takes all) and write the endpoints of those providers. The endpoints come from the agent being configured, so a list written for OpenCode lacks the extra login hosts of `pi`.
+- `opencode`, `opencode1`, `opencode2`, `omo`, `pi`, `freehand`: the hosts in [`agent_endpoints`](#defaultsnetwork); added only when the list is non-empty. The setup wizard and `jailoc migrate` ask which model providers to allow (all selected by default; `--yes` takes all) and write the endpoints of those providers. The endpoints come from the agent being configured, so a list written for OpenCode lacks the extra login hosts of `pi`.
 - `claude`, `copilot`, `agy`: the built-in endpoints below; `agent_endpoints` does not apply.
 
 Endpoints per `agent`:
@@ -561,6 +561,10 @@ Endpoints per `agent`:
     - `cloudcode-pa.googleapis.com`
     - `oauth2.googleapis.com`
     - `accounts.google.com`
+- `freehand`, per model provider (Freehand's provider names; the Copilot hosts include the GitHub device login):
+    - `openai`: `api.openai.com`, `auth.openai.com`, `chatgpt.com`
+    - `anthropic`: `api.anthropic.com`
+    - `copilot`: `github.com`, `api.github.com`, `api.githubcopilot.com`, `*.githubcopilot.com`, `copilot-proxy.githubusercontent.com`
 
 #### Other built-in behavior
 
@@ -856,6 +860,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `omo` | OmO | `omo-ai` |
 | `pi` | pi | `@earendil-works/pi-coding-agent` |
 | `agy` | Antigravity CLI | GitHub release `google-antigravity/antigravity-cli` |
+| `freehand` | Freehand | PyPI `freehand-ai[copilot]` |
 
 **Default session command and flags**
 
@@ -868,6 +873,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `omo` | `omo --permission-preset full-access --extension /etc/jailoc-tui-plugin/pi.js` | `--continue` | `--session ID` |
 | `pi` | `pi --approve --extension /etc/jailoc-tui-plugin/pi.js` | `--continue` | `--session ID` |
 | `agy` | `agy --dangerously-skip-permissions` | `--continue` | `--conversation ID` |
+| `freehand` | `freehand` | `--continue` | `--resume ID` |
 
 **Persistent home directories**
 
@@ -880,6 +886,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `omo` | `~/.omo` |
 | `pi` | `~/.pi` |
 | `agy` | `~/.gemini` |
+| `freehand` | `~/.freehand` |
 
 **Environment set by jailoc**
 
@@ -892,8 +899,9 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 | `omo` | `PI_OFFLINE=1`, `OMO_DISABLE_TELEMETRY=1`, `OMO_RUNTIME=node` |
 | `pi` | `PI_OFFLINE=1` |
 | `agy` | `AGY_CLI_DISABLE_AUTO_UPDATE=1` |
+| `freehand` | `COPILOT_CLI_EXTRACT_DIR=/opt/freehand/copilot-runtime`, `COPILOT_SKIP_CLI_DOWNLOAD=1` |
 
-The update, model catalog and telemetry switches keep each agent within its [`agent` rule](#ruleagent): OpenCode uses the models.dev snapshot it ships, and pi and OmO use their shipped model data instead of the pi.dev catalog.
+The update, model catalog and telemetry switches keep each agent within its [`agent` rule](#ruleagent): OpenCode uses the models.dev snapshot it ships, and pi and OmO use their shipped model data instead of the pi.dev catalog. Freehand uses the GitHub Copilot runtime installed with it instead of downloading one.
 
 **Optional default arguments**
 
@@ -906,6 +914,7 @@ The update, model catalog and telemetry switches keep each agent within its [`ag
 | `omo` | `["--permission-preset", "full-access"]` |
 | `pi` | `["--approve"]` |
 | `agy` | `["--dangerously-skip-permissions"]` |
+| `freehand` | `[]` (Freehand asks for no permissions) |
 
 `--standalone` of `opencode2`, and the plugin flags `--settings` and `--extension`, are not default arguments: they are always present.
 
@@ -915,13 +924,13 @@ The update, model catalog and telemetry switches keep each agent within its [`ag
 
 - OpenCode 2 runs with `--standalone`, so each session has its own server and environment instead of sharing a background service.
 - Every agent shows the workspace name. `OPENCODE_TUI_CONFIG`, `OPENCODE_CLI_CONFIG_CONTENT`, `--settings` and `--extension` load the jailoc indicator. See [Workspace indicator](../how-to/tui-plugin.md).
-- For `copilot` and `agy`, jailoc adds a `statusLine` to `~/.copilot/settings.json` and `~/.gemini/antigravity-cli/settings.json` when it sets none. For `copilot` it also sets `storeTokenPlaintext = true` in `~/.copilot/settings.json` when unset, so Copilot stores logins without a system keyring.
+- For `copilot` and `agy`, jailoc adds a `statusLine` to `~/.copilot/settings.json` and `~/.gemini/antigravity-cli/settings.json` when it sets none. For `copilot` it also sets `storeTokenPlaintext = true` in `~/.copilot/settings.json` when unset, so Copilot stores logins without a system keyring. For `freehand` it sets the same key in `~/.freehand/copilot-sdk/settings.json` for its GitHub Copilot login.
 - For `claude`, jailoc sets `bypassPermissionsModeAccepted = true` in `~/.claude/.claude.json` on every VM start when the file does not set it, and `CLAUDE_CODE_SANDBOXED=1` makes Claude Code trust the working directory without its trust prompt. Background sessions (`claude --bg`, which switching sessions in Claude Code uses) start only after both, and would otherwise ask to run `claude --dangerously-skip-permissions` interactively once.
 
 **Installation**
 
 - The package versions are pinned by the jailoc release; `version` in [`agents`](#agents) installs another one.
-- jailoc installs the agent with `npm install -g`. For `agy` it downloads the release asset of the VM's architecture (x64 or arm64, glibc), checks its pinned SHA-256 and installs the binary as root into `/usr/local/bin`.
+- jailoc installs the agent with `npm install -g`. For `agy` it downloads the release asset of the VM's architecture (x64 or arm64, glibc), checks its pinned SHA-256 and installs the binary as root into `/usr/local/bin`. For `freehand` it downloads [uv](https://docs.astral.sh/uv/) (pinned and checksum-verified) and runs `uv tool install` as root: Python 3.12 managed by uv, the virtual environment and the GitHub Copilot runtime go to `/opt/freehand`, and `freehand` to `/usr/local/bin`. uv is not kept in the image.
 - The agent goes into a separate layer on top of the base image, before the workspace `dockerfile` overlay, in every image jailoc builds: the [base image](image-resolution.md#step-5-embedded-dockerfile), a `[base] dockerfile`, and `defaults.image` with a workspace `dockerfile`.
 - An image used directly (workspace `image`, or `defaults.image` without a workspace `dockerfile`) must contain the agent binary.
 - Before a session starts, jailoc checks that the binary is on `PATH` in the VM.
@@ -936,7 +945,7 @@ Settings per agent live in `[defaults.agents.<name>]` and `[workspaces.<ws>.agen
 |-------|------|---------|-------------|
 | `from` | string | | Custom agents only: the built-in agent it is derived from. |
 | `install` | bool | `true` | Install the agent in the images jailoc builds. With `false`, the image must provide the binary, for example through the workspace `dockerfile`. |
-| `version` | string | (pinned) | npm or release version installed instead of the version pinned by jailoc, e.g. `"2.1.400"`. |
+| `version` | string | (pinned) | npm, release or PyPI version installed instead of the version pinned by jailoc, e.g. `"2.1.400"`. |
 | `default_args` | string[] | (built-in) | Optional default arguments of the session command line, such as the flags that enable unattended mode. A set list replaces the built-in ones. See the built-in values under [Coding agents](#coding-agents). |
 | `args` | string[] | `[]` | Arguments appended to every session command line, after `default_args`. |
 | `mounts` | string[] | `[]` | Mounts added while the agent is selected. See [Agent mounts](#agent-mounts). |
@@ -1030,6 +1039,7 @@ A mount at the destination of an [`import_agent_config`](#import_agent_config) c
 | OmO | `omo` |
 | pi | `pi` |
 | Antigravity | `antigravity` |
+| Freehand | `freehand` |
 
 - One profile can hold the state of several harnesses, and two agents of the same harness share it when they name the same profile.
 - `~/.cache` stays per workspace, on `cache.img`.
@@ -1187,7 +1197,7 @@ The files of the variables other than `include.path` and `includeIf.<condition>.
 | `claude` | `@path` imports in `CLAUDE.md` and the `*.md` files of `~/.claude/rules`, up to four imports deep; `command` hooks and `fileSuggestion` of `settings.json` |
 | `copilot` | the `bash` value, else the `command` value, of `command` hooks in the `*.json` files directly in `~/.copilot/hooks` |
 | `agy` | `@[label](path)` includes in `GEMINI.md`, up to four includes deep |
-| `pi` | none |
+| `pi`, `freehand` | none |
 
 - A path is written `~/...` or relative to the file that names it; Claude Code imports escape spaces with `\`. URLs, quoted Claude Code imports, paths in code spans and code blocks, and Claude Code imports inside HTML comments are skipped. A plain `@file` in `GEMINI.md` is not an include.
 - A relative OpenCode `instructions` entry names project files, which OpenCode looks up from the working directory and which reach the VM through [`paths`](#paths); jailoc does not copy it.
@@ -1196,7 +1206,7 @@ The files of the variables other than `include.path` and `includeIf.<condition>.
 - A hook is followed only when its whole command is a script path, such as `~/bin/hook.sh` or `$HOME/bin/hook.sh`. A command with arguments, shell syntax or the `exec` form is not followed; a command that mentions `~/` or `$HOME` produces a warning.
 - Skill directories named by the OpenCode `skills` setting are not followed; copy them with [`snapshots`](#snapshots) or share them with [`paths`](#paths).
 - Only regular files under the home directory are copied, each to the same path under `/home/agent`. The copy reads the file without following links, so a file replaced by a link after the check is not copied.
-- jailoc never copies `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.docker`, `~/.kube`, `~/.config/gh`, `~/.git-credentials`, `~/.config/git/credentials`, `$XDG_CONFIG_HOME/git/credentials`, `~/.netrc`, `~/.claude.json`, `~/.claude/.credentials.json`, `~/.copilot/config.json`, `~/.local/share/opencode/auth.json`, `~/.config/opencode/service.json`, `~/.pi/agent/auth.json`, `~/.config/jailoc`, `~/.cache/jailoc-vm`, `~/.local/share/jailoc`, the configuration file that `--config` or `JAILOC_CONFIG` names, or a link to them; it prints a warning instead.
+- jailoc never copies `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.docker`, `~/.kube`, `~/.config/gh`, `~/.git-credentials`, `~/.config/git/credentials`, `$XDG_CONFIG_HOME/git/credentials`, `~/.netrc`, `~/.claude.json`, `~/.claude/.credentials.json`, `~/.copilot/config.json`, `~/.local/share/opencode/auth.json`, `~/.config/opencode/service.json`, `~/.pi/agent/auth.json`, `~/.freehand/auth.json`, `~/.freehand/copilot-sdk`, `~/.config/jailoc`, `~/.cache/jailoc-vm`, `~/.local/share/jailoc`, the configuration file that `--config` or `JAILOC_CONFIG` names, or a link to them; it prints a warning instead.
 - Other keys are not followed, such as `apiKey` or `"{file:~/.secrets/key}"` outside a prompt, `apiKeyHelper` and `statusLine` of Claude Code, and the `settings.json` of `pi`.
 - A file is followed only when the agent configuration that names it is copied; `import_config` leaves out both, and a configured [`snapshots`](#snapshots) entry that replaces a configuration file stops jailoc from reading it.
 - jailoc prints the files it copies this way at each start, grouped by the file that names them, and copies at most 256 of them.
@@ -1237,17 +1247,18 @@ When `true`, jailoc adds read-only snapshots of the selected agent's host config
 | `claude` | `~/.claude/CLAUDE.md`, `~/.claude/RTK.md`, `~/.claude/settings.json`, `~/.claude/agents`, `~/.claude/commands`, `~/.claude/hooks`, `~/.claude/skills`, `~/.claude/output-styles`, `~/.claude/rules` |
 | `copilot` | `~/.copilot/copilot-instructions.md`, `~/.copilot/instructions`, `~/.copilot/agents`, `~/.copilot/hooks`, `~/.copilot/skills`, `~/.copilot/mcp-config.json` |
 | `agy` | `~/.gemini/GEMINI.md` |
+| `freehand` | `~/.freehand/AGENTS.md`, `~/.freehand/skills`, `~/.freehand/commands` |
 | `omo` | `~/.omo/omo.jsonc`, `~/.omo/omo.json` |
 | `pi` | `~/.pi/agent/AGENTS.md`, `~/.pi/agent/SYSTEM.md`, `~/.pi/agent/APPEND_SYSTEM.md`, `~/.pi/agent/models.json`, `~/.pi/agent/keybindings.json`, `~/.pi/agent/mcp.json`, `~/.pi/agent/extensions`, `~/.pi/agent/skills`, `~/.pi/agent/prompts`, `~/.pi/agent/themes` |
 
 - Missing sources are skipped. A directory is copied with everything inside it, except as noted for OpenCode.
 - The agent's [`import_config`](#agents) narrows the list to the entries it names, and its `import_config_extra` adds entries to it.
 - Files that the copied configuration names are copied too, see [Named files](#named-files).
-- Logins, sessions and the agents' own `config.json` and `settings.json` of `copilot`, and `settings.json` and `auth.json` of `pi`, stay in the persistent state directory.
+- Logins, sessions and the agents' own `config.json` and `settings.json` of `copilot`, `settings.json` and `auth.json` of `pi`, and `config.json` and `auth.json` of `freehand`, stay in the persistent state directory.
 - The OpenCode copy gets the `.gitignore` OpenCode would write (unless the host directory has one).
 - The OpenCode 2 copy includes `service.json` with `{"disabled":true}` so CLI commands run without `--standalone` (such as `opencode debug config`) use a private server instead of failing on the read-only directory.
 - OpenCode doesn't install the dependencies of local plugins in the read-only directory: plugins listed in `plugin` still install into `~/.cache`, but a local plugin that imports a package needs it installed in the image.
-- The copies inside a persistent state directory (`~/.claude`, `~/.copilot`, `~/.omo`, `~/.pi`, `~/.gemini`) hide what is there in the VM: a skill the agent installs into `~/.claude/skills` is not visible while that directory is copied. When the snapshot is dropped, the empty mount points it left in the state directory are removed at the next start.
+- The copies inside a persistent state directory (`~/.claude`, `~/.copilot`, `~/.omo`, `~/.pi`, `~/.gemini`, `~/.freehand`) hide what is there in the VM: a skill the agent installs into `~/.claude/skills` is not visible while that directory is copied. When the snapshot is dropped, the empty mount points it left in the state directory are removed at the next start.
 
 <a id="opencode-entries"></a>
 
@@ -1645,7 +1656,7 @@ A detected native command does not guarantee a visible notification: macOS notif
 
 ### `agent` and `agents`
 
-- `agent` must be `opencode`, `opencode1`, `opencode2`, `claude`, `copilot`, `omo`, `pi`, `agy` or a custom agent defined in the workspace's or the defaults' `agents`.
+- `agent` must be `opencode`, `opencode1`, `opencode2`, `claude`, `copilot`, `omo`, `pi`, `agy`, `freehand` or a custom agent defined in the workspace's or the defaults' `agents`.
 - A key of `agents` that is not a built-in agent is a custom agent:
     - its name must match `^[a-z0-9-]+$`;
     - `from`, set in that table or in the defaults' table of the same name, must be a built-in agent (custom agents cannot be derived from custom agents).
@@ -1661,7 +1672,7 @@ Each entry must be `KEY=VALUE` with a non-empty key.
 Reserved keys, which jailoc sets itself:
 
 - `JAILOC`, `JAILOC_WORKSPACE`, `NODE_USE_SYSTEM_CA`, `SSH_AUTH_SOCK`
-- the agent variables listed in [Coding agents](#coding-agents) for every agent: `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`, `OPENCODE_TUI_CONFIG`, `OPENCODE_CLI_CONFIG_CONTENT`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_SANDBOXED`, `DISABLE_AUTOUPDATER`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `COPILOT_AUTO_UPDATE`, `PI_OFFLINE`, `OMO_DISABLE_TELEMETRY`, `OMO_RUNTIME`, `AGY_CLI_DISABLE_AUTO_UPDATE`
+- the agent variables listed in [Coding agents](#coding-agents) for every agent: `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`, `OPENCODE_TUI_CONFIG`, `OPENCODE_CLI_CONFIG_CONTENT`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_SANDBOXED`, `DISABLE_AUTOUPDATER`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `COPILOT_AUTO_UPDATE`, `PI_OFFLINE`, `OMO_DISABLE_TELEMETRY`, `OMO_RUNTIME`, `AGY_CLI_DISABLE_AUTO_UPDATE`, `COPILOT_CLI_EXTRACT_DIR`, `COPILOT_SKIP_CLI_DOWNLOAD`
 
 ### `env_file`
 
