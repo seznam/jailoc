@@ -158,7 +158,7 @@ func upstreamCAReloader(stateDir, wsName string) func(context.Context) error {
 			if err := vm.ComposeGuestCABundle(stateDir, spec.CABundle); err != nil {
 				return fmt.Errorf("compose guest CA bundle: %w", err)
 			}
-			return reloadGuestContext(ctx, stateDir, *spec.Guest, nil, nil)
+			return reloadGuestContext(ctx, stateDir, *spec.Guest, nil, nil, nil)
 		})
 	}
 }

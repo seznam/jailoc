@@ -42,6 +42,9 @@ type liveState struct {
 	setCA func(string) error
 	// setHosts overrides setHostPorts in tests when non-nil.
 	setHosts func([]uint16)
+	// services runs the workspace services; Reload.Services replaces them. It
+	// is nil until the init loop starts it.
+	services *serviceManager
 }
 
 func (l *liveState) apply(r Reload) error {
@@ -50,6 +53,11 @@ func (l *liveState) apply(r Reload) error {
 	}
 	if err := l.checkProxyPorts(r.ProxyPorts); err != nil {
 		return err
+	}
+	if r.Services != nil {
+		if err := validateServices(*r.Services); err != nil {
+			return err
+		}
 	}
 	setCA := l.setCA
 	if setCA == nil {
@@ -122,6 +130,10 @@ func (l *liveState) apply(r Reload) error {
 		// acknowledged.
 		l.tmp.SetTTL(*r.TmpTTL)
 	}
+	if r.Services != nil && l.services != nil {
+		// Validated above, so it cannot fail.
+		_ = l.services.set(*r.Services)
+	}
 	l.applied = r
 	return nil
 }
@@ -186,7 +198,7 @@ func (l *liveState) poll() {
 		l.logger.Error("reload", "error", err)
 		done.Error = err.Error()
 	} else {
-		l.logger.Info("reload applied", "seq", r.Seq, "ca_bundle", r.CABundle != "", "ssh_agent", r.SSHAgent, "gpg_agent", r.GPGAgent, "host_ports", r.HostPorts, "snapshots", len(r.Snapshots), "time_zone", timeZoneName(r.TimeZone), "tmp_ttl", tmpTTLName(r.TmpTTL), "proxy_ports", proxyPortsName(r.ProxyPorts))
+		l.logger.Info("reload applied", "seq", r.Seq, "ca_bundle", r.CABundle != "", "ssh_agent", r.SSHAgent, "gpg_agent", r.GPGAgent, "host_ports", r.HostPorts, "snapshots", len(r.Snapshots), "time_zone", timeZoneName(r.TimeZone), "tmp_ttl", tmpTTLName(r.TmpTTL), "proxy_ports", proxyPortsName(r.ProxyPorts), "services", servicesName(r.Services))
 	}
 	out, _ := json.Marshal(done)
 	tmp := filepath.Join(ControlDir, ReloadDoneFile+".tmp")
@@ -201,6 +213,18 @@ func proxyPortsName(ports *[]uint16) any {
 		return "unchanged"
 	}
 	return *ports
+}
+
+// servicesName describes a Reload.Services for the log.
+func servicesName(services *[]Service) any {
+	if services == nil {
+		return "unchanged"
+	}
+	names := make([]string, 0, len(*services))
+	for _, s := range *services {
+		names = append(names, s.Name)
+	}
+	return names
 }
 
 // tmpTTLName describes a Reload.TmpTTL for the log.

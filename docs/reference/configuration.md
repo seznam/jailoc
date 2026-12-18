@@ -787,6 +787,7 @@ Each workspace is a TOML table under `[workspaces]`, keyed by name. Names must m
 | `paths` | string[] | `[]` | Host directories shared into the VM over virtio-fs at their original absolute paths. See [`paths`](#paths). |
 | `dockerfile` | string | (none) | Local path (`/...`, `~/...`) or HTTP(S) URL to an overlay Dockerfile built on top of the base image. |
 | `proxy` | table | `{}` | HTTPS proxy routes: route name to guest port (or `{ port, auth, https_redirect }`), served at `https://<name>.<workspace>.jailoc.local`. See [`proxy`](#proxy). |
+| `services` | table[] | `[]` | Programs the VM keeps running as the agent user, such as a dev server or a remote IDE server. See [`services`](#services). |
 
 - `paths`: the first path is the working directory; with no paths, the working directory is `/home/agent`.
 - `dockerfile`: build failure is fatal. Maximum file size for HTTP sources: 1 MiB. A local Dockerfile is a build input and must stay out of read-write shares; see [Build inputs and read-write shares](image-resolution.md#build-inputs-and-read-write-shares).
@@ -1471,6 +1472,32 @@ Validation:
 `jailoc reload` applies every change to `proxy` routes: adding, renaming or removing a route, changing its port, `auth` or `https_redirect`, and going from no routes to some or back. The guest relay allowlist is replaced live and connections through a removed route's port are closed; other sessions keep running. The proxy refuses a running VM whose routes don't match the configuration until it is reloaded. `jailoc up`, `jailoc restart` and `jailoc reload` start or update the background proxy, and `jailoc down` removes the workspace's routes from it.
 
 A VM started by a jailoc release whose guest protocol predates live proxy reloads applies route changes only after `jailoc restart`. Such a VM also keeps the guest ports of its `proxy` routes reserved until it restarts, even after the configuration drops `proxy`; `jailoc reload` rejects a `host_ports` or `ports` entry that uses one of them and asks for `jailoc restart`. A VM started before the proxy feature has no relay and needs `jailoc restart` for any route. The `desktop` route exists with `desktop.enable` and changes only with `jailoc restart`.
+
+### `services`
+
+`services` lists programs the workspace VM starts and keeps running. See the [how-to](../how-to/services.md).
+
+```toml
+[[workspaces.demo.services]]
+name = "orca"
+command = ["orca-ide", "serve", "--port", "6769", "--bind", "0.0.0.0", "--pairing-address", "127.0.0.1"]
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | Identifies the service in logs and on reload. 1 to 63 characters of `a-z`, `0-9` and `-`, unique within the workspace. |
+| `command` | string[] | The program and its arguments. The program is looked up on the session `PATH`; the command is not run through a shell. |
+
+- Workspace-only: `[defaults]` has no `services`.
+- At most 16 services per workspace. Validation rejects an empty `command`, an empty program and arguments with a NUL byte.
+- jailoc-guest starts the services after `jailoc up` delivers the [secrets](#secrets), in the working directory of a session (the first `paths` entry, or `/home/agent`), as the agent user, with the environment of a new session, including `env`, `env_file` and environment secrets.
+- Each service runs in its own session and process group, and in its own cgroup, `/sys/fs/cgroup/jailoc.services/<name>`, which holds every process it starts, also ones that move to another session. When the started process exits, for any reason, the guest kills what is left in the cgroup and starts the service again after 1 second, doubling up to 30 seconds while it keeps exiting within a minute of its start.
+- Standard output and standard error go to `/var/log/jailoc-service-<name>.log` in the VM, rotated to `.1` at 1 MiB. The guest console log, which [`jailoc logs`](cli.md#jailoc-logs) prints, records each start and exit.
+- `jailoc reload` starts added services, stops removed ones and restarts those whose `command` changed, after delivering the secrets. A service that keeps running keeps the environment of its last start; changes to `env`, `env_file` and secrets reach it when it next starts.
+- A stopped service gets `SIGTERM` for every process in its cgroup and, when any is left after 5 seconds, `SIGKILL`. `jailoc down` and `jailoc restart` stop every service.
+- On a guest kernel without cgroup v2 or `cgroup.kill`, services run without cgroups: signals reach only the process group of the service, so a process that left it keeps running after a restart. The guest console log warns about it.
+- Services are not sessions: [`jailoc sessions`](cli.md#jailoc-sessions) does not list them.
+- A VM started by a jailoc release that predates `services` runs none; `jailoc reload` lists `services` as a change that needs `jailoc restart`.
 
 ### `protect_git`
 

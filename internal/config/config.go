@@ -573,6 +573,8 @@ type Workspace struct {
 	// Proxy maps a proxy route name to the guest port (and optional auth)
 	// it serves, reachable at https://<name>.<workspace>.jailoc.local.
 	Proxy *ProxyTable `toml:"proxy,omitempty"`
+	// Services are programs the workspace VM keeps running.
+	Services []Service `toml:"services,omitempty"`
 }
 
 // Network is a [<scope>.network] table: the guest network of a workspace.
@@ -1713,6 +1715,9 @@ func validate(cfg *Config, extraCfgPaths ...string) error {
 			return fmt.Errorf("workspace %q: %w", name, err)
 		}
 		if err := validateHostPorts(ws.HostPorts); err != nil {
+			return fmt.Errorf("workspace %q: %w", name, err)
+		}
+		if err := validateServices(ws.Services); err != nil {
 			return fmt.Errorf("workspace %q: %w", name, err)
 		}
 		if err := validateProxy(cfg, name, ws); err != nil {

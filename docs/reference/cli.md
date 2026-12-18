@@ -256,6 +256,7 @@ jailoc reload [workspace] [flags]
 - `env`, `env_file` and secrets
 - `timezone`, or the host's current zone when it is unset
 - `tmp_ttl`
+- `services`: added services start, removed ones stop and those whose `command` changed restart, after the secrets are delivered (see [`services`](configuration.md#services))
 
 **Needs a new VM**
 
