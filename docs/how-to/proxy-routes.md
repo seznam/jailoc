@@ -145,6 +145,10 @@ If `jailoc proxy status` reports a legacy P-256 CA, rotate it **before March 15,
 
 If you used `jailoc proxy install`, run it again. After confirmation, jailoc replaces the old root in the stores it managed and restarts the attached background proxy. `jailoc up` and `jailoc proxy` keep the existing CA.
 
+If install fails or you interrupt it after jailoc writes the new CA, the running proxy may still serve the old chain. Run `jailoc proxy stop`, repeat `jailoc proxy install`, then run `jailoc up` for each affected workspace.
+
+On Linux, if the system store changed before jailoc could record it, a retry can treat the new root as pre-existing. To let jailoc manage it again, first verify that the system copy came from the failed install and matches `~/.local/share/jailoc/proxy/ca.crt`. Follow only the Linux system store removal step in [Clean up](#clean-up), then repeat `jailoc proxy install`.
+
 For a [manual setup](#set-up-the-host-manually), stop the proxy and use only the trust store commands in [Clean up](#clean-up) to remove the old root from each store where you trusted it. On macOS you need the old `ca.crt` for this step. Then remove only the root file, keeping `install.json`:
 
 ```bash
