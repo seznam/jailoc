@@ -2050,3 +2050,70 @@ func TestEnsureProxyCertKeepsLegacyCAAndRenewsP256Leaf(t *testing.T) {
 		t.Error("ordinary use replaced the legacy CA")
 	}
 }
+
+func TestProxyCARotationBackup(t *testing.T) {
+	tests := []struct {
+		name string
+		// end is what happens after replaceProxyCA.
+		end      func(t *testing.T, dir string, legacy proxyCA)
+		wantNext bool
+	}{
+		{
+			name: "install succeeded",
+			end: func(t *testing.T, dir string, _ proxyCA) {
+				if err := finishProxyCARotation(dir, true); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantNext: true,
+		},
+		{
+			name: "install failed",
+			end: func(t *testing.T, dir string, _ proxyCA) {
+				if err := finishProxyCARotation(dir, false); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			// The run ended with the new key written but the legacy
+			// intermediate certificate still in place.
+			name: "run ended with mismatched files",
+			end: func(t *testing.T, dir string, legacy proxyCA) {
+				if err := writePrivateFile(filepath.Join(dir, proxyIntermediateCrt), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: legacy.interDER})); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			proxyCertTestSetup(t)
+			legacy := writeLegacyProxyCA(t)
+			next, err := newProxyCA(proxyKeyCurve(), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := proxyCADir()
+			if err := replaceProxyCA(dir, legacy.rootPEM, next); err != nil {
+				t.Fatal(err)
+			}
+			tt.end(t, dir, legacy)
+
+			ca, err := loadOrCreateProxyCA(dir, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantName := legacy, "legacy"
+			if tt.wantNext {
+				want, wantName = next, "new"
+			}
+			if !bytes.Equal(ca.rootPEM, want.rootPEM) || !bytes.Equal(ca.interDER, want.interDER) {
+				t.Errorf("loaded CA is not the %s one", wantName)
+			}
+			if _, err := os.Stat(filepath.Join(dir, proxyCARotationBackup)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the rotation backup is still there (stat err %v)", err)
+			}
+		})
+	}
+}

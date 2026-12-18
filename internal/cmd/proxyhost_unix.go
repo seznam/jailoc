@@ -856,7 +856,7 @@ func runProxyInstall(cmd *cobra.Command, yes bool) error {
 
 // installProxyHost is the part of an install that runs under the host setup
 // lock.
-func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw io.Writer, in proxyInstallInputs) (proxyInstallOutcome, error) {
+func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw io.Writer, in proxyInstallInputs) (_ proxyInstallOutcome, retErr error) {
 	helperPath := proxyhost.HelperBinaryPath(d.goos)
 	unitPath := proxyhost.ServiceUnitPath(d.goos)
 	uid := d.uid()
@@ -1058,9 +1058,19 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 		}
 	}
 	if next != nil {
-		if err := replaceProxyCA(proxyCADir(), legacyRootPEM, *next); err != nil {
+		dir := proxyCADir()
+		if err := replaceProxyCA(dir, legacyRootPEM, *next); err != nil {
 			return proxyInstallOutcome{}, err
 		}
+		// The running proxy serves the legacy CA until the caller restarts it,
+		// which it does only after a successful install. A failed one puts the
+		// legacy CA back, so that the retry rotates it again and restarts the
+		// proxy.
+		defer func() {
+			if err := finishProxyCARotation(dir, retErr == nil); err != nil {
+				retErr = errors.Join(retErr, err)
+			}
+		}()
 	}
 	if needService || hostsChanged || resolverChanged || installCA != nil || dropDNSLink {
 		script := proxyInstallScript(proxyInstallSteps{goos: d.goos, service: needService, hosts: hostsChanged, resolverFile: resolverChanged, dropDNSLink: dropDNSLink, store: installCA})

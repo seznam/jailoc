@@ -3559,3 +3559,41 @@ func TestProxyInstallReplacesLegacyCA(t *testing.T) {
 		t.Errorf("an installed, running broker was touched: %d privileged call(s)", len(h.priv))
 	}
 }
+
+func TestProxyInstallRotationFailurePutsLegacyCABack(t *testing.T) {
+	h := useHostHarness(t, "linux", hostTestConfig, hostTestOriginal)
+	h.mustRun("install", "--yes")
+	h.rotateCA()
+	legacy := writeLegacyProxyCA(t)
+	st := h.installState()
+	st.CACertSHA256, _ = caFingerprints(legacy.root.Raw)
+	st.CACertPEM = legacy.rootPEM
+	if err := proxyhost.WriteInstallState(proxyInstallStatePath(), st); err != nil {
+		t.Fatal(err)
+	}
+	h.proxy = &proxyState{ListenerBroker: true, Config: proxyConfigPath(), Workspaces: map[string][]string{"app": nil}}
+	h.restarted = nil
+
+	// The user cancels sudo, so the system store keeps the legacy CA.
+	h.privErr = errors.New("sudo: a password is required")
+	if _, err := h.run("install", "--yes"); err == nil {
+		t.Fatal("want the privileged failure")
+	}
+	if onDisk, err := os.ReadFile(proxyCACertPath()); err != nil || !bytes.Equal(onDisk, legacy.rootPEM) {
+		t.Fatalf("a failed install did not put the legacy CA back (read err %v)", err)
+	}
+	if len(h.restarted) != 0 {
+		t.Errorf("a failed install restarted %v", h.restarted)
+	}
+
+	// The retry rotates the CA again and restarts the proxy that still
+	// serves the legacy one.
+	h.privErr = nil
+	h.mustRun("install", "--yes")
+	if onDisk, err := os.ReadFile(proxyCACertPath()); err != nil || bytes.Equal(onDisk, legacy.rootPEM) {
+		t.Fatalf("the retry did not replace the legacy CA (read err %v)", err)
+	}
+	if want := [][]string{{"app"}}; !reflect.DeepEqual(h.restarted, want) {
+		t.Errorf("restarted proxies = %v, want %v", h.restarted, want)
+	}
+}
