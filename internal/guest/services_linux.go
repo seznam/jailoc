@@ -134,9 +134,13 @@ func stopServices(logger *slog.Logger, handles []serviceHandle, termWait time.Du
 	for _, p := range procs {
 		p.procs.kill(logger, p.name)
 	}
+	// Each release may wait serviceDrainWait for output held open; together
+	// they wait that long at most.
+	var wg sync.WaitGroup
 	for _, h := range handles {
-		h.release()
+		wg.Go(h.release)
 	}
+	wg.Wait()
 }
 
 // groupAlive reports whether the process group pgid has a process left.

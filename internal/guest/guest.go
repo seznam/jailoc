@@ -6,6 +6,8 @@
 // guest root file system before boot. The boot code is Linux only.
 package guest
 
+import "time"
+
 // Protocol is the version of the contract between jailoc on the host and a
 // running jailoc-guest: the jailoc-guest subcommands and flags the host
 // runs (session, run, secrets), the session frames, the secrets payload and
@@ -344,3 +346,9 @@ type Secrets struct {
 	// keyring, so that gpg can sign with the forwarded agent.
 	GPGPublicKeys []byte `json:"gpg_public_keys,omitempty"`
 }
+
+// ShutdownBudget bounds how long the guest init takes, after the host asks it
+// to shut down, to stop the services, the desktop and dockerd. The host waits
+// longer than that (vm.guestShutdownWait), which leaves time to sync and
+// unmount the disks before it stops the VM hard.
+const ShutdownBudget = 15 * time.Second

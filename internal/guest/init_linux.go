@@ -293,12 +293,18 @@ func Init(logger *slog.Logger) error {
 		services.poll(EnvFile)
 		if _, err := os.Stat(filepath.Join(ControlDir, "shutdown")); err == nil {
 			logger.Info("shutdown requested")
+			deadline := time.Now().Add(ShutdownBudget)
 			srv.Close()
-			services.stop()
+			// The services and the desktop do not depend on each other, so
+			// their TERM waits run together and dockerd, which the services
+			// may use until they are gone, gets the rest of the budget.
+			var wg sync.WaitGroup
+			wg.Go(services.stop)
+			wg.Go(func() { desk.stop(logger) })
+			wg.Wait()
 			// Before the reaper stops, so the exits are collected.
 			stopProxyRelay()
-			desk.stop(logger)
-			docker.stop(logger)
+			docker.stop(logger, deadline)
 			syscall.Sync()
 			stopHomeDisks()
 			return nil

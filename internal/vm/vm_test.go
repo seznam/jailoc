@@ -524,3 +524,16 @@ func TestBuilderOptionsCABundle(t *testing.T) {
 		t.Error("builderOptions with upstream proxy and missing base CA bundle: error = nil, want error")
 	}
 }
+
+// TestGuestShutdownWaitCoversBudget checks that the host waits for the guest
+// long enough to let it stop its services, desktop and dockerd within
+// guest.ShutdownBudget and still sync and unmount the disks.
+func TestGuestShutdownWaitCoversBudget(t *testing.T) {
+	t.Parallel()
+	if reserve := guestShutdownWait - guest.ShutdownBudget; reserve < 5*time.Second {
+		t.Errorf("guestShutdownWait %v leaves %v after the guest's %v budget, want at least 5s to sync and unmount", guestShutdownWait, reserve, guest.ShutdownBudget)
+	}
+	if guestShutdownWait >= stopGrace {
+		t.Errorf("guestShutdownWait %v must stay below stopGrace %v", guestShutdownWait, stopGrace)
+	}
+}

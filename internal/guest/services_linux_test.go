@@ -555,3 +555,44 @@ func TestServiceOutputDrainedOnStop(t *testing.T) {
 		t.Error("output held open by the child was not closed")
 	}
 }
+
+// slowRelease is a halted supervisor whose release waits for output held
+// open.
+type slowRelease struct {
+	svc  Service
+	wait time.Duration
+}
+
+func (h slowRelease) service() Service   { return h.svc }
+func (h slowRelease) halt() serviceProcs { return nil }
+func (h slowRelease) release()           { time.Sleep(h.wait) }
+
+// TestStopServicesReleasesTogether checks that the output waits of the
+// stopped services overlap, so stopping many services stays within the
+// shutdown budget.
+func TestStopServicesReleasesTogether(t *testing.T) {
+	t.Parallel()
+	const wait = 300 * time.Millisecond
+	handles := []serviceHandle{
+		slowRelease{Service{Name: "a"}, wait},
+		slowRelease{Service{Name: "b"}, wait},
+		slowRelease{Service{Name: "c"}, wait},
+	}
+	began := time.Now()
+	stopServices(discardLogger(), handles, time.Second)
+	if took := time.Since(began); took >= 2*wait {
+		t.Errorf("stopServices took %v, want the releases to overlap (about %v)", took, wait)
+	}
+}
+
+// TestShutdownBudgetLeavesDockerTime checks that stopping the services and
+// the desktop together, at their slowest, leaves dockerd part of
+// ShutdownBudget to stop its containers.
+func TestShutdownBudgetLeavesDockerTime(t *testing.T) {
+	t.Parallel()
+	services := serviceTermWait + serviceKillWait + serviceDrainWait
+	slowest := max(services, desktopTermWait)
+	if left := ShutdownBudget - slowest; left < 5*time.Second {
+		t.Errorf("dockerd gets %v of the %v shutdown budget after services and desktop (%v), want at least 5s", left, ShutdownBudget, slowest)
+	}
+}

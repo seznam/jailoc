@@ -19,6 +19,10 @@ import (
 // ends them all. It enables no controllers.
 const serviceCgroupRoot = "/sys/fs/cgroup/jailoc.services"
 
+// serviceKillWait is how long kill waits for the processes of a cgroup to be
+// gone.
+const serviceKillWait = time.Second
+
 // serviceProcs are the processes of a service that is being stopped.
 type serviceProcs interface {
 	// signal sends sig to them.
@@ -117,7 +121,7 @@ func (c serviceCgroup) kill(logger *slog.Logger, name string) {
 		logger.Warn("kill service cgroup", "service", name, "error", err)
 		c.signal(logger, name, syscall.SIGKILL)
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(serviceKillWait)
 	for c.alive() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
