@@ -31,6 +31,10 @@ const (
 	// serviceTermWait is how long a stopped service may take to exit after
 	// TERM before its process group is killed.
 	serviceTermWait = 5 * time.Second
+	// serviceDrainWait is how long a stopped service's output may stay open
+	// before its log is closed; a process that left the process group of a
+	// service running without a cgroup can keep it open.
+	serviceDrainWait = time.Second
 	// maxServices matches the limit of the host configuration.
 	maxServices = 16
 )

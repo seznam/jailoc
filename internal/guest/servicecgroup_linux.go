@@ -69,7 +69,7 @@ func (c serviceCgroup) open(logger *slog.Logger, name string) (*os.File, error) 
 		logger.Warn("service left processes behind, killing", "service", name)
 		c.kill(logger, name)
 	}
-	if err := os.Remove(string(c)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeCgroupTree(string(c)); err != nil {
 		return nil, fmt.Errorf("remove old cgroup: %w", err)
 	}
 	if err := os.Mkdir(string(c), 0o755); err != nil { //nolint:gosec // G301: cgroup directory, owned by root
@@ -126,11 +126,37 @@ func (c serviceCgroup) kill(logger *slog.Logger, name string) {
 	}
 }
 
-// remove deletes the empty cgroup.
+// remove deletes the empty cgroup and the cgroups the service created below
+// it.
 func (c serviceCgroup) remove(logger *slog.Logger, name string) {
-	if err := os.Remove(string(c)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeCgroupTree(string(c)); err != nil {
 		logger.Warn("remove service cgroup", "service", name, "error", err)
 	}
+}
+
+// removeCgroupTree deletes the cgroup dir and the cgroups below it, deepest
+// first: a service may create cgroups of its own (a container runtime does),
+// and cgroup.kill ends their processes but leaves their directories, which
+// keep dir from being removed. A cgroup that still has processes stays.
+func removeCgroupTree(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", dir, err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			if err := removeCgroupTree(filepath.Join(dir, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove %s: %w", dir, err)
+	}
+	return nil
 }
 
 func (c serviceCgroup) pids() ([]int, error) {

@@ -212,11 +212,18 @@ type serviceSupervisor struct {
 	// pid is the service started last; 0 before the first start and after
 	// its group was reaped.
 	pid int
+	// outputs are the output pipes of its starts that are still open.
+	outputs []*serviceOutput
 }
 
 func (s *serviceSupervisor) service() Service { return s.svc }
 
 func (s *serviceSupervisor) release() {
+	s.mu.Lock()
+	outputs := s.outputs
+	s.outputs = nil
+	s.mu.Unlock()
+	drainOutputs(s.logger, s.svc.Name, outputs, serviceDrainWait)
 	_ = s.log.Close()
 	if s.cgroup != "" {
 		s.cgroup.remove(s.logger, s.svc.Name)
@@ -307,12 +314,14 @@ func startServiceSupervisor(logger *slog.Logger, svc Service, run serviceRun, lo
 	loop := serviceLoop{
 		name: svc.Name,
 		start: func() (int, error) {
-			pid, err := run.start(logger, svc, s.log)
+			pid, out, err := run.start(logger, svc, s.log)
 			if err != nil {
 				return 0, err
 			}
 			s.mu.Lock()
 			s.pid = pid
+			s.outputs = slices.DeleteFunc(s.outputs, (*serviceOutput).finished)
+			s.outputs = append(s.outputs, out)
 			s.mu.Unlock()
 			return pid, nil
 		},
@@ -352,15 +361,53 @@ func startServiceSupervisor(logger *slog.Logger, svc Service, run serviceRun, lo
 	return s
 }
 
+// serviceOutput copies the output of one start of a service to its log until
+// every process of the service has closed it.
+type serviceOutput struct {
+	r    *os.File
+	done chan struct{}
+}
+
+func (o *serviceOutput) finished() bool {
+	select {
+	case <-o.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// drainOutputs waits up to wait for the outputs to be copied to the log, so
+// what a service wrote last is not lost when the log is closed. Outputs still
+// open then, held by processes that outlived the service, are closed.
+func drainOutputs(logger *slog.Logger, name string, outputs []*serviceOutput, wait time.Duration) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for _, o := range outputs {
+		select {
+		case <-o.done:
+		case <-timer.C:
+			logger.Warn("service output still open, closing its log", "service", name)
+			for _, o := range outputs {
+				_ = o.r.Close()
+			}
+			for _, o := range outputs {
+				<-o.done
+			}
+			return
+		}
+	}
+}
+
 // start starts svc in its own session and process group, and in its cgroup
 // when the guest has them, with its output going to log. Its exit status is
 // collected by the reaper, so it is tracked by PID only.
-func (run serviceRun) start(logger *slog.Logger, svc Service, log io.Writer) (int, error) {
+func (run serviceRun) start(logger *slog.Logger, svc Service, log io.Writer) (int, *serviceOutput, error) {
 	attr := &syscall.SysProcAttr{Setsid: true, Credential: run.cred}
 	if cg := run.cgroup(svc); cg != "" {
 		dir, err := cg.open(logger, svc.Name)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		defer func() { _ = dir.Close() }()
 		attr.UseCgroupFD = true
@@ -368,7 +415,7 @@ func (run serviceRun) start(logger *slog.Logger, svc Service, log io.Writer) (in
 	}
 	r, w, err := os.Pipe()
 	if err != nil {
-		return 0, fmt.Errorf("create output pipe: %w", err)
+		return 0, nil, fmt.Errorf("create output pipe: %w", err)
 	}
 	args := append([]string{"run", "-C", run.dir, "--"}, svc.Argv...)
 	cmd := exec.Command(run.self, args...) //nolint:gosec // G204: jailoc-guest itself; the service command comes from the host configuration
@@ -384,12 +431,15 @@ func (run serviceRun) start(logger *slog.Logger, svc Service, log io.Writer) (in
 	_ = w.Close()
 	if err != nil {
 		_ = r.Close()
-		return 0, fmt.Errorf("start: %w", err)
+		return 0, nil, fmt.Errorf("start: %w", err)
 	}
+	out := &serviceOutput{r: r, done: make(chan struct{})}
 	go func() {
-		// Ends when every process of the service has closed the pipe.
+		defer close(out.done)
+		// Ends when every process of the service has closed the pipe, or
+		// drainOutputs closes it.
 		_, _ = io.Copy(log, r)
 		_ = r.Close()
 	}()
-	return cmd.Process.Pid, nil
+	return cmd.Process.Pid, out, nil
 }

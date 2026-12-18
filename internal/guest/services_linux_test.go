@@ -201,7 +201,7 @@ func TestServiceRunStart(t *testing.T) {
 	log := newRotatingLog(logPath, serviceLogMax, nil)
 	t.Cleanup(func() { _ = log.Close() })
 	run := serviceRun{self: self, env: []string{"PATH=/usr/bin:/bin", "SERVICE_TEST=hello"}, dir: dir}
-	pid, err := run.start(discardLogger(), Service{Name: "svc", Argv: []string{"/bin/sh", "-c", `echo "$SERVICE_TEST from $(pwd)"; echo err >&2`}}, log)
+	pid, _, err := run.start(discardLogger(), Service{Name: "svc", Argv: []string{"/bin/sh", "-c", `echo "$SERVICE_TEST from $(pwd)"; echo err >&2`}}, log)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestServiceRunStartUsesEnvFile(t *testing.T) {
 	log := newRotatingLog(logPath, serviceLogMax, nil)
 	t.Cleanup(func() { _ = log.Close() })
 	run := serviceRun{self: self, env: []string{"PATH=/usr/bin:/bin"}, envFile: envFile, dir: dir}
-	if _, err := run.start(discardLogger(), Service{Name: "svc", Argv: []string{"mytool"}}, log); err != nil {
+	if _, _, err := run.start(discardLogger(), Service{Name: "svc", Argv: []string{"mytool"}}, log); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -395,7 +395,7 @@ func testCgroupRoot(t *testing.T) string {
 			if e.IsDir() {
 				cg := serviceCgroup(filepath.Join(root, e.Name()))
 				cg.kill(discardLogger(), e.Name())
-				_ = os.Remove(string(cg))
+				_ = removeCgroupTree(string(cg))
 			}
 		}
 		_ = os.Remove(root)
@@ -482,5 +482,76 @@ func TestServiceCgroupEndsDetachedChildren(t *testing.T) {
 	}
 	if _, err := os.Stat(string(run.cgroup(svc))); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("service cgroup left after stop: %v", err)
+	}
+}
+
+// TestServiceCgroupRemovesNestedCgroups checks that cgroups a service created
+// below its own, emptied by cgroup.kill but still there, keep neither the
+// next start nor the removal of the service from removing its cgroup.
+func TestServiceCgroupRemovesNestedCgroups(t *testing.T) {
+	t.Parallel()
+	root := testCgroupRoot(t)
+	cg := serviceCgroup(filepath.Join(root, "svc"))
+	f, err := cg.open(discardLogger(), "svc")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	_ = f.Close()
+	if err := os.MkdirAll(filepath.Join(string(cg), "a", "b"), 0o755); err != nil { //nolint:gosec // G301: test cgroup
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(string(cg), "c"), 0o755); err != nil { //nolint:gosec // G301: test cgroup
+		t.Fatal(err)
+	}
+	f, err = cg.open(discardLogger(), "svc")
+	if err != nil {
+		t.Fatalf("open over nested cgroups: %v", err)
+	}
+	_ = f.Close()
+	if err := os.Mkdir(filepath.Join(string(cg), "d"), 0o755); err != nil { //nolint:gosec // G301: test cgroup
+		t.Fatal(err)
+	}
+	cg.remove(discardLogger(), "svc")
+	if _, err := os.Stat(string(cg)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("service cgroup left after remove: %v", err)
+	}
+}
+
+// TestServiceOutputDrainedOnStop checks that stopping a service keeps what
+// it wrote last: release waits for the output to reach the log before it
+// closes it, also for output of a process that left the process group (no
+// cgroup here), and closes an output that stays open after serviceDrainWait.
+func TestServiceOutputDrainedOnStop(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	self := filepath.Join(dir, "guest")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\nshift 4\nexec \"$@\"\n"), 0o700); err != nil { //nolint:gosec // G306: executable test script
+		t.Fatal(err)
+	}
+	childPID := filepath.Join(dir, "child")
+	// The child leaves the process group, so stopping the service does not
+	// reach it; it writes after the stop and then keeps the output open.
+	script := `setsid sh -c 'trap "" TERM; echo $$ > "$CHILD"; sleep 0.3; echo late; exec sleep 30' & wait`
+	svc := Service{Name: "svc", Argv: []string{"/bin/sh", "-c", script}}
+	run := serviceRun{self: self, env: []string{"PATH=/usr/bin:/bin", "CHILD=" + childPID}, dir: dir}
+	logPath := filepath.Join(dir, "svc.log")
+	s := startServiceSupervisor(discardLogger(), svc, run, newRotatingLog(logPath, serviceLogMax, nil))
+	child := waitPID(t, childPID, 0)
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+
+	s.mu.Lock()
+	outputs := slices.Clone(s.outputs)
+	s.mu.Unlock()
+	began := time.Now()
+	stopServices(discardLogger(), []serviceHandle{s}, time.Second)
+	if took := time.Since(began); took > serviceDrainWait+2*time.Second {
+		t.Errorf("stopServices took %v with an output held open", took)
+	}
+	b, _ := os.ReadFile(logPath) //nolint:gosec // G304: test path
+	if !strings.Contains(string(b), "late") {
+		t.Errorf("log = %q, want the output written after the stop", b)
+	}
+	if len(outputs) != 1 || !outputs[0].finished() {
+		t.Error("output held open by the child was not closed")
 	}
 }
