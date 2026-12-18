@@ -6,6 +6,30 @@
 
 * **Proxy users:** If `jailoc proxy status` reports a legacy P-256 CA, rerun `jailoc proxy install` or [rotate and trust the new root manually](https://seznam.github.io/jailoc/how-to/proxy-routes/#rotate-the-proxy-ca) before March 15, 2027. Proxy and inspection certificates now use ECDSA P-384. `jailoc up` rotates the workspace inspection CA automatically.
 
+## [2.13.1](https://github.com/seznam/jailoc/compare/v2.13.0...v2.13.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **ci:** deduplicate govulncheck SARIF stacks ([627ec0b](https://github.com/seznam/jailoc/commit/627ec0bea10fa8ee3cd86b32a7cb4676f0b79db0))
+* **inspection:** renew workspace CAs with P-384 keys ([5c63ae0](https://github.com/seznam/jailoc/commit/5c63ae06f409f11f8781d35e569c93d559805718))
+* **netbroker:** issue inspection leaves with P-384 keys ([1e86c89](https://github.com/seznam/jailoc/commit/1e86c89a58e13d8c37245b54dec457b1a0551581))
+* **proxy:** issue P-384 certificates while preserving trusted roots ([fa6623c](https://github.com/seznam/jailoc/commit/fa6623cd5e8cbb7ba6c3b71d538d5427ba81a037))
+* **proxy:** keep the rotated CA once the trust stores change ([556cca7](https://github.com/seznam/jailoc/commit/556cca7d898aba348b90f412430859851c2bc3e8))
+* **proxy:** limit CA rollback to interrupted file replacement ([b92d237](https://github.com/seznam/jailoc/commit/b92d237f020eb82f55012609409c6e5409112a46))
+* **proxy:** restore the legacy CA when a rotation does not finish ([9b8d5c5](https://github.com/seznam/jailoc/commit/9b8d5c5805a9478fe28faee54d88dbab81145897))
+* **proxy:** rotate legacy roots on confirmed host install ([dde9824](https://github.com/seznam/jailoc/commit/dde982499e3301fd287de100327b2a0d92e186e0))
+* **tls:** migrate proxy and inspection certificates to ECDSA P-384 ([35617e8](https://github.com/seznam/jailoc/commit/35617e828f00e6f0ec6f3252f12bf6674f98ee09))
+
+
+### Documentation
+
+* **alternatives:** compare jailoc with Strands Box ([f41b0de](https://github.com/seznam/jailoc/commit/f41b0ded1847588ff046117cbe538af8f5552a4c))
+* compare jailoc with Strands Box ([f8e9578](https://github.com/seznam/jailoc/commit/f8e95786166db58e93cbd9cc154e70f6d754fb91))
+* **proxy:** explain how to rotate legacy trust before March 15, 2027 ([d93fe24](https://github.com/seznam/jailoc/commit/d93fe249ba7ee4dfea5411debc743d5e7ddbfc77))
+* **proxy:** explain recovery after interrupted CA rotation ([d979ee1](https://github.com/seznam/jailoc/commit/d979ee1d711627910fac271a2410a24169f75fea))
+* **readme:** drop the Strands Box changelog note ([844374d](https://github.com/seznam/jailoc/commit/844374d7ac330e4a76fcdcab80f2246e67a51804))
+
 ## [2.13.0](https://github.com/seznam/jailoc/compare/v2.12.0...v2.13.0) (2026-12-08)
 
 
