@@ -482,7 +482,7 @@ func restartOnlyChanges(running, want vm.Spec) []string {
 	if !proxyReloadable(running) && !slices.Equal(guestProxyPorts(running.Guest), guestProxyPorts(want.Guest)) {
 		out = append(out, "proxy")
 	}
-	if !servicesReloadable(running) && !slices.EqualFunc(running.Guest.Services, want.Guest.Services, sameGuestService) {
+	if !servicesReloadable(running) && !slices.EqualFunc(running.Guest.Services, want.Guest.Services, guest.SameService) {
 		out = append(out, "services")
 	}
 	// Specs written before jailoc ran other agents than OpenCode name none.
@@ -690,10 +690,4 @@ func reloadServices(g guest.Config) *[]guest.Service {
 		services = []guest.Service{}
 	}
 	return &services
-}
-
-// sameGuestService reports whether two services run the same command under
-// the same name.
-func sameGuestService(a, b guest.Service) bool {
-	return a.Name == b.Name && slices.Equal(a.Argv, b.Argv)
 }

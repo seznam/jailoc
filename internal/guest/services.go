@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -74,17 +75,10 @@ func validateServices(services []Service) error {
 	return nil
 }
 
-// sameService reports whether a and b run the same command.
-func sameService(a, b Service) bool {
-	if a.Name != b.Name || len(a.Argv) != len(b.Argv) {
-		return false
-	}
-	for i := range a.Argv {
-		if a.Argv[i] != b.Argv[i] {
-			return false
-		}
-	}
-	return true
+// SameService reports whether a and b run the same command under the same
+// name; the host uses it to tell which services a reload restarts.
+func SameService(a, b Service) bool {
+	return a.Name == b.Name && slices.Equal(a.Argv, b.Argv)
 }
 
 // serviceBackoff returns the wait before a service is started again after it

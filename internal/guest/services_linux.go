@@ -74,7 +74,7 @@ func (m *serviceManager) sync() {
 	var stale []serviceHandle
 	for name, h := range m.running {
 		i := slices.IndexFunc(m.want, func(s Service) bool { return s.Name == name })
-		if i < 0 || !sameService(m.want[i], h.service()) {
+		if i < 0 || !SameService(m.want[i], h.service()) {
 			stale = append(stale, h)
 			delete(m.running, name)
 		}
@@ -110,10 +110,18 @@ func stopServices(logger *slog.Logger, handles []serviceHandle, termWait time.Du
 		name  string
 		procs serviceProcs
 	}
+	// Every wait below runs for all services at once, so stopping many of
+	// them takes no longer than stopping one; the VM shutdown counts on it.
+	halted := make([]serviceProcs, len(handles))
+	var wg sync.WaitGroup
+	for i, h := range handles {
+		wg.Go(func() { halted[i] = h.halt() })
+	}
+	wg.Wait()
 	var procs []proc
-	for _, h := range handles {
-		if p := h.halt(); p != nil {
-			procs = append(procs, proc{h.service().Name, p})
+	for i, h := range handles {
+		if halted[i] != nil {
+			procs = append(procs, proc{h.service().Name, halted[i]})
 		}
 		logger.Info("service stopped", "service", h.service().Name)
 	}
@@ -132,11 +140,9 @@ func stopServices(logger *slog.Logger, handles []serviceHandle, termWait time.Du
 		}
 	}
 	for _, p := range procs {
-		p.procs.kill(logger, p.name)
+		wg.Go(func() { p.procs.kill(logger, p.name) })
 	}
-	// Each release may wait serviceDrainWait for output held open; together
-	// they wait that long at most.
-	var wg sync.WaitGroup
+	wg.Wait()
 	for _, h := range handles {
 		wg.Go(h.release)
 	}
@@ -318,14 +324,25 @@ func startServiceSupervisor(logger *slog.Logger, svc Service, run serviceRun, lo
 	loop := serviceLoop{
 		name: svc.Name,
 		start: func() (int, error) {
+			// The earlier starts were reaped; an output one of them still
+			// holds open belongs to a process that left the process group of
+			// a service without a cgroup. Closed, so a service that keeps
+			// exiting does not pile them up.
+			s.mu.Lock()
+			old := s.outputs
+			s.outputs = nil
+			s.mu.Unlock()
+			if slices.ContainsFunc(old, func(o *serviceOutput) bool { return !o.finished() }) {
+				logger.Warn("output of an earlier start still open, closing it", "service", svc.Name)
+			}
+			closeOutputs(old)
 			pid, out, err := run.start(logger, svc, s.log)
 			if err != nil {
 				return 0, err
 			}
 			s.mu.Lock()
 			s.pid = pid
-			s.outputs = slices.DeleteFunc(s.outputs, (*serviceOutput).finished)
-			s.outputs = append(s.outputs, out)
+			s.outputs = []*serviceOutput{out}
 			s.mu.Unlock()
 			return pid, nil
 		},
@@ -365,6 +382,24 @@ func startServiceSupervisor(logger *slog.Logger, svc Service, run serviceRun, lo
 	return s
 }
 
+// tolerantLog writes the output of a service to its log and reports the
+// first write that fails instead of returning it, so the copy goes on and
+// the service keeps a reader on its output.
+type tolerantLog struct {
+	w      io.Writer
+	logger *slog.Logger
+	name   string
+	failed bool
+}
+
+func (l *tolerantLog) Write(p []byte) (int, error) {
+	if _, err := l.w.Write(p); err != nil && !l.failed {
+		l.failed = true
+		l.logger.Warn("write service log; its output is dropped until the log can be written", "service", l.name, "error", err)
+	}
+	return len(p), nil
+}
+
 // serviceOutput copies the output of one start of a service to its log until
 // every process of the service has closed it.
 type serviceOutput struct {
@@ -392,14 +427,19 @@ func drainOutputs(logger *slog.Logger, name string, outputs []*serviceOutput, wa
 		case <-o.done:
 		case <-timer.C:
 			logger.Warn("service output still open, closing its log", "service", name)
-			for _, o := range outputs {
-				_ = o.r.Close()
-			}
-			for _, o := range outputs {
-				<-o.done
-			}
+			closeOutputs(outputs)
 			return
 		}
+	}
+}
+
+// closeOutputs closes the outputs and waits for their copies to end.
+func closeOutputs(outputs []*serviceOutput) {
+	for _, o := range outputs {
+		_ = o.r.Close()
+	}
+	for _, o := range outputs {
+		<-o.done
 	}
 }
 
@@ -441,8 +481,9 @@ func (run serviceRun) start(logger *slog.Logger, svc Service, log io.Writer) (in
 	go func() {
 		defer close(out.done)
 		// Ends when every process of the service has closed the pipe, or
-		// drainOutputs closes it.
-		_, _ = io.Copy(log, r)
+		// closeOutputs closes it. A log that cannot be written must not end
+		// it: the service would get SIGPIPE on its next write.
+		_, _ = io.Copy(&tolerantLog{w: log, logger: logger, name: svc.Name}, r)
 		_ = r.Close()
 	}()
 	return cmd.Process.Pid, out, nil

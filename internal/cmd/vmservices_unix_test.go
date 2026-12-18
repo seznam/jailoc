@@ -20,7 +20,7 @@ func TestGuestServices(t *testing.T) {
 	in := []config.Service{{Name: "orca", Command: []string{"orca-ide", "serve"}}}
 	got := guestServices(in)
 	want := []guest.Service{{Name: "orca", Argv: []string{"orca-ide", "serve"}}}
-	if !slices.EqualFunc(got, want, sameGuestService) {
+	if !slices.EqualFunc(got, want, guest.SameService) {
 		t.Fatalf("guestServices = %+v, want %+v", got, want)
 	}
 	// The guest configuration does not share the command with the config.
@@ -30,30 +30,12 @@ func TestGuestServices(t *testing.T) {
 	}
 }
 
-func TestSameGuestService(t *testing.T) {
-	t.Parallel()
-	a := guest.Service{Name: "a", Argv: []string{"x", "y"}}
-	tests := []struct {
-		b    guest.Service
-		want bool
-	}{
-		{guest.Service{Name: "a", Argv: []string{"x", "y"}}, true},
-		{guest.Service{Name: "b", Argv: []string{"x", "y"}}, false},
-		{guest.Service{Name: "a", Argv: []string{"x"}}, false},
-	}
-	for _, tt := range tests {
-		if got := sameGuestService(a, tt.b); got != tt.want {
-			t.Errorf("sameGuestService(%v, %v) = %v, want %v", a, tt.b, got, tt.want)
-		}
-	}
-}
-
 func TestReloadedGuestServices(t *testing.T) {
 	t.Parallel()
 	running := guest.Config{Services: []guest.Service{{Name: "old", Argv: []string{"old"}}}}
 	want := guest.Config{Services: []guest.Service{{Name: "orca", Argv: []string{"orca-serve"}}}}
 	got := reloadedGuest(running, want, nil, true)
-	if !slices.EqualFunc(got.Services, want.Services, sameGuestService) {
+	if !slices.EqualFunc(got.Services, want.Services, guest.SameService) {
 		t.Fatalf("reloaded services = %+v, want %+v", got.Services, want.Services)
 	}
 	if got := reloadedGuest(running, guest.Config{}, nil, true); len(got.Services) != 0 {
@@ -113,7 +95,7 @@ func TestReloadServicesEncoding(t *testing.T) {
 			if got.Services == nil {
 				t.Fatalf("decoded Services is nil (unchanged) from %s, want %v", data, tt.want)
 			}
-			if !slices.EqualFunc(*got.Services, tt.want, sameGuestService) {
+			if !slices.EqualFunc(*got.Services, tt.want, guest.SameService) {
 				t.Fatalf("decoded Services = %v, want %v", *got.Services, tt.want)
 			}
 		})

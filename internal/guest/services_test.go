@@ -77,8 +77,8 @@ func TestSameService(t *testing.T) {
 		{Service{Name: "a", Argv: []string{"x", "z"}}, false},
 	}
 	for _, tt := range tests {
-		if got := sameService(a, tt.b); got != tt.want {
-			t.Errorf("sameService(%v, %v) = %v, want %v", a, tt.b, got, tt.want)
+		if got := SameService(a, tt.b); got != tt.want {
+			t.Errorf("SameService(%v, %v) = %v, want %v", a, tt.b, got, tt.want)
 		}
 	}
 }

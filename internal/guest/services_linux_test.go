@@ -590,9 +590,129 @@ func TestStopServicesReleasesTogether(t *testing.T) {
 // ShutdownBudget to stop its containers.
 func TestShutdownBudgetLeavesDockerTime(t *testing.T) {
 	t.Parallel()
-	services := serviceTermWait + serviceKillWait + serviceDrainWait
+	// Halting a supervisor may wait for a kill in progress, then TERM, the
+	// kill of what is left and the output drain; the services run them
+	// together, so many services take no longer than one.
+	services := serviceKillWait + serviceTermWait + serviceKillWait + serviceDrainWait
 	slowest := max(services, desktopTermWait)
 	if left := ShutdownBudget - slowest; left < 5*time.Second {
 		t.Errorf("dockerd gets %v of the %v shutdown budget after services and desktop (%v), want at least 5s", left, ShutdownBudget, slowest)
+	}
+}
+
+// slowHalt is a supervisor whose halt waits for a kill in progress.
+type slowHalt struct {
+	svc  Service
+	wait time.Duration
+}
+
+func (h slowHalt) service() Service   { return h.svc }
+func (h slowHalt) halt() serviceProcs { time.Sleep(h.wait); return nil }
+func (h slowHalt) release()           {}
+
+// TestStopServicesHaltsTogether checks that the supervisors are halted at
+// once, not one after the other.
+func TestStopServicesHaltsTogether(t *testing.T) {
+	t.Parallel()
+	const wait = 300 * time.Millisecond
+	handles := []serviceHandle{
+		slowHalt{Service{Name: "a"}, wait},
+		slowHalt{Service{Name: "b"}, wait},
+		slowHalt{Service{Name: "c"}, wait},
+	}
+	began := time.Now()
+	stopServices(discardLogger(), handles, time.Second)
+	if took := time.Since(began); took >= 2*wait {
+		t.Errorf("stopServices took %v, want the halts to overlap (about %v)", took, wait)
+	}
+}
+
+// TestServiceSurvivesLogFailure checks that a service whose log cannot be
+// written keeps running: its output must stay read, or its next write would
+// end it with SIGPIPE.
+func TestServiceSurvivesLogFailure(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	self := filepath.Join(dir, "guest")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\nshift 4\nexec \"$@\"\n"), 0o700); err != nil { //nolint:gosec // G306: executable test script
+		t.Fatal(err)
+	}
+	mark := filepath.Join(dir, "done")
+	script := `for i in 1 2 3 4 5; do echo line $i; sleep 0.05; done; echo ok > "$MARK"`
+	run := serviceRun{self: self, env: []string{"PATH=/usr/bin:/bin", "MARK=" + mark}, dir: dir}
+	log := newRotatingLog(filepath.Join(dir, "svc.log"), serviceLogMax, func(string) error { return errors.New("chown refused") })
+	t.Cleanup(func() { _ = log.Close() })
+	pid, _, err := run.start(discardLogger(), Service{Name: "svc", Argv: []string{"/bin/sh", "-c", script}}, log)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if !processGone(pid, 5*time.Second) {
+		t.Fatal("the service did not finish")
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Error("the service did not reach its end: a failing log ended it")
+	}
+}
+
+// TestServiceRestartClosesOrphanOutput checks that a service without a
+// cgroup, whose launcher leaves a process behind that holds its output,
+// does not keep one output per start: the next start closes the old one.
+func TestServiceRestartClosesOrphanOutput(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	self := filepath.Join(dir, "guest")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\nshift 4\nexec \"$@\"\n"), 0o700); err != nil { //nolint:gosec // G306: executable test script
+		t.Fatal(err)
+	}
+	childPID := filepath.Join(dir, "child")
+	// The launcher exits at once; its child, in a session of its own, keeps
+	// the output open.
+	script := `setsid sh -c 'trap "" TERM; echo $$ >> "$CHILD"; exec sleep 30' &`
+	svc := Service{Name: "svc", Argv: []string{"/bin/sh", "-c", script}}
+	run := serviceRun{self: self, env: []string{"PATH=/usr/bin:/bin", "CHILD=" + childPID}, dir: dir}
+	s := startServiceSupervisor(discardLogger(), svc, run, newRotatingLog(filepath.Join(dir, "svc.log"), serviceLogMax, nil))
+	t.Cleanup(func() {
+		stopServices(discardLogger(), []serviceHandle{s}, 100*time.Millisecond)
+		b, _ := os.ReadFile(childPID) //nolint:gosec // G304: test path
+		for f := range strings.FieldsSeq(string(b)) {
+			if pid, err := strconv.Atoi(f); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	first := waitPID(t, childPID, 0)
+	var old *serviceOutput
+	deadline := time.Now().Add(5 * time.Second)
+	for old == nil {
+		s.mu.Lock()
+		if len(s.outputs) == 1 {
+			old = s.outputs[0]
+		}
+		s.mu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("no output recorded for the first start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The second start comes after serviceBackoffMin.
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		b, _ := os.ReadFile(childPID) //nolint:gosec // G304: test path
+		if len(strings.Fields(string(b))) >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the service was not started again")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !old.finished() {
+		t.Errorf("the output of the first start (child %d) is still open after the restart", first)
+	}
+	s.mu.Lock()
+	n := len(s.outputs)
+	s.mu.Unlock()
+	if n != 1 {
+		t.Errorf("%d outputs kept, want only the current start's", n)
 	}
 }
