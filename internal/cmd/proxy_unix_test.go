@@ -2054,32 +2054,30 @@ func TestEnsureProxyCertKeepsLegacyCAAndRenewsP256Leaf(t *testing.T) {
 func TestProxyCARotationBackup(t *testing.T) {
 	tests := []struct {
 		name string
-		// end is what happens after replaceProxyCA.
-		end      func(t *testing.T, dir string, legacy proxyCA)
+		// run leaves dir in the state a rotation ends in.
+		run      func(t *testing.T, dir string, legacy, next proxyCA)
 		wantNext bool
 	}{
 		{
-			name: "install succeeded",
-			end: func(t *testing.T, dir string, _ proxyCA) {
-				if err := finishProxyCARotation(dir, true); err != nil {
+			name: "replacement succeeded",
+			run: func(t *testing.T, dir string, legacy, next proxyCA) {
+				if err := replaceProxyCA(dir, legacy.rootPEM, next); err != nil {
 					t.Fatal(err)
 				}
 			},
 			wantNext: true,
 		},
 		{
-			name: "install failed",
-			end: func(t *testing.T, dir string, _ proxyCA) {
-				if err := finishProxyCARotation(dir, false); err != nil {
+			// An older run ended with the backup in place, the new key
+			// written and the legacy intermediate certificate still there.
+			name: "run ended with backup and mismatched files",
+			run: func(t *testing.T, dir string, legacy, next proxyCA) {
+				if err := backupProxyCA(dir, legacy.rootPEM); err != nil {
 					t.Fatal(err)
 				}
-			},
-		},
-		{
-			// The run ended with the new key written but the legacy
-			// intermediate certificate still in place.
-			name: "run ended with mismatched files",
-			end: func(t *testing.T, dir string, legacy proxyCA) {
+				if err := writeProxyCA(dir, next); err != nil {
+					t.Fatal(err)
+				}
 				if err := writePrivateFile(filepath.Join(dir, proxyIntermediateCrt), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: legacy.interDER})); err != nil {
 					t.Fatal(err)
 				}
@@ -2095,10 +2093,7 @@ func TestProxyCARotationBackup(t *testing.T) {
 				t.Fatal(err)
 			}
 			dir := proxyCADir()
-			if err := replaceProxyCA(dir, legacy.rootPEM, next); err != nil {
-				t.Fatal(err)
-			}
-			tt.end(t, dir, legacy)
+			tt.run(t, dir, legacy, next)
 
 			ca, err := loadOrCreateProxyCA(dir, time.Now())
 			if err != nil {

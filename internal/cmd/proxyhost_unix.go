@@ -856,7 +856,7 @@ func runProxyInstall(cmd *cobra.Command, yes bool) error {
 
 // installProxyHost is the part of an install that runs under the host setup
 // lock.
-func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw io.Writer, in proxyInstallInputs) (_ proxyInstallOutcome, retErr error) {
+func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw io.Writer, in proxyInstallInputs) (proxyInstallOutcome, error) {
 	helperPath := proxyhost.HelperBinaryPath(d.goos)
 	unitPath := proxyhost.ServiceUnitPath(d.goos)
 	uid := d.uid()
@@ -1057,23 +1057,24 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 			return proxyInstallOutcome{}, err
 		}
 	}
-	// rotating is true while the legacy CA that next replaced can be put back.
-	rotating := false
 	if next != nil {
-		dir := proxyCADir()
-		if err := replaceProxyCA(dir, legacyRootPEM, *next); err != nil {
+		if err := replaceProxyCA(proxyCADir(), legacyRootPEM, *next); err != nil {
 			return proxyInstallOutcome{}, err
 		}
-		rotating = true
-		// The running proxy serves the legacy CA until the caller restarts it,
-		// which it does only after a successful install. Until the trust
-		// stores change, a failed install puts the legacy CA back, so that the
-		// retry rotates it again and restarts the proxy.
-		defer func() {
-			if rotating && retErr != nil {
-				retErr = errors.Join(retErr, finishProxyCARotation(dir, false))
-			}
-		}()
+	}
+	recovery := func(err error) error {
+		if next == nil || err == nil {
+			return err
+		}
+		return fmt.Errorf("%w\nThe new proxy CA stays in %s. The proxy may still serve the old chain. Fix the error, then run `jailoc proxy stop`, `jailoc proxy install` and `jailoc up`", err, proxyCADir())
+	}
+	// A failed first state write can leave an unrecorded Linux trust anchor.
+	recordInstall := func(st proxyhost.InstallState) error {
+		err := proxyhost.WriteInstallState(statePath, st)
+		if err != nil && next != nil && installCA != nil && d.fileHasSHA256(installCA.CertPath, sha256Hex(in.rootPEM)) {
+			return fmt.Errorf("%w\nTo let jailoc manage %s again, verify it came from this install and matches SHA-256 %s, then remove that copy and run `%s` as root", err, installCA.CertPath, sha256Hex(in.rootPEM), strings.Join(installCA.RemoveCmd, " "))
+		}
+		return err
 	}
 	if needService || hostsChanged || resolverChanged || installCA != nil || dropDNSLink {
 		script := proxyInstallScript(proxyInstallSteps{goos: d.goos, service: needService, hosts: hostsChanged, resolverFile: resolverChanged, dropDNSLink: dropDNSLink, store: installCA})
@@ -1111,11 +1112,9 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 			}
 			err = fmt.Errorf("install the privileged part of the proxy host setup: %w", err)
 			if partial.HasAnything() {
-				if werr := proxyhost.WriteInstallState(statePath, partial); werr != nil {
-					err = errors.Join(err, werr)
-				}
+				err = errors.Join(err, recordInstall(partial))
 			}
-			return proxyInstallOutcome{}, err
+			return proxyInstallOutcome{}, recovery(err)
 		}
 	}
 
@@ -1156,11 +1155,11 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 		state.SystemCAUpdateCmd = installCA.UpdateCmd
 		state.SystemCARemoveCmd = installCA.RemoveCmd
 	}
-	if err := proxyhost.WriteInstallState(statePath, state); err != nil {
-		return proxyInstallOutcome{}, err
+	if err := recordInstall(state); err != nil {
+		return proxyInstallOutcome{}, recovery(err)
 	}
 	if err := writeProxySavedOptions(proxyOptions{listenerBroker: true}); err != nil {
-		return proxyInstallOutcome{}, fmt.Errorf("save proxy options: %w", err)
+		return proxyInstallOutcome{}, recovery(fmt.Errorf("save proxy options: %w", err))
 	}
 	if needService {
 		_, _ = fmt.Fprintf(out, "Installed %s and its service (%s).\n", helperPath, unitPath)
@@ -1179,22 +1178,11 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 		_, _ = fmt.Fprintf(out, "Using %s entries for the proxy names (%s); after adding workspaces or routes run `jailoc proxy install` again.\n", d.hostsPath, res.reason)
 	}
 
-	// Trusting the new CA removes the legacy one from the stores, so from here
-	// on the new CA stays.
-	if rotating {
-		if err := finishProxyCARotation(proxyCADir(), true); err != nil {
-			return proxyInstallOutcome{}, err
-		}
-		rotating = false
-	}
 	trustErr := trustProxyCA(ctx, d, out, errw, in.home, in.caPath, caStaged, in.caSHA256, prev, &state, nssDBs, nssErr, sysCA, certutilErr == nil)
 	if err := proxyhost.WriteInstallState(statePath, state); err != nil {
-		// The stores trust the new state already: the caller still restarts
-		// the proxy, and the state written before trusting lets the next
-		// install record that trust.
-		trustErr = errors.Join(trustErr, err)
+		return proxyInstallOutcome{}, recovery(errors.Join(trustErr, err))
 	}
-	return proxyInstallOutcome{installed: true, trustErr: trustErr, restart: restart, rotated: next != nil}, nil
+	return proxyInstallOutcome{installed: true, trustErr: recovery(trustErr), restart: restart, rotated: next != nil}, nil
 }
 
 // restartableBrokerProxy returns the background proxy that is attached to the

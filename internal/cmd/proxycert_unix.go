@@ -38,8 +38,7 @@ const (
 	proxyIntermediateKey = "intermediate.key"
 	proxyLeafCert        = "cert.crt"
 	proxyLeafKey         = "cert.key"
-	// proxyCARotationBackup holds the CA files a rotation replaced until the
-	// install that rotated them finishes.
+	// Keep the legacy CA until all three replacement files are written.
 	proxyCARotationBackup = "ca-rotation.json"
 
 	proxyCAValidityYears = 10
@@ -452,9 +451,25 @@ type proxyCAFiles struct {
 // replaceProxyCA writes next over the legacy CA in dir whose root PEM is
 // legacyRootPEM. The caller holds the host setup lock; a CA that changed
 // since the caller read it is not replaced. The legacy files stay in a
-// backup until finishProxyCARotation: a failed write puts them back at once,
-// and the next load puts them back after a run that did not finish.
+// backup while the new ones are written: a failed write puts them back at
+// once, and the next load puts them back after a run that did not finish. A
+// complete replacement removes the backup.
 func replaceProxyCA(dir string, legacyRootPEM []byte, next proxyCA) error {
+	if err := backupProxyCA(dir, legacyRootPEM); err != nil {
+		return err
+	}
+	if err := writeProxyCA(dir, next); err != nil {
+		return errors.Join(err, restoreProxyCABackup(dir))
+	}
+	if err := os.Remove(filepath.Join(dir, proxyCARotationBackup)); err != nil {
+		return fmt.Errorf("remove proxy CA backup: %w", err)
+	}
+	return nil
+}
+
+// backupProxyCA saves the legacy CA files in dir, whose root PEM must be
+// legacyRootPEM, to the rotation backup.
+func backupProxyCA(dir string, legacyRootPEM []byte) error {
 	var legacy proxyCAFiles
 	for name, data := range map[string]*[]byte{proxyCACert: &legacy.Root, proxyIntermediateCrt: &legacy.Intermediate, proxyIntermediateKey: &legacy.Key} {
 		b, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // G304: jailoc-owned proxy CA path
@@ -472,22 +487,6 @@ func replaceProxyCA(dir string, legacyRootPEM []byte, next proxyCA) error {
 	}
 	if err := writePrivateFile(filepath.Join(dir, proxyCARotationBackup), backup); err != nil {
 		return fmt.Errorf("write proxy CA backup: %w", err)
-	}
-	if err := writeProxyCA(dir, next); err != nil {
-		return errors.Join(err, restoreProxyCABackup(dir))
-	}
-	return nil
-}
-
-// finishProxyCARotation ends the rotation replaceProxyCA started in dir: it
-// drops the backup of the replaced CA when the install succeeded and puts
-// that CA back when it failed.
-func finishProxyCARotation(dir string, succeeded bool) error {
-	if !succeeded {
-		return restoreProxyCABackup(dir)
-	}
-	if err := os.Remove(filepath.Join(dir, proxyCARotationBackup)); err != nil {
-		return fmt.Errorf("remove proxy CA backup: %w", err)
 	}
 	return nil
 }
