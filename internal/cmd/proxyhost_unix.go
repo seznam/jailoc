@@ -1057,18 +1057,21 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 			return proxyInstallOutcome{}, err
 		}
 	}
+	// rotating is true while the legacy CA that next replaced can be put back.
+	rotating := false
 	if next != nil {
 		dir := proxyCADir()
 		if err := replaceProxyCA(dir, legacyRootPEM, *next); err != nil {
 			return proxyInstallOutcome{}, err
 		}
+		rotating = true
 		// The running proxy serves the legacy CA until the caller restarts it,
-		// which it does only after a successful install. A failed one puts the
-		// legacy CA back, so that the retry rotates it again and restarts the
-		// proxy.
+		// which it does only after a successful install. Until the trust
+		// stores change, a failed install puts the legacy CA back, so that the
+		// retry rotates it again and restarts the proxy.
 		defer func() {
-			if err := finishProxyCARotation(dir, retErr == nil); err != nil {
-				retErr = errors.Join(retErr, err)
+			if rotating && retErr != nil {
+				retErr = errors.Join(retErr, finishProxyCARotation(dir, false))
 			}
 		}()
 	}
@@ -1176,9 +1179,20 @@ func installProxyHost(ctx context.Context, d proxyHostDeps, yes bool, out, errw 
 		_, _ = fmt.Fprintf(out, "Using %s entries for the proxy names (%s); after adding workspaces or routes run `jailoc proxy install` again.\n", d.hostsPath, res.reason)
 	}
 
+	// Trusting the new CA removes the legacy one from the stores, so from here
+	// on the new CA stays.
+	if rotating {
+		if err := finishProxyCARotation(proxyCADir(), true); err != nil {
+			return proxyInstallOutcome{}, err
+		}
+		rotating = false
+	}
 	trustErr := trustProxyCA(ctx, d, out, errw, in.home, in.caPath, caStaged, in.caSHA256, prev, &state, nssDBs, nssErr, sysCA, certutilErr == nil)
 	if err := proxyhost.WriteInstallState(statePath, state); err != nil {
-		return proxyInstallOutcome{}, errors.Join(trustErr, err)
+		// The stores trust the new state already: the caller still restarts
+		// the proxy, and the state written before trusting lets the next
+		// install record that trust.
+		trustErr = errors.Join(trustErr, err)
 	}
 	return proxyInstallOutcome{installed: true, trustErr: trustErr, restart: restart, rotated: next != nil}, nil
 }

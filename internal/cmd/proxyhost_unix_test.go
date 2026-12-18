@@ -3597,3 +3597,49 @@ func TestProxyInstallRotationFailurePutsLegacyCABack(t *testing.T) {
 		t.Errorf("restarted proxies = %v, want %v", h.restarted, want)
 	}
 }
+
+func TestProxyInstallRotationKeepsNewCAWhenFinalStateWriteFails(t *testing.T) {
+	h, legacy, _ := useLegacyCAHarness(t)
+	statePath := proxyInstallStatePath()
+	saved := statePath + ".saved"
+	// While the keychain trusts the new CA, the state written before it is
+	// set aside and a directory in its place makes the final write fail.
+	h.commandErr = func(args []string) error {
+		if args[0] == "security" && args[1] == "add-trusted-cert" {
+			if err := os.Rename(statePath, saved); err != nil {
+				return err
+			}
+			return os.MkdirAll(filepath.Join(statePath, "blocker"), 0o700)
+		}
+		return nil
+	}
+	if _, err := h.run("install", "--yes"); err == nil {
+		t.Fatal("want the state write failure")
+	}
+	newRoot, err := os.ReadFile(proxyCACertPath())
+	if err != nil || bytes.Equal(newRoot, legacy.rootPEM) {
+		t.Fatalf("the new CA the keychain trusts was not kept (read err %v)", err)
+	}
+	if want := [][]string{{"app"}}; !reflect.DeepEqual(h.restarted, want) {
+		t.Errorf("restarted proxies = %v, want %v", h.restarted, want)
+	}
+
+	h.commandErr = nil
+	if err := os.RemoveAll(statePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(saved, statePath); err != nil {
+		t.Fatal(err)
+	}
+	h.mustRun("install", "--yes")
+	if onDisk, err := os.ReadFile(proxyCACertPath()); err != nil || !bytes.Equal(onDisk, newRoot) {
+		t.Fatalf("the retry rotated the CA again (read err %v)", err)
+	}
+	root, _, err := parseProxyRootPEM(newRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := h.installState(); !st.MacOSKeychainCert || st.CACertSHA256 != sha256Hex(root.Raw) {
+		t.Errorf("the retry did not record the keychain trust of the new CA: %+v", st)
+	}
+}
