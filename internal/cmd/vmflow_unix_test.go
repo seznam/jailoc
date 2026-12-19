@@ -1251,6 +1251,9 @@ func TestWorkspaceSpecDesktop(t *testing.T) {
 			if got := spec.Guest.Desktop != nil; got != tt.wantDesktop {
 				t.Errorf("Guest.Desktop set = %v, want %v", got, tt.wantDesktop)
 			}
+			if spec.DesktopFrames != tt.wantDesktop {
+				t.Errorf("DesktopFrames = %v, want %v", spec.DesktopFrames, tt.wantDesktop)
+			}
 			if spec.Guest.ProxyRelay == nil || !slices.Equal(spec.Guest.ProxyRelay.Ports, tt.wantPorts) {
 				t.Errorf("Guest.ProxyRelay = %+v, want ports %v", spec.Guest.ProxyRelay, tt.wantPorts)
 			}

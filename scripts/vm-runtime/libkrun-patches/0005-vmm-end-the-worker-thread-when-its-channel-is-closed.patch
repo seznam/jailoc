@@ -1,0 +1,54 @@
+From e2ad81d1df1c02b6df6f9c71577f3e7658c88ead Mon Sep 17 00:00:00 2001
+From: Qichang Zheng <qichang.zheng2000@gmail.com>
+Date: Fri, 16 Oct 2026 01:54:25 +0800
+Subject: [PATCH] vmm: end the worker thread when its channel is closed
+
+Upstream commit e2ad81d1df1c02b6df6f9c71577f3e7658c88ead (libkrun 1.19.8)
+https://github.com/containers/libkrun/commit/e2ad81d1df1c02b6df6f9c71577f3e7658c88ead
+
+The VMM worker thread loops on recv() and only logs it when recv()
+fails. That happens once every sender is gone, for instance when the
+VMM is destroyed without being run and no device holds a sender, and
+from then on recv() fails right away: the thread spins on a CPU and
+floods the log with "error receiving message from vmm worker thread"
+for as long as the process lives.
+
+End the thread instead, since no message can arrive anymore. This
+matters for the next commit, which starts the thread on macOS whether
+or not a device needs it.
+
+Assisted-by: Claude Code / claude-opus-5.5
+Signed-off-by: Qichang Zheng <qichang.zheng2000@gmail.com>
+(cherry picked from commit f24eca989b11e0ab8c8bef0f141ce1ca26069bef)
+[backport: the worker is in src/vmm/src/worker.rs in 1.x. Here, every
+ sender is gone as soon as build_microvm() returns if no device kept
+ one, e.g. on macOS without a GPU or virtio-fs device.]
+Assisted-by: Claude Code / claude-opus-5.5
+Signed-off-by: Qichang Zheng <qichang.zheng2000@gmail.com>
+Tested-by: JartX <sagformas@epdcenter.es>
+---
+ src/vmm/src/worker.rs | 11 ++++-------
+ 1 file changed, 4 insertions(+), 7 deletions(-)
+
+diff --git a/src/vmm/src/worker.rs b/src/vmm/src/worker.rs
+index d0131b994a..50cbbe771e 100644
+--- a/src/vmm/src/worker.rs
++++ b/src/vmm/src/worker.rs
+@@ -25,13 +25,10 @@ pub fn start_worker_thread(
+ ) -> io::Result<()> {
+     std::thread::Builder::new()
+         .name("vmm worker".into())
+-        .spawn(move || loop {
+-            match receiver.recv() {
+-                Err(e) => error!("error receiving message from vmm worker thread: {e:?}"),
+-                #[cfg(target_os = "macos")]
+-                Ok(message) => vmm.lock().unwrap().match_worker_message(message),
+-                #[cfg(target_os = "linux")]
+-                Ok(message) => vmm.lock().unwrap().match_worker_message(message),
++        .spawn(move || {
++            // This ends once every sender is gone, as no message can arrive anymore.
++            for message in receiver {
++                vmm.lock().unwrap().match_worker_message(message);
+             }
+         })?;
+     Ok(())

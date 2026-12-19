@@ -420,6 +420,63 @@ func TestStateAndCacheDiskSize(t *testing.T) {
 	}
 }
 
+func TestPrepareGuestDesktopFramesShare(t *testing.T) {
+	t.Parallel()
+	bin := filepath.Join(t.TempDir(), "jailoc-guest")
+	if err := os.WriteFile(bin, []byte("guest"), 0o700); err != nil { //nolint:gosec // G306: test binary
+		t.Fatal(err)
+	}
+	frames := func(cfg guest.Config) []guest.Share {
+		var out []guest.Share
+		for _, s := range cfg.Shares {
+			if s.DAX || s.GuestPath == guest.DesktopFramesDir {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	for _, tt := range []struct {
+		name   string
+		frames bool
+		want   []guest.Share
+	}{
+		{name: "without frames share"},
+		{name: "with frames share", frames: true, want: []guest.Share{{Tag: framesTag, GuestPath: guest.DesktopFramesDir, DAX: true}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			spec := Spec{
+				StateDir:      t.TempDir(),
+				GuestBinary:   bin,
+				Guest:         &guest.Config{Desktop: &guest.Desktop{}},
+				Shares:        []Share{{HostPath: "/host/project"}},
+				DesktopFrames: tt.frames,
+			}
+			files, err := prepareGuest(spec, nil)
+			if err != nil {
+				t.Fatalf("prepareGuest: %v", err)
+			}
+			var cfg guest.Config
+			if err := json.Unmarshal(files[guest.ConfigPath].data, &cfg); err != nil {
+				t.Fatalf("decode guest config: %v", err)
+			}
+			if got := frames(cfg); !slices.Equal(got, tt.want) {
+				t.Fatalf("DAX shares = %+v, want %+v", got, tt.want)
+			}
+			info, err := os.Stat(DesktopFramesDir(spec.StateDir))
+			if !tt.frames {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("frames dir without desktop: %v, want it absent", err)
+				}
+				return
+			}
+			if err != nil || !info.IsDir() {
+				t.Fatalf("frames dir not created: %v", err)
+			}
+		})
+	}
+}
+
 func TestPrepareGuestStateAndCacheDevices(t *testing.T) {
 	t.Parallel()
 	bin := filepath.Join(t.TempDir(), "jailoc-guest")

@@ -99,12 +99,13 @@ type workspaceShare struct {
 }
 
 // workspaceExports returns what the VM of workspace name in stateDir exports
-// to its guest: shares, the guest data directory and the root file system it
-// boots from, which the guest can change, and the exact files its runner can
-// write (vm.RunnerWritableFiles): the disk images and the runner log, whose
-// content and other hard links the guest controls.
+// to its guest: shares, the guest data directory, the desktop frames
+// directory and the root file system it boots from, which the guest can
+// change, and the exact files its runner can write (vm.RunnerWritableFiles):
+// the disk images and the runner log, whose content and other hard links the
+// guest controls.
 func workspaceExports(name, stateDir string, shares []vm.Share, writableFiles []string) []workspaceShare {
-	return vmExports(name, stateDir, vm.GuestDataDir(stateDir), shares, writableFiles)
+	return vmExports(name, stateDir, []string{vm.GuestDataDir(stateDir), vm.DesktopFramesDir(stateDir)}, shares, writableFiles)
 }
 
 // builderExports is workspaceExports for an image builder VM, which shares
@@ -112,15 +113,17 @@ func workspaceExports(name, stateDir string, shares []vm.Share, writableFiles []
 // (vm.BuilderControlDir). Its name, the label of the builder, has spaces, so
 // it is no workspace name and no two builders share one.
 func builderExports(label, stateDir string, shares []vm.Share, writableFiles []string) []workspaceShare {
-	return vmExports(label, stateDir, vm.BuilderControlDir(stateDir), shares, writableFiles)
+	return vmExports(label, stateDir, []string{vm.BuilderControlDir(stateDir)}, shares, writableFiles)
 }
 
 // vmExports returns what the VM in stateDir exports to its guest: shares,
-// dataDir, the boot root and the runner files.
-func vmExports(name, stateDir, dataDir string, shares []vm.Share, writableFiles []string) []workspaceShare {
-	exports := append(ownShares(name, shares),
-		workspaceShare{workspace: name, share: vm.Share{HostPath: dataDir}, state: stateDir},
-		workspaceShare{workspace: name, share: vm.Share{HostPath: vm.BootRootDir(stateDir)}, state: stateDir})
+// dataDirs, the boot root and the runner files.
+func vmExports(name, stateDir string, dataDirs []string, shares []vm.Share, writableFiles []string) []workspaceShare {
+	exports := ownShares(name, shares)
+	for _, d := range dataDirs {
+		exports = append(exports, workspaceShare{workspace: name, share: vm.Share{HostPath: d}, state: stateDir})
+	}
+	exports = append(exports, workspaceShare{workspace: name, share: vm.Share{HostPath: vm.BootRootDir(stateDir)}, state: stateDir})
 	for _, f := range writableFiles {
 		exports = append(exports, workspaceShare{workspace: name, share: vm.Share{HostPath: f}, state: stateDir, exactFile: true})
 	}

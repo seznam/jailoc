@@ -1066,6 +1066,7 @@ func TestLiveWorkspaces(t *testing.T) {
 	guest := func(name string) []workspaceShare {
 		return []workspaceShare{
 			{workspace: name, share: vm.Share{HostPath: vm.GuestDataDir(ws(name))}, state: ws(name)},
+			{workspace: name, share: vm.Share{HostPath: vm.DesktopFramesDir(ws(name))}, state: ws(name)},
 			{workspace: name, share: vm.Share{HostPath: vm.BootRootDir(ws(name))}, state: ws(name)},
 		}
 	}
@@ -1886,8 +1887,8 @@ func TestWarnBuildInputExposureRunnerFiles(t *testing.T) {
 }
 
 // TestWorkspaceExports pins the exports of a VM: its shares, the guest data
-// directory, the boot root and the exact files its runner can write, in this
-// order.
+// directory, the desktop frames directory, the boot root and the exact files
+// its runner can write, in this order.
 func TestWorkspaceExports(t *testing.T) {
 	t.Parallel()
 	state := "/state/app"
@@ -1897,6 +1898,7 @@ func TestWorkspaceExports(t *testing.T) {
 	want := []workspaceShare{
 		{workspace: "app", share: share},
 		{workspace: "app", share: vm.Share{HostPath: vm.GuestDataDir(state)}, state: state},
+		{workspace: "app", share: vm.Share{HostPath: vm.DesktopFramesDir(state)}, state: state},
 		{workspace: "app", share: vm.Share{HostPath: vm.BootRootDir(state)}, state: state},
 		{workspace: "app", share: vm.Share{HostPath: files[0]}, state: state, exactFile: true},
 		{workspace: "app", share: vm.Share{HostPath: files[1]}, state: state, exactFile: true},
@@ -1904,8 +1906,8 @@ func TestWorkspaceExports(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("workspaceExports() = %+v, want %+v", got, want)
 	}
-	if got := workspaceExports("app", state, nil, nil); len(got) != 2 {
-		t.Errorf("workspaceExports() without shares and files = %+v, want the guest data directory and the boot root", got)
+	if got := workspaceExports("app", state, nil, nil); len(got) != 3 {
+		t.Errorf("workspaceExports() without shares and files = %+v, want the guest data directory, the desktop frames directory and the boot root", got)
 	}
 }
 

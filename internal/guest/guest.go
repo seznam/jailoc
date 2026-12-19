@@ -72,6 +72,9 @@ const (
 	SecretsDir = "/run/secrets"
 	// EnvFile holds KEY=VALUE lines added to every agent session.
 	EnvFile = "/run/jailoc/env"
+	// DesktopFramesDir is the mount point of the desktop frames share, mounted
+	// with DAX so frames written there need no copy to reach the host.
+	DesktopFramesDir = "/run/jailoc/frames"
 	// SystemCABundle is the guest's system CA bundle. With a forwarded CA
 	// bundle it holds the image's roots plus the forwarded certificates, and
 	// the session CA variables name it.
@@ -160,6 +163,9 @@ type Share struct {
 	Tag       string `json:"tag"`
 	GuestPath string `json:"guest_path"`
 	ReadOnly  bool   `json:"read_only,omitempty"`
+	// DAX mounts the share with dax=always, so file pages come from the
+	// device's DAX window instead of being copied into the page cache.
+	DAX bool `json:"dax,omitempty"`
 }
 
 // SnapshotsDir is the guest path of the staged snapshots inside
