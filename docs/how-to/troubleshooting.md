@@ -443,7 +443,7 @@ jailoc du
 jailoc clean
 ```
 
-Stop a workspace and delete its persistent home, Docker data and isolated builder:
+Stop a workspace and delete its persistent home, Docker data, isolated builder and generated per-workspace files:
 
 ```bash
 jailoc down <workspace> --purge
