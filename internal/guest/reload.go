@@ -28,6 +28,10 @@ type Reload struct {
 	// list denies every port. The pointer keeps an empty list apart from an
 	// absent field.
 	ProxyPorts *[]uint16 `json:"proxy_ports,omitempty"`
+	// Services replaces the services when set: the guest starts added ones,
+	// stops removed ones and restarts changed ones. The pointer keeps an
+	// empty list apart from an absent field.
+	Services *[]Service `json:"services,omitempty"`
 }
 
 // ReloadDone reports the result of applying the Reload with Seq.

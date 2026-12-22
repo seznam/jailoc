@@ -81,14 +81,17 @@ func startDocker(logger *slog.Logger, d *Docker, acct account) (*dockerDaemon, e
 	return &dockerDaemon{pid: cmd.Process.Pid}, nil
 }
 
-// stop asks dockerd to stop its containers and exit, then unmounts the
-// data disk so it is consistent before the VM powers off.
-func (d *dockerDaemon) stop(logger *slog.Logger) {
+// stop asks dockerd to stop its containers and exit, waiting up to
+// dockerStopWait but not past deadline, then unmounts the data disk so it is
+// consistent before the VM powers off.
+func (d *dockerDaemon) stop(logger *slog.Logger, deadline time.Time) {
 	if d == nil {
 		return
 	}
 	_ = syscall.Kill(d.pid, syscall.SIGTERM)
-	deadline := time.Now().Add(dockerStopWait)
+	if limit := time.Now().Add(dockerStopWait); limit.Before(deadline) {
+		deadline = limit
+	}
 	for time.Now().Before(deadline) {
 		if err := syscall.Kill(d.pid, 0); errors.Is(err, syscall.ESRCH) {
 			break

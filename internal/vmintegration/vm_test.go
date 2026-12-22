@@ -717,6 +717,67 @@ env = ["VMTEST_RELOADED=yes"]`, snapshot, extra))
 		}
 	})
 
+	t.Run("service restart ends detached children", func(t *testing.T) {
+		// The launcher starts a child in a session of its own that holds a
+		// port, like a Node launcher with detached: true. When only the
+		// launcher dies, the restarted service must find the port free.
+		script := filepath.Join(project, "vmtest-service.py")
+		if err := os.WriteFile(script, []byte(`import os, socket, sys
+with open("/tmp/vmtest-svc.launcher", "w") as f:
+    f.write(str(os.getpid()))
+pid = os.fork()
+if pid == 0:
+    os.setsid()
+    s = socket.socket()
+    # Like real servers: TIME_WAIT left by the probes below must not block
+    # the port, while a child still listening on it does.
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", 7777))
+    s.listen()
+    with open("/tmp/vmtest-svc.child", "w") as f:
+        f.write(str(os.getpid()))
+    while True:
+        s.accept()[0].close()
+os.waitpid(pid, 0)
+sys.exit(1)
+`), 0o600); err != nil { //nolint:gosec // G703: test directory
+			t.Fatal(err)
+		}
+		writeConfig(t, fmt.Sprintf(`snapshots = ["%s:/home/agent/.vmtest-snapshot"]
+services = [{ name = "vmtest", command = ["python3", %q] }]`, snapshot, script))
+		if out := jailoc(ctx, t, agentSock, "reload", workspaceName); strings.Contains(out, "jailoc restart") {
+			t.Fatalf("reload asks for a restart:\n%s", out)
+		}
+
+		// pids waits for the service to hold the port with a child other
+		// than notChild and returns the launcher and the child.
+		pids := func(notChild string) (string, string) {
+			t.Helper()
+			var out string
+			for range 60 {
+				out, _ = guest(ctx, t, `python3 -c "import socket; socket.create_connection(('127.0.0.1', 7777), 1)" && echo "$(cat /tmp/vmtest-svc.launcher) $(cat /tmp/vmtest-svc.child)"`)
+				if f := strings.Fields(out); len(f) == 2 && f[1] != notChild {
+					return f[0], f[1]
+				}
+				time.Sleep(time.Second)
+			}
+			t.Fatalf("service does not hold port 7777 with a new child: %q\n%s", out, mustGuest(ctx, t, "sudo -n cat /var/log/jailoc-service-vmtest.log || true"))
+			return "", ""
+		}
+		launcher, child := pids("")
+		mustGuest(ctx, t, "kill -KILL "+launcher)
+		_, next := pids(child)
+		if out, err := guest(ctx, t, "test -d /proc/"+child); err == nil {
+			t.Fatalf("detached child %s outlived the restart: %s", child, out)
+		}
+
+		writeConfig(t, fmt.Sprintf(`snapshots = ["%s:/home/agent/.vmtest-snapshot"]`, snapshot))
+		jailoc(ctx, t, agentSock, "reload", workspaceName)
+		if out, err := guest(ctx, t, "test -d /proc/"+next+" || test -d /sys/fs/cgroup/jailoc.services/vmtest"); err == nil {
+			t.Fatalf("removed service left its child %s or its cgroup: %s", next, out)
+		}
+	})
+
 	t.Run("restart keeps home and Docker data", func(t *testing.T) {
 		mustGuest(ctx, t, "echo persisted > ~/.cache/marker")
 		jailoc(ctx, t, agentSock, "down", workspaceName)
