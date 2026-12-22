@@ -215,6 +215,18 @@ To run Chrome inside the VM instead, with no host browser or `host_ports` entry,
 
 To cut access, remove the entry and run `jailoc reload`. Open connections are closed.
 
+## Run services in the VM
+
+To keep a program running in the VM, such as a dev server or a remote IDE server, list it in `services`. The VM starts it with the workspace and again whenever it exits:
+
+```toml
+[[workspaces.myproject.services]]
+name = "web"
+command = ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "3000"]
+```
+
+See [Keep services running in the VM](services.md) for logs, reloads, keeping state across restarts and an Orca server example.
+
 ## Protect Git hooks and configuration
 
 Workspace paths are shared read-write, including `.git`. Git on the host runs hooks and commands named in `.git/config` (such as `core.fsmonitor`), so an agent that writes there can run code on your host. `protect_git` prevents it:
@@ -315,7 +327,7 @@ After editing the config, apply it without restarting:
 jailoc reload myproject
 ```
 
-These apply live: network rules, DNS filtering, `ports`, `host_ports`, `ssh_auth_sock`, `gpg_agent`, `ca_bundle`, `snapshots`, `env`, `env_file`, `tmp_ttl`, `proxy` routes and secrets. Running sessions keep their old environment.
+These apply live: network rules, DNS filtering, `ports`, `host_ports`, `ssh_auth_sock`, `gpg_agent`, `ca_bundle`, `snapshots`, `env`, `env_file`, `tmp_ttl`, `proxy` routes, `services` and secrets. Running sessions and services keep their old environment.
 
 `ca_bundle` applies live to the VM's trust store only. Trust that image builds baked into the image changes only with a rebuild: after you change or disable `ca_bundle`, `jailoc reload` reports that `jailoc restart` is required, and the VM and its sessions keep running until you restart. See [Build with a private CA](custom-images.md#build-with-a-private-ca).
 

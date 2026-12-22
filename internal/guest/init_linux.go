@@ -255,6 +255,20 @@ func Init(logger *slog.Logger) error {
 		defer stopProxyRelay()
 	}
 
+	// Services start after privilege hardening, like the desktop, and only
+	// once the host has delivered the secrets (see serviceManager.poll).
+	launch, err := serviceLauncher(logger, acct, env, cfg.WorkDir)
+	if err != nil {
+		return err
+	}
+	services := newServiceManager(logger, launch)
+	services.interrupted = shutdownRequested
+	if err := services.set(cfg.Services); err != nil {
+		return err
+	}
+	live.services = services
+	defer services.stop()
+
 	srv, err := newSSHServer(logger, cfg, acct, env)
 	if err != nil {
 		return err
@@ -276,14 +290,25 @@ func Init(logger *slog.Logger) error {
 	ticker := time.NewTicker(shutdownPoll)
 	defer ticker.Stop()
 	for {
+		// The budget starts here, not when the shutdown is noticed: a
+		// reload that runs while the host asks for it counts against the
+		// host's wait, which the guest's shutdown must still fit into.
+		deadline := time.Now().Add(ShutdownBudget)
 		live.poll()
-		if _, err := os.Stat(filepath.Join(ControlDir, "shutdown")); err == nil {
+		services.poll(EnvFile)
+		if shutdownRequested() {
 			logger.Info("shutdown requested")
 			srv.Close()
+			// The services and the desktop do not depend on each other, so
+			// their TERM waits run together and dockerd, which the services
+			// may use until they are gone, gets the rest of the budget.
+			var wg sync.WaitGroup
+			wg.Go(services.stop)
+			wg.Go(func() { desk.stop(logger) })
+			wg.Wait()
 			// Before the reaper stops, so the exits are collected.
 			stopProxyRelay()
-			desk.stop(logger)
-			docker.stop(logger)
+			docker.stop(logger, deadline)
 			syscall.Sync()
 			stopHomeDisks()
 			return nil
@@ -293,6 +318,12 @@ func Init(logger *slog.Logger) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// shutdownRequested reports whether the host has asked the guest to shut down.
+func shutdownRequested() bool {
+	_, err := os.Stat(filepath.Join(ControlDir, "shutdown"))
+	return err == nil
 }
 
 func loadConfig() (*Config, error) {

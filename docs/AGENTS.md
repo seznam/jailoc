@@ -30,10 +30,11 @@ docs/
     getting-started.md             Install + first workspace walkthrough
   how-to/
     installation.md                Install, host requirements, VM runtime
-    workspace-configuration.md     Workspace selection, paths, env, mounts, snapshots, ports, protect_git, Docker, resources, reload vs restart
+    workspace-configuration.md     Workspace selection, paths, env, mounts, snapshots, ports, services, protect_git, Docker, resources, reload vs restart
     custom-images.md               URL Dockerfile presets, local Dockerfiles, build context, isolated builds
     network-access.md              allowed_hosts, allowed_networks, filtered DNS, verifying rules
     secrets.md                     from_env / from_file / from_command secrets, rotation with reload
+    services.md                    Keep programs running in the VM (services), logs, reloads, state, Orca example
     ssh-git-passthrough.md         SSH and GPG agent forwarding, Git config and known_hosts snapshots
     sessions.md                    Start, attach, continue and list agent sessions; logs
     coding-agents.md               Choose the coding agent (agent, agents.<name>), several agents per project

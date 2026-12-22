@@ -117,7 +117,7 @@ func loadInspector(f *inspectFile) (*inspector, error) {
 	if pub, ok := ca.PublicKey.(*ecdsa.PublicKey); !ok || !pub.Equal(key.Public()) {
 		return nil, errors.New("inspect: ca_key does not match ca_cert")
 	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("inspect leaf key: %w", err)
 	}

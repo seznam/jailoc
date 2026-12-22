@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -37,10 +38,32 @@ const (
 	proxyIntermediateKey = "intermediate.key"
 	proxyLeafCert        = "cert.crt"
 	proxyLeafKey         = "cert.key"
+	// Keep the legacy CA until all three replacement files are written.
+	proxyCARotationBackup = "ca-rotation.json"
 
 	proxyCAValidityYears = 10
 	proxyLeafValidity    = 90 * 24 * time.Hour
+
+	// proxyLegacyCADeadline is shown by `jailoc proxy status` for a CA with
+	// P-256 keys, which ordinary use keeps; `jailoc proxy install` replaces
+	// it after confirmation.
+	proxyLegacyCADeadline = "March 15, 2027"
 )
+
+// proxyKeyCurve is the curve of the root, intermediate and leaf keys.
+func proxyKeyCurve() elliptic.Curve { return elliptic.P384() }
+
+// hasProxyKeyCurve reports whether pub is an ECDSA key on proxyKeyCurve.
+func hasProxyKeyCurve(pub any) bool {
+	key, ok := pub.(*ecdsa.PublicKey)
+	return ok && key.Curve == proxyKeyCurve()
+}
+
+// isLegacyProxyRoot reports whether root is a CA created before the proxy
+// keys moved to P-384.
+func isLegacyProxyRoot(root *x509.Certificate) bool {
+	return !hasProxyKeyCurve(root.PublicKey)
+}
 
 // proxyCADir is ~/.local/share/jailoc/proxy, which holds the proxy CA and
 // leaf certificate.
@@ -334,21 +357,35 @@ func proxyCertSANs(cfg *config.Config, targets []proxyTarget) (dnsNames, checkHo
 
 // loadOrCreateProxyCA reads the root and intermediate in dir, or creates
 // both when the root certificate doesn't exist. The root certificate is
-// written last, so a directory without it holds nothing anyone trusts and
-// is overwritten.
+// written last, so a directory without it holds nothing anyone trusts and is
+// overwritten. A legacy CA with P-256 keys is read as it is. A rotation that
+// did not finish is undone first.
 func loadOrCreateProxyCA(dir string, now time.Time) (proxyCA, error) {
+	if err := restoreProxyCABackup(dir); err != nil {
+		return proxyCA{}, err
+	}
 	rootPath := filepath.Join(dir, proxyCACert)
-	interPath := filepath.Join(dir, proxyIntermediateCrt)
-	interKeyPath := filepath.Join(dir, proxyIntermediateKey)
 	if _, err := os.Stat(rootPath); !errors.Is(err, os.ErrNotExist) {
-		ca, err := readProxyCA(rootPath, interPath, interKeyPath, now)
+		ca, err := readProxyCA(rootPath, filepath.Join(dir, proxyIntermediateCrt), filepath.Join(dir, proxyIntermediateKey), now)
 		if err != nil {
 			return proxyCA{}, fmt.Errorf("existing proxy CA in %s is unusable (%w); remove %s to generate a new CA, then trust the new %s", dir, err, dir, rootPath)
 		}
 		return ca, nil
 	}
+	ca, err := newProxyCA(proxyKeyCurve(), now)
+	if err != nil {
+		return proxyCA{}, err
+	}
+	if err := writeProxyCA(dir, ca); err != nil {
+		return proxyCA{}, err
+	}
+	return ca, nil
+}
 
-	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+// newProxyCA generates a root and the intermediate it signs in memory. Only
+// tests pass a curve other than proxyKeyCurve, to build a legacy CA.
+func newProxyCA(curve elliptic.Curve, now time.Time) (proxyCA, error) {
+	rootKey, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		return proxyCA{}, fmt.Errorf("generate proxy root CA key: %w", err)
 	}
@@ -365,7 +402,7 @@ func loadOrCreateProxyCA(dir string, now time.Time) (proxyCA, error) {
 		return proxyCA{}, fmt.Errorf("parse proxy root CA certificate: %w", err)
 	}
 
-	interKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	interKey, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		return proxyCA{}, fmt.Errorf("generate proxy intermediate CA key: %w", err)
 	}
@@ -381,22 +418,107 @@ func loadOrCreateProxyCA(dir string, now time.Time) (proxyCA, error) {
 	if err != nil {
 		return proxyCA{}, fmt.Errorf("parse proxy intermediate CA certificate: %w", err)
 	}
-
-	interKeyDER, err := x509.MarshalPKCS8PrivateKey(interKey)
-	if err != nil {
-		return proxyCA{}, fmt.Errorf("marshal proxy intermediate CA key: %w", err)
-	}
-	if err := writePrivateFile(interKeyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: interKeyDER})); err != nil {
-		return proxyCA{}, fmt.Errorf("write proxy intermediate CA key: %w", err)
-	}
-	if err := writePrivateFile(interPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: interDER})); err != nil {
-		return proxyCA{}, fmt.Errorf("write proxy intermediate CA certificate: %w", err)
-	}
 	rootPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})
-	if err := writePrivateFile(rootPath, rootPEM); err != nil {
-		return proxyCA{}, fmt.Errorf("write proxy root CA certificate: %w", err)
-	}
 	return proxyCA{root: root, rootPEM: rootPEM, inter: inter, interKey: interKey, interDER: interDER}, nil
+}
+
+// writeProxyCA writes the intermediate key and certificate, then the root
+// certificate last: a directory without it holds nothing anyone trusts.
+func writeProxyCA(dir string, ca proxyCA) error {
+	interKeyDER, err := x509.MarshalPKCS8PrivateKey(ca.interKey)
+	if err != nil {
+		return fmt.Errorf("marshal proxy intermediate CA key: %w", err)
+	}
+	if err := writePrivateFile(filepath.Join(dir, proxyIntermediateKey), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: interKeyDER})); err != nil {
+		return fmt.Errorf("write proxy intermediate CA key: %w", err)
+	}
+	if err := writePrivateFile(filepath.Join(dir, proxyIntermediateCrt), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.interDER})); err != nil {
+		return fmt.Errorf("write proxy intermediate CA certificate: %w", err)
+	}
+	if err := writePrivateFile(filepath.Join(dir, proxyCACert), ca.rootPEM); err != nil {
+		return fmt.Errorf("write proxy root CA certificate: %w", err)
+	}
+	return nil
+}
+
+// proxyCAFiles are the contents of the CA files in a proxy CA directory.
+type proxyCAFiles struct {
+	Root         []byte `json:"root"`
+	Intermediate []byte `json:"intermediate"`
+	Key          []byte `json:"key"`
+}
+
+// replaceProxyCA writes next over the legacy CA in dir whose root PEM is
+// legacyRootPEM. The caller holds the host setup lock; a CA that changed
+// since the caller read it is not replaced. The legacy files stay in a
+// backup while the new ones are written: a failed write puts them back at
+// once, and the next load puts them back after a run that did not finish. A
+// complete replacement removes the backup.
+func replaceProxyCA(dir string, legacyRootPEM []byte, next proxyCA) error {
+	if err := backupProxyCA(dir, legacyRootPEM); err != nil {
+		return err
+	}
+	if err := writeProxyCA(dir, next); err != nil {
+		return errors.Join(err, restoreProxyCABackup(dir))
+	}
+	if err := os.Remove(filepath.Join(dir, proxyCARotationBackup)); err != nil {
+		return fmt.Errorf("remove proxy CA backup: %w", err)
+	}
+	return nil
+}
+
+// backupProxyCA saves the legacy CA files in dir, whose root PEM must be
+// legacyRootPEM, to the rotation backup.
+func backupProxyCA(dir string, legacyRootPEM []byte) error {
+	var legacy proxyCAFiles
+	for name, data := range map[string]*[]byte{proxyCACert: &legacy.Root, proxyIntermediateCrt: &legacy.Intermediate, proxyIntermediateKey: &legacy.Key} {
+		b, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // G304: jailoc-owned proxy CA path
+		if err != nil {
+			return fmt.Errorf("read proxy CA file %s before replacing it: %w", name, err)
+		}
+		*data = b
+	}
+	if _, current, err := parseProxyRootPEM(legacy.Root); err != nil || !bytes.Equal(current, legacyRootPEM) {
+		return errors.New("the proxy CA changed while the install was being confirmed; run `jailoc proxy install` again")
+	}
+	backup, err := json.Marshal(legacy)
+	if err != nil {
+		return fmt.Errorf("encode proxy CA backup: %w", err)
+	}
+	if err := writePrivateFile(filepath.Join(dir, proxyCARotationBackup), backup); err != nil {
+		return fmt.Errorf("write proxy CA backup: %w", err)
+	}
+	return nil
+}
+
+// restoreProxyCABackup puts back the CA files that an unfinished rotation
+// replaced, the root certificate last, then removes the backup. Without a
+// backup it does nothing.
+func restoreProxyCABackup(dir string) error {
+	path := filepath.Join(dir, proxyCARotationBackup)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: jailoc-owned proxy CA path
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read proxy CA backup: %w", err)
+	}
+	var legacy proxyCAFiles
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return fmt.Errorf("decode proxy CA backup %s: %w", path, err)
+	}
+	for _, f := range []struct {
+		name string
+		data []byte
+	}{{proxyIntermediateKey, legacy.Key}, {proxyIntermediateCrt, legacy.Intermediate}, {proxyCACert, legacy.Root}} {
+		if err := writePrivateFile(filepath.Join(dir, f.name), f.data); err != nil {
+			return fmt.Errorf("restore proxy CA file %s from its backup: %w", f.name, err)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("remove proxy CA backup: %w", err)
+	}
+	return nil
 }
 
 // proxyCATemplate is a CA certificate limited by critical name constraints
@@ -523,6 +645,9 @@ func loadValidProxyLeaf(certPath, keyPath string, ca proxyCA, checkHosts []strin
 	if now.Before(leaf.NotBefore) || !now.Add(7*24*time.Hour).Before(leaf.NotAfter) {
 		return tls.Certificate{}, errors.New("proxy leaf is expired or near expiry")
 	}
+	if !hasProxyKeyCurve(leaf.PublicKey) {
+		return tls.Certificate{}, errors.New("proxy leaf key is not P-384")
+	}
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.root)
 	intermediates := x509.NewCertPool()
@@ -549,7 +674,7 @@ func loadValidProxyLeaf(certPath, keyPath string, ca proxyCA, checkHosts []strin
 }
 
 func createProxyLeaf(certPath, keyPath string, ca proxyCA, dnsNames []string, now time.Time) (tls.Certificate, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(proxyKeyCurve(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("generate proxy leaf key: %w", err)
 	}

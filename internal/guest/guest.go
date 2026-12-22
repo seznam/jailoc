@@ -6,6 +6,8 @@
 // guest root file system before boot. The boot code is Linux only.
 package guest
 
+import "time"
+
 // Protocol is the version of the contract between jailoc on the host and a
 // running jailoc-guest: the jailoc-guest subcommands and flags the host
 // runs (session, run, secrets), the session frames, the secrets payload and
@@ -31,7 +33,9 @@ package guest
 // Protocol 7: session open accepts --exec, which marks a session that Open
 // never reuses for its directory.
 // Protocol 8: the guest answers "jailoc-guest du".
-const Protocol = 8
+// Protocol 9: the guest runs Config.Services once the secrets arrive, and
+// Reload.Services replaces them.
+const Protocol = 9
 
 // Paths inside the guest root file system.
 const (
@@ -265,6 +269,19 @@ type Config struct {
 	State *StateDisk `json:"state,omitempty"`
 	// Cache, when set, mounts the persistent ~/.cache disk at CacheDiskDir.
 	Cache *CacheDisk `json:"cache,omitempty"`
+	// Services are programs the guest runs as the agent user once the host
+	// first delivers the secrets, and restarts when they exit.
+	// Reload.Services replaces them.
+	Services []Service `json:"services,omitempty"`
+}
+
+// Service is a program the guest keeps running as the agent user, in the
+// work directory and with the environment of a new session.
+type Service struct {
+	// Name identifies the service; its output goes to ServiceLogPath(Name).
+	Name string `json:"name"`
+	// Argv is the program, looked up on the session PATH, and its arguments.
+	Argv []string `json:"argv"`
 }
 
 // Desktop opts a workspace VM into the native desktop.
@@ -329,3 +346,9 @@ type Secrets struct {
 	// keyring, so that gpg can sign with the forwarded agent.
 	GPGPublicKeys []byte `json:"gpg_public_keys,omitempty"`
 }
+
+// ShutdownBudget bounds how long the guest init takes, after the host asks it
+// to shut down, to stop the services, the desktop and dockerd. The host waits
+// longer than that (vm.guestShutdownWait), which leaves time to sync and
+// unmount the disks before it stops the VM hard.
+const ShutdownBudget = 15 * time.Second

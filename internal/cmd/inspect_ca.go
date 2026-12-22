@@ -74,7 +74,7 @@ func ensureInspectCA(wsName string) (certPath, keyPath string, certPEM []byte, e
 }
 
 // loadInspectCA reads an existing CA pair. It reports false when either file
-// is missing or unusable (not a CA, mismatched key, about to expire), in which
+// is missing or unusable (not a CA, mismatched key, not P-384, about to expire), in which
 // case the caller generates a new one.
 func loadInspectCA(certPath, keyPath string) ([]byte, bool) {
 	certPEM, err := os.ReadFile(certPath) //nolint:gosec // G304: jailoc-owned state path
@@ -102,7 +102,7 @@ func loadInspectCA(certPath, keyPath string) ([]byte, bool) {
 		return nil, false
 	}
 	key, ok := parsed.(*ecdsa.PrivateKey)
-	if !ok {
+	if !ok || key.Curve != elliptic.P384() {
 		return nil, false
 	}
 	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
@@ -113,7 +113,7 @@ func loadInspectCA(certPath, keyPath string) ([]byte, bool) {
 }
 
 func generateInspectCA(wsName string) (certPEM, keyPEM []byte, err error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, nil, fmt.Errorf("generate inspection CA key: %w", err)
 	}
