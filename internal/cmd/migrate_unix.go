@@ -299,7 +299,7 @@ func buildMigrationForm(cfg *config.Config, ans *migrationAnswers, stat func(str
 
 	if h, ok := needsAgentEndpointsPrompt(cfg); ok {
 		groups = append(groups, formStep{fields: []huh.Field{
-			providerMultiSelect("OpenCode and OmO model providers (agent_endpoints)", h, &ans.providers),
+			providerMultiSelect("OpenCode and OmO model providers (agent_endpoints)", h, huh.NewPointerAccessor(&ans.providers)),
 		}})
 	}
 

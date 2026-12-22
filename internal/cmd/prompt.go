@@ -348,23 +348,23 @@ func (p *promptIO) confirm(ctx context.Context, title, description string, def b
 }
 
 // providerMultiSelect builds a MultiSelect field for choosing model providers
-// of a multi-provider coding agent.
-func providerMultiSelect(title string, h agent.Harness, value *[]string) *huh.MultiSelect[string] {
+// of a multi-provider coding agent. An empty selection starts as every
+// provider of h.
+func providerMultiSelect(title string, h agent.Harness, value huh.Accessor[[]string]) *huh.MultiSelect[string] {
 	names := h.ProviderNames()
+	if len(value.Get()) == 0 {
+		value.Set(slices.Clone(names))
+	}
 	opts := make([]huh.Option[string], len(names))
 	for i, name := range names {
-		selected := len(*value) == 0 || slices.Contains(*value, name)
-		opts[i] = huh.NewOption(name, name).Selected(selected)
-	}
-	if len(*value) == 0 {
-		*value = slices.Clone(names)
+		opts[i] = huh.NewOption(name, name).Selected(slices.Contains(value.Get(), name))
 	}
 	return huh.NewMultiSelect[string]().
 		Title(cmp.Or(title, "Model providers")).
 		Description("The agent reaches only the model and auth endpoints of the providers you select.").
 		Options(opts...).
 		Filterable(false).
-		Value(value)
+		Accessor(value)
 }
 
 // normalizeProviders converts the selected provider slice into the slice
