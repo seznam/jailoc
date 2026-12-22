@@ -407,6 +407,55 @@ func TestCheckAgentStateVersionWarnsAfterLegacyMigration(t *testing.T) {
 	assertContains(t, buf.String(), "newer version 1.20.0")
 }
 
+func TestAgentStateVersionPyPIVersions(t *testing.T) {
+	// Writes to os.Stderr through the warning; keep it sequential.
+	vibe, _ := agent.Lookup("vibe")
+	tests := []struct {
+		name     string
+		recorded string
+		current  string
+		warn     bool
+		want     string
+	}{
+		{name: "post release downgrade warns", recorded: "3.2.1.post1", current: "3.2.1", warn: true, want: "3.2.1.post1"},
+		{name: "epoch downgrade warns", recorded: "1!3.2.1", current: "3.2.1", warn: true, want: "1!3.2.1"},
+		{name: "post release upgrade records", recorded: "3.2.1", current: "3.2.1.post1", want: "3.2.1.post1"},
+		{name: "epoch upgrade records", recorded: "3.2.1", current: "1!3.2.1", want: "1!3.2.1"},
+		{name: "same version", recorded: "3.2.1.post1", current: "3.2.1.post1", want: "3.2.1.post1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			ws := &workspace.Resolved{Name: "szn", Agent: vibe, AgentInstall: true}
+			ws.Agent.Version = tt.current
+			key := stateDiskVersionKey("szn", ws.Agent.State[0].Name)
+			saveAgentVersions(agentVersionsPath(), map[string]string{key: tt.recorded})
+
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			orig := os.Stderr
+			os.Stderr = w
+			checkAgentStateVersion(nil, ws, nil)
+			os.Stderr = orig
+			_ = w.Close()
+			var buf bytes.Buffer
+			if _, err := buf.ReadFrom(r); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(buf.String(), "newer version "+tt.recorded); got != tt.warn {
+				t.Errorf("warning = %v, want %v (stderr: %q)", got, tt.warn, buf.String())
+			}
+
+			recordAgentStateVersion(nil, ws, nil)
+			if got := loadAgentVersions(agentVersionsPath())[key]; got != tt.want {
+				t.Errorf("recorded version = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestArchiveLegacyHome(t *testing.T) {
 	// Writes to os.Stderr through the notice; keep it sequential.
 	setup := func(t *testing.T, marker bool) (stateDir, home string) {

@@ -326,3 +326,44 @@ func TestSandboxEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestCompareVersions(t *testing.T) {
+	t.Parallel()
+	npm := Harness{Name: "npm"}
+	pypi := Harness{Name: "pypi", PyPI: &PyPI{}}
+	tests := []struct {
+		name   string
+		h      Harness
+		a, b   string
+		want   int
+		wantOK bool
+	}{
+		{name: "npm lower", h: npm, a: "1.18.4", b: "1.19.5", want: -1, wantOK: true},
+		{name: "npm prerelease", h: npm, a: "1.0.0-rc.1", b: "1.0.0", want: -1, wantOK: true},
+		{name: "npm post is not semver", h: npm, a: "3.2.1.post1", b: "3.2.1"},
+		{name: "pypi equal", h: pypi, a: "3.2.1", b: "3.2.1", want: 0, wantOK: true},
+		{name: "pypi trailing zeros", h: pypi, a: "3.2", b: "3.2.0", want: 0, wantOK: true},
+		{name: "pypi numeric not lexical", h: pypi, a: "3.10.0", b: "3.9.0", want: 1, wantOK: true},
+		{name: "pypi post newer", h: pypi, a: "3.2.1.post1", b: "3.2.1", want: 1, wantOK: true},
+		{name: "pypi post older than next", h: pypi, a: "3.2.1.post2", b: "3.2.2", want: -1, wantOK: true},
+		{name: "pypi epoch wins", h: pypi, a: "1!1.0.0", b: "3.2.1", want: 1, wantOK: true},
+		{name: "pypi epoch with post", h: pypi, a: "1!3.2.1", b: "1!3.2.1.post1", want: -1, wantOK: true},
+		{name: "pypi pre before final", h: pypi, a: "3.2.1rc1", b: "3.2.1", want: -1, wantOK: true},
+		{name: "pypi pre order", h: pypi, a: "3.2.1a2", b: "3.2.1b1", want: -1, wantOK: true},
+		{name: "pypi dev before pre", h: pypi, a: "3.2.1.dev1", b: "3.2.1a1", want: -1, wantOK: true},
+		{name: "pypi dev of post before post", h: pypi, a: "3.2.1.post1.dev1", b: "3.2.1.post1", want: -1, wantOK: true},
+		{name: "pypi post after dev of final", h: pypi, a: "3.2.1.post1", b: "3.2.1.dev1", want: 1, wantOK: true},
+		{name: "pypi huge number", h: pypi, a: "99999999999999999999999.0", b: "99999999999999999999998.0", want: 1, wantOK: true},
+		{name: "pypi invalid", h: pypi, a: "latest", b: "3.2.1"},
+		{name: "pypi invalid other side", h: pypi, a: "3.2.1", b: "1.0.0-rc.1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := tt.h.CompareVersions(tt.a, tt.b)
+			if ok != tt.wantOK || got != tt.want {
+				t.Errorf("CompareVersions(%q, %q) = %d, %v, want %d, %v", tt.a, tt.b, got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}

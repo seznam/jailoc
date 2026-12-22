@@ -16,7 +16,6 @@ import (
 	"syscall"
 
 	"github.com/fatih/color"
-	goversion "github.com/hashicorp/go-version"
 
 	"github.com/seznam/jailoc/internal/agent"
 	"github.com/seznam/jailoc/internal/agentstate"
@@ -223,18 +222,17 @@ func legacyAgentStateKeys(wsName, name string) []string {
 // state directory over to the state disk key, keeping the higher version, so
 // the downgrade warning survives the move to the state disk. The legacy record
 // stays: purging the workspace removes it with the rest under the state dir.
-func migrateLegacyAgentVersion(versions map[string]string, wsName, name, newKey string) (changed bool) {
+func migrateLegacyAgentVersion(versions map[string]string, h agent.Harness, wsName, name, newKey string) (changed bool) {
 	for _, legacy := range legacyAgentStateKeys(wsName, name) {
 		old := versions[legacy]
 		if old == "" || legacy == newKey {
 			continue
 		}
-		oldV, err := goversion.NewVersion(old)
-		if err != nil {
+		if _, ok := h.CompareVersions(old, old); !ok {
 			continue
 		}
 		if cur := versions[newKey]; cur != "" {
-			if curV, err := goversion.NewVersion(cur); err == nil && !oldV.GreaterThan(curV) {
+			if c, ok := h.CompareVersions(old, cur); ok && c <= 0 {
 				continue
 			}
 		}
@@ -291,18 +289,17 @@ func checkAgentStateVersion(cfg *config.Config, ws *workspace.Resolved, shares [
 	if hostDir == "" {
 		return
 	}
-	curV, err := goversion.NewVersion(ws.Agent.Version)
-	if err != nil {
+	if _, ok := ws.Agent.CompareVersions(ws.Agent.Version, ws.Agent.Version); !ok {
 		return
 	}
 	withAgentVersionsLock(func(file string) {
 		versions := loadAgentVersions(file)
 		if hostDir == stateDiskVersionKey(ws.Name, ws.Agent.State[0].Name) &&
-			migrateLegacyAgentVersion(versions, ws.Name, ws.Agent.State[0].Name, hostDir) {
+			migrateLegacyAgentVersion(versions, ws.Agent, ws.Name, ws.Agent.State[0].Name, hostDir) {
 			saveAgentVersions(file, versions)
 		}
 		if prev := versions[hostDir]; prev != "" && prev != ws.Agent.Version {
-			if prevV, err := goversion.NewVersion(prev); err == nil && curV.LessThan(prevV) {
+			if c, ok := ws.Agent.CompareVersions(ws.Agent.Version, prev); ok && c < 0 {
 				_, _ = color.New(color.FgYellow).Fprintf(os.Stderr, "WARNING: workspace %q: %s state was used with newer version %s (current: %s); if the agent fails to start, upgrade it or reset its state\n", ws.Name, ws.Agent.Title, prev, ws.Agent.Version)
 			}
 		}
@@ -316,8 +313,7 @@ func recordAgentStateVersion(cfg *config.Config, ws *workspace.Resolved, shares 
 	if hostDir == "" {
 		return
 	}
-	curV, err := goversion.NewVersion(ws.Agent.Version)
-	if err != nil {
+	if _, ok := ws.Agent.CompareVersions(ws.Agent.Version, ws.Agent.Version); !ok {
 		return
 	}
 	withAgentVersionsLock(func(file string) {
@@ -326,7 +322,7 @@ func recordAgentStateVersion(cfg *config.Config, ws *workspace.Resolved, shares 
 			if prev == ws.Agent.Version {
 				return
 			}
-			if prevV, err := goversion.NewVersion(prev); err == nil && !curV.GreaterThan(prevV) {
+			if c, ok := ws.Agent.CompareVersions(ws.Agent.Version, prev); ok && c <= 0 {
 				return
 			}
 		}
