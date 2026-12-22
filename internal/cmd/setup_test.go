@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -74,18 +76,17 @@ func driveFormViews(t *testing.T, steps formSteps) string {
 	return views.String()
 }
 
+// flushCmd feeds the messages produced by cmd (and the commands they return)
+// back into form. Commands from huh and bubbletea run to completion, so the
+// result never depends on scheduling. Commands owned by bubbles are timers
+// (cursor blink, spinner tick) that only fire after a delay and never change
+// what the tests observe, so they are skipped rather than awaited.
 func flushCmd(form *huh.Form, cmd tea.Cmd) {
 	for depth := 0; cmd != nil && depth < 20; depth++ {
-		ch := make(chan tea.Msg, 1)
-		go func(c tea.Cmd) {
-			ch <- c()
-		}(cmd)
-		var msg tea.Msg
-		select {
-		case msg = <-ch:
-		case <-time.After(5 * time.Millisecond):
+		if isTimerCmd(cmd) {
 			return
 		}
+		msg := cmd()
 		if msg == nil {
 			return
 		}
@@ -98,6 +99,10 @@ func flushCmd(form *huh.Form, cmd tea.Cmd) {
 		_, next := form.Update(msg)
 		cmd = next
 	}
+}
+
+func isTimerCmd(cmd tea.Cmd) bool {
+	return strings.HasPrefix(runtime.FuncForPC(reflect.ValueOf(cmd).Pointer()).Name(), "github.com/charmbracelet/bubbles/")
 }
 
 func TestRunSetupFirstTimeAndWorkspace(t *testing.T) {
