@@ -659,7 +659,7 @@ var harnesses = []Harness{
 		Name:    "freehand",
 		Title:   "Freehand",
 		Binary:  "freehand",
-		Version: "0.1.3",
+		Version: "0.1.6",
 		// The copilot extra brings the GitHub Copilot SDK; its native runtime
 		// is downloaded into the image because the SDK otherwise fetches it
 		// into a cache on first use.
