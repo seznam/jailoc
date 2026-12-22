@@ -163,19 +163,56 @@ func removeCgroupTree(dir string) error {
 	return nil
 }
 
+// serviceCgroupMaxDepth bounds how deep pids descends into the cgroups a
+// service created below its own.
+const serviceCgroupMaxDepth = 32
+
+// pids lists the processes of the cgroup and of the cgroups below it, each
+// once: a service may run processes in cgroups of its own (a container
+// runtime does). A cgroup that vanishes while being read counts as empty.
 func (c serviceCgroup) pids() ([]int, error) {
-	b, err := os.ReadFile(filepath.Join(string(c), "cgroup.procs")) //nolint:gosec // G304: cgroup of a validated service name
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read cgroup.procs: %w", err)
-	}
 	var pids []int
-	for f := range bytes.FieldsSeq(b) {
-		if pid, err := strconv.Atoi(string(f)); err == nil && pid > 0 {
-			pids = append(pids, pid)
-		}
+	seen := map[int]struct{}{}
+	if err := collectCgroupPids(string(c), 0, seen, &pids); err != nil {
+		return nil, err
 	}
 	return pids, nil
+}
+
+func collectCgroupPids(dir string, depth int, seen map[int]struct{}, pids *[]int) error {
+	b, err := os.ReadFile(filepath.Join(dir, "cgroup.procs")) //nolint:gosec // G304: cgroup of a validated service name
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read cgroup.procs: %w", err)
+	}
+	for f := range bytes.FieldsSeq(b) {
+		pid, err := strconv.Atoi(string(f))
+		if err != nil || pid <= 0 {
+			continue
+		}
+		if _, dup := seen[pid]; !dup {
+			seen[pid] = struct{}{}
+			*pids = append(*pids, pid)
+		}
+	}
+	if depth >= serviceCgroupMaxDepth {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", dir, err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			if err := collectCgroupPids(filepath.Join(dir, e.Name()), depth+1, seen, pids); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -519,6 +519,38 @@ func TestServiceCgroupRemovesNestedCgroups(t *testing.T) {
 	}
 }
 
+// TestServiceCgroupPidsIncludesNested checks that pids lists the processes of
+// cgroups below the service cgroup too, once each, and tolerates a cgroup
+// without cgroup.procs (one that vanished). Plain directories and files stand
+// in for the cgroup filesystem, so it needs no root.
+func TestServiceCgroupPidsIncludesNested(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	write := func(dir, procs string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // G301: test directory
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte(procs), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(root, "10\n11\n")
+	write(filepath.Join(root, "a"), "12\n11\n")
+	write(filepath.Join(root, "a", "b"), "13\n")
+	if err := os.Mkdir(filepath.Join(root, "gone"), 0o755); err != nil { //nolint:gosec // G301: test directory
+		t.Fatal(err)
+	}
+	pids, err := serviceCgroup(root).pids()
+	if err != nil {
+		t.Fatalf("pids: %v", err)
+	}
+	slices.Sort(pids)
+	if want := []int{10, 11, 12, 13}; !slices.Equal(pids, want) {
+		t.Errorf("pids = %v, want %v", pids, want)
+	}
+}
+
 // TestServiceOutputDrainedOnStop checks that stopping a service keeps what
 // it wrote last: release waits for the output to reach the log before it
 // closes it, also for output of a process that left the process group (no
