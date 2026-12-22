@@ -603,3 +603,162 @@ func TestProviderSummary(t *testing.T) {
 		})
 	}
 }
+
+// pressKeys sends key n times to form and returns the view after the last one.
+func pressKeys(form *huh.Form, key tea.KeyType, n int) string {
+	for range n {
+		_, cmd := form.Update(tea.KeyMsg{Type: key})
+		flushCmd(form, cmd)
+	}
+	return form.View()
+}
+
+func startForm(steps formSteps) *huh.Form {
+	form := steps.form()
+	form.WithTheme(compactTheme()).WithHeight(40)
+	flushCmd(form, form.Init())
+	_, cmd := form.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+	flushCmd(form, cmd)
+	return form
+}
+
+func TestSetupProvidersFollowAgent(t *testing.T) {
+	t.Parallel()
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	freehand, _ := agent.Lookup("freehand")
+	freehandProviders := freehand.ProviderNames()
+
+	t.Run("first-time defaults keep every provider of the default agent", func(t *testing.T) {
+		t.Parallel()
+
+		ans := defaultFirstTimeAnswers(setupOptions{configPath: filepath.Join(t.TempDir(), "config.toml"), targetDir: cwd})
+		ans.agent = "freehand"
+		got, _, err := ans.toOptions()
+		if err != nil {
+			t.Fatalf("toOptions: %v", err)
+		}
+		if got.Providers != nil {
+			t.Errorf("Providers = %v, want nil (every provider)", got.Providers)
+		}
+	})
+
+	t.Run("first-time form asks for the providers of the newly selected agent", func(t *testing.T) {
+		t.Parallel()
+
+		opts := setupOptions{configPath: filepath.Join(t.TempDir(), "config.toml"), targetDir: cwd}
+		ans := defaultFirstTimeAnswers(opts)
+		ans.agent = "opencode"
+		form := startForm(buildFirstTimeForm(&ans, opts))
+
+		// opencode, omo, pi, claude, copilot, agy, freehand
+		pressKeys(form, tea.KeyDown, 6)
+		if ans.agent != "freehand" {
+			t.Fatalf("agent = %q, want freehand", ans.agent)
+		}
+		view := pressKeys(form, tea.KeyEnter, 1)
+		assertContains(t, view, "Model providers")
+		assertContains(t, view, "anthropic")
+		if strings.Contains(view, "openrouter") {
+			t.Errorf("providers step lists opencode providers for freehand:\n%s", view)
+		}
+		pressKeys(form, tea.KeyEnter, 1)
+		if !slices.Equal(ans.providers, freehandProviders) {
+			t.Errorf("providers = %v, want %v", ans.providers, freehandProviders)
+		}
+		got, _, err := ans.toOptions()
+		if err != nil {
+			t.Fatalf("toOptions: %v", err)
+		}
+		if got.Providers != nil {
+			t.Errorf("Providers = %v, want nil (every provider)", got.Providers)
+		}
+	})
+
+	t.Run("workspace defaults keep every provider of the inherited agent", func(t *testing.T) {
+		t.Parallel()
+
+		raw := []byte("[defaults]\nagent = \"freehand\"\n\n[workspaces.default]\npaths = [\"/data/default\"]\n")
+		ans := defaultWorkspaceSetupAnswers(setupOptions{targetDir: cwd})
+		ans.name = "fresh"
+		got, _, err := ans.toOptions(raw)
+		if err != nil {
+			t.Fatalf("toOptions: %v", err)
+		}
+		if got.Providers != nil {
+			t.Errorf("Providers = %v, want nil (every provider)", got.Providers)
+		}
+	})
+
+	t.Run("workspace form follows the selected agent over the inherited one", func(t *testing.T) {
+		t.Parallel()
+
+		cfgPath := filepath.Join(t.TempDir(), "config.toml")
+		raw := []byte("[defaults]\nagent = \"freehand\"\n\n[workspaces.default]\npaths = [\"/data/default\"]\n")
+		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.LoadFrom(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := setupOptions{configPath: cfgPath, targetDir: cwd}
+		ans := defaultWorkspaceSetupAnswers(opts)
+		ans.name = "fresh"
+		form := startForm(buildWorkspaceSetupForm(&ans, opts, cfg, raw))
+
+		// Name and directory, then the agent select, left on "inherit".
+		pressKeys(form, tea.KeyEnter, 2)
+		pressKeys(form, tea.KeyEnter, 3) // agent, docker, network
+		view := form.View()
+		assertContains(t, view, "Model providers")
+		if strings.Contains(view, "openrouter") {
+			t.Errorf("inherited freehand lists opencode providers:\n%s", view)
+		}
+		pressKeys(form, tea.KeyEnter, 1)
+		if !slices.Equal(ans.providers, freehandProviders) {
+			t.Errorf("providers = %v, want %v", ans.providers, freehandProviders)
+		}
+		got, _, err := ans.toOptions(raw)
+		if err != nil {
+			t.Fatalf("toOptions: %v", err)
+		}
+		if got.Providers != nil {
+			t.Errorf("Providers = %v, want nil (every provider)", got.Providers)
+		}
+	})
+
+	t.Run("workspace form switches to the providers of an agent selected over the inherited one", func(t *testing.T) {
+		t.Parallel()
+
+		cfgPath := filepath.Join(t.TempDir(), "config.toml")
+		raw := []byte("[defaults]\nagent = \"freehand\"\n\n[workspaces.default]\npaths = [\"/data/default\"]\n")
+		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.LoadFrom(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := setupOptions{configPath: cfgPath, targetDir: cwd}
+		ans := defaultWorkspaceSetupAnswers(opts)
+		ans.name = "fresh"
+		form := startForm(buildWorkspaceSetupForm(&ans, opts, cfg, raw))
+
+		pressKeys(form, tea.KeyEnter, 2)
+		pressKeys(form, tea.KeyDown, 1) // inherit -> opencode
+		if ans.agent != "opencode" {
+			t.Fatalf("agent = %q, want opencode", ans.agent)
+		}
+		view := pressKeys(form, tea.KeyEnter, 3)
+		assertContains(t, view, "openrouter")
+		pressKeys(form, tea.KeyEnter, 1)
+		opencode, _ := agent.Lookup("opencode")
+		if !slices.Equal(ans.providers, opencode.ProviderNames()) {
+			t.Errorf("providers = %v, want %v", ans.providers, opencode.ProviderNames())
+		}
+	})
+}

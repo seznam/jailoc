@@ -144,13 +144,8 @@ func defaultFirstTimeAnswers(opts setupOptions) firstTimeAnswers {
 	if !slices.Contains(setupAgentOptions, defAgent) {
 		defAgent = agent.Default
 	}
-	var providers []string
-	if h, ok := agent.Lookup("opencode"); ok {
-		providers = h.ProviderNames()
-	}
 	return firstTimeAnswers{
 		agent:        defAgent,
-		providers:    providers,
 		gitConfig:    true,
 		sshAuthSock:  os.Getenv("SSH_AUTH_SOCK") != "",
 		gpgAgent:     false,
@@ -251,16 +246,11 @@ type workspaceSetupAnswers struct {
 }
 
 func defaultWorkspaceSetupAnswers(opts setupOptions) workspaceSetupAnswers {
-	var providers []string
-	if h, ok := agent.Lookup("opencode"); ok {
-		providers = h.ProviderNames()
-	}
 	return workspaceSetupAnswers{
 		name:          seededWorkspaceName(opts, config.SanitizeWorkspaceName(filepath.Base(opts.targetDir))),
 		confirmUpdate: true,
 		dir:           opts.targetDir,
 		agent:         "inherit",
-		providers:     providers,
 		docker:        "inherit",
 		networkMode:   "inherit",
 		extraHosts:    "",
@@ -358,6 +348,58 @@ func providerSummary(h agent.Harness, selected []string) string {
 	}
 }
 
+// setupAgentHarnesses returns the built-in harnesses the wizard offers.
+func setupAgentHarnesses() []agent.Harness {
+	var hs []agent.Harness
+	for _, name := range setupAgentOptions {
+		if h, ok := agent.Lookup(name); ok {
+			hs = append(hs, h)
+		}
+	}
+	return hs
+}
+
+// providerChoice holds the providers selected in one providers step and
+// mirrors them into dst, the answer the rest of the wizard reads. Each step
+// keeps its own selection, so the list of one agent never leaks into another's.
+type providerChoice struct {
+	selected []string
+	dst      *[]string
+}
+
+func (c *providerChoice) Get() []string { return c.selected }
+
+func (c *providerChoice) Set(v []string) {
+	c.selected = v
+	*c.dst = v
+}
+
+// providerSteps returns a providers step for every distinct provider list of
+// the multi-provider harnesses. A step is shown while current names a
+// harness with that list, so the question follows the selected agent, with all
+// its providers selected at first. The selection of the shown step ends up in
+// dst when the step is reached.
+func providerSteps(harnesses []agent.Harness, current func() (agent.Harness, bool), dst *[]string) formSteps {
+	var steps formSteps
+	var seen [][]string
+	for _, h := range harnesses {
+		names := h.ProviderNames()
+		if !h.ExplicitEndpoints || slices.ContainsFunc(seen, func(s []string) bool { return slices.Equal(s, names) }) {
+			continue
+		}
+		seen = append(seen, names)
+		choice := &providerChoice{selected: slices.Clone(names), dst: dst}
+		steps = append(steps, formStep{
+			fields: []huh.Field{providerMultiSelect("Model providers", h, choice)},
+			hidden: func() bool {
+				cur, ok := current()
+				return !ok || !slices.Equal(cur.ProviderNames(), names)
+			},
+		})
+	}
+	return steps
+}
+
 func detectPreferredAgent() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -432,8 +474,6 @@ func runFirstTimeSetup(ctx context.Context, p *promptIO, opts setupOptions) (set
 }
 
 func buildFirstTimeForm(ans *firstTimeAnswers, opts setupOptions) formSteps {
-	opencodeHarness, _ := agent.Lookup("opencode")
-
 	agentStep := formStep{fields: []huh.Field{
 		huh.NewSelect[string]().
 			Title("Default coding agent").
@@ -442,13 +482,9 @@ func buildFirstTimeForm(ans *firstTimeAnswers, opts setupOptions) formSteps {
 			Value(&ans.agent),
 	}}
 
-	providersStep := formStep{
-		fields: []huh.Field{providerMultiSelect("Model providers", opencodeHarness, &ans.providers)},
-		hidden: func() bool {
-			h, ok := agent.Lookup(ans.agent)
-			return !ok || !h.ExplicitEndpoints
-		},
-	}
+	providerQuestions := providerSteps(setupAgentHarnesses(), func() (agent.Harness, bool) {
+		return agent.Lookup(ans.agent)
+	}, &ans.providers)
 
 	forwardingStep := formStep{fields: []huh.Field{
 		huh.NewConfirm().
@@ -517,15 +553,8 @@ func buildFirstTimeForm(ans *firstTimeAnswers, opts setupOptions) formSteps {
 			Value(&ans.wsDir),
 	}}
 
-	steps := formSteps{
-		agentStep,
-		providersStep,
-		forwardingStep,
-		networkStep,
-		extraHostsStep,
-		vmStep,
-		workspaceStep,
-	}
+	steps := append(formSteps{agentStep}, providerQuestions...)
+	steps = append(steps, forwardingStep, networkStep, extraHostsStep, vmStep, workspaceStep)
 
 	if !opts.dryRun {
 		summary := func() string { return ans.summary(opts.configPath) }
@@ -601,8 +630,6 @@ func runWorkspaceSetup(ctx context.Context, p *promptIO, opts setupOptions) (set
 }
 
 func buildWorkspaceSetupForm(ans *workspaceSetupAnswers, opts setupOptions, cfg *config.Config, raw []byte) formSteps {
-	opencodeHarness, _ := agent.Lookup("opencode")
-
 	isExisting := func() bool {
 		existing, exists := cfg.Workspaces[ans.name]
 		return exists && len(existing.Paths) > 0
@@ -676,29 +703,25 @@ func buildWorkspaceSetupForm(ans *workspaceSetupAnswers, opts setupOptions, cfg 
 		return skippedUpdate() || ans.networkMode != "custom"
 	}}
 
-	providersStep := formStep{
-		fields: []huh.Field{providerMultiSelect("Model providers", opencodeHarness, &ans.providers)},
-		hidden: func() bool {
-			if skippedUpdate() {
-				return true
-			}
-			probe := config.WorkspaceOptions{Name: ans.name}
-			if ans.agent != "inherit" {
-				probe.Agent = ans.agent
-			}
-			_, seed, err := config.SeedAgent(raw, probe)
-			return err != nil || !seed
-		},
+	seededHarness := func() (agent.Harness, bool) {
+		if skippedUpdate() {
+			return agent.Harness{}, false
+		}
+		probe := config.WorkspaceOptions{Name: ans.name}
+		if ans.agent != "inherit" {
+			probe.Agent = ans.agent
+		}
+		h, seed, err := config.SeedAgent(raw, probe)
+		return h, err == nil && seed
+	}
+	// The inherited agent can be one of the configuration, not in the list.
+	candidates := setupAgentHarnesses()
+	if h, seed, err := config.SeedAgent(raw, config.WorkspaceOptions{Name: ans.name}); err == nil && seed {
+		candidates = append(candidates, h)
 	}
 
-	steps := formSteps{
-		nameStep,
-		overwriteStep,
-		dirStep,
-		optionsStep,
-		extraHostsStep,
-		providersStep,
-	}
+	steps := formSteps{nameStep, overwriteStep, dirStep, optionsStep, extraHostsStep}
+	steps = append(steps, providerSteps(candidates, seededHarness, &ans.providers)...)
 
 	if !opts.dryRun {
 		summary := func() string { return ans.summary(opts.configPath, raw) }
