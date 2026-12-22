@@ -113,15 +113,34 @@ func (r Release) AssetName(arch string) string {
 // ReleaseArchs are the architectures of a Release, as in its asset names.
 var ReleaseArchs = []string{"x64", "arm64"}
 
-// PyPI marks an agent whose Package is a Python package that the built-in
-// image layer installs with uv instead of npm.
+// PyPI is a Python package of the agent that the built-in image layer installs
+// with uv, as a tool in its own virtual environment on a uv-managed Python under
+// /opt/<Binary>, instead of an npm package.
 type PyPI struct {
+	// Package is the PyPI project and Extras are its extras to install.
+	Package string
+	Extras  []string
+	// Python is the Python version uv installs the package for.
+	Python string
+	// Setup, when set, is a shell command run as root after the
+	// installation, with $python set to the interpreter of the package's
+	// virtual environment.
+	Setup string
 	// Version is the release Uploaded is for.
 	Version string
 	// Uploaded is when the last file of Version was uploaded (RFC 3339).
 	// The install ignores dependency releases uploaded after it, so the
 	// image gets the dependencies that were current for Version.
 	Uploaded string
+}
+
+// Requirement returns the requirement of version of p for uv.
+func (p PyPI) Requirement(version string) string {
+	name := p.Package
+	if len(p.Extras) > 0 {
+		name += "[" + strings.Join(p.Extras, ",") + "]"
+	}
+	return name + "==" + version
 }
 
 // StateDir is a home directory of the agent kept across VM restarts.
@@ -175,13 +194,14 @@ type Harness struct {
 	// Binary is the command that starts the agent.
 	Binary string
 	// Package and Version are the pinned npm package the built-in image
-	// layer installs, or the Python package with PyPI set.
+	// layer installs; with Release or PyPI set, Version is that release.
 	Package string
 	Version string
 	// Release, when set instead of Package, is the native binary of
 	// Version that the built-in image layer installs.
 	Release *Release
-	// PyPI, when set, makes Package a Python package from PyPI.
+	// PyPI, when set instead of Package, is the Python package of Version
+	// that the built-in image layer installs.
 	PyPI *PyPI
 	// Continue is the flag that continues the agent's last conversation.
 	Continue string
@@ -341,6 +361,21 @@ var piProviders = []Provider{
 	{Name: "github-copilot", Endpoints: []string{"github.com", "api.github.com", "api.githubcopilot.com", "*.githubcopilot.com"}},
 	{Name: "openrouter", Endpoints: []string{"openrouter.ai"}},
 	{Name: "opencode", Endpoints: []string{"opencode.ai", "*.opencode.ai"}},
+}
+
+// freehandDir holds the installed Freehand package and its Copilot SDK runtime.
+const freehandDir = "/opt/freehand"
+
+// freehandCopilotRuntime is the GitHub Copilot SDK runtime in the image.
+const freehandCopilotRuntime = freehandDir + "/copilot-runtime"
+
+// freehandProviders are the model providers of Freehand, named after its
+// login services, with the hosts of the ChatGPT login and of the GitHub device
+// flow and Copilot runtime of the GitHub Copilot SDK.
+var freehandProviders = []Provider{
+	{Name: "openai", Endpoints: []string{"api.openai.com", "auth.openai.com", "chatgpt.com"}},
+	{Name: "anthropic", Endpoints: []string{"api.anthropic.com"}},
+	{Name: "copilot", Endpoints: []string{"github.com", "api.github.com", "api.githubcopilot.com", "*.githubcopilot.com", "copilot-proxy.githubusercontent.com"}},
 }
 
 func providerEndpoints(providers []Provider) []string {
@@ -627,12 +662,12 @@ var harnesses = []Harness{
 		Endpoints:   []string{"generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "accounts.google.com"},
 	},
 	{
-		Name:     "vibe",
-		Title:    "Mistral Vibe",
-		Binary:   "vibe",
-		Package:  "mistral-vibe",
-		Version:  "3.2.1",
-		PyPI:     &PyPI{Version: "3.2.1", Uploaded: "2026-12-03T16:02:09Z"},
+		Name:    "vibe",
+		Title:   "Mistral Vibe",
+		Binary:  "vibe",
+		Version: "3.2.1",
+		// The Python of the base image, the one this release was tested on.
+		PyPI:     &PyPI{Package: "mistral-vibe", Python: "3.14", Version: "3.2.1", Uploaded: "2026-12-03T16:02:09Z"},
 		Continue: "--continue",
 		Resume:   "--resume",
 		// --trust loads the project's .vibe configuration without the
@@ -656,6 +691,45 @@ var harnesses = []Harness{
 		},
 		References: []Reference{{Path: ".vibe/hooks.toml", Kind: VibeHookCommands}},
 		Endpoints:  []string{"api.mistral.ai", "console.mistral.ai", "chat.mistral.ai", "auth.mistral.ai"},
+	},
+	{
+		Name:    "freehand",
+		Title:   "Freehand",
+		Binary:  "freehand",
+		Version: "0.1.6",
+		// The copilot extra brings the GitHub Copilot SDK; its native runtime
+		// is downloaded into the image because the SDK otherwise fetches it
+		// into a cache on first use.
+		PyPI: &PyPI{
+			Package:  "freehand-ai",
+			Extras:   []string{"copilot"},
+			Python:   "3.12",
+			Version:  "0.1.6",
+			Uploaded: "2026-12-19T08:32:34Z",
+			// The runtime stays owned by root; the chmod only lets the agent
+			// read and traverse it, whatever the umask of the build.
+			Setup: "COPILOT_CLI_EXTRACT_DIR=" + freehandCopilotRuntime + " \"$python\" -m copilot download-runtime; chmod -R a+rX " + freehandDir,
+		},
+		Continue: "--continue",
+		Resume:   "--resume",
+		// Freehand does not ask before tool calls, so it needs no DefaultArgs.
+		Env: []string{"COPILOT_CLI_EXTRACT_DIR=" + freehandCopilotRuntime, "COPILOT_SKIP_CLI_DOWNLOAD=1"},
+		// ~/.freehand holds config.json, auth.json, sessions, snapshots and
+		// the Copilot SDK home (copilot-sdk).
+		State: []StateDir{{Name: "freehand", Path: "/home/agent/.freehand"}},
+		// The Copilot SDK keeps the GitHub token in a keyring unless told
+		// to store it in its settings; the VM has no keyring.
+		StateDefaults: []StateDefault{{File: "/home/agent/.freehand/copilot-sdk/settings.json", Key: "storeTokenPlaintext", Value: "true"}},
+		// Not config.json or auth.json: Freehand writes the selected model,
+		// trusted folders and credentials there.
+		ConfigFiles: []ConfigFile{
+			{Path: ".freehand/AGENTS.md"},
+			{Path: ".freehand/skills"},
+			{Path: ".freehand/commands"},
+		},
+		Endpoints:         providerEndpoints(freehandProviders),
+		ExplicitEndpoints: true,
+		Providers:         freehandProviders,
 	},
 }
 

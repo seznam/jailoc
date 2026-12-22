@@ -111,6 +111,8 @@ func agentLabel(ws *workspace.Resolved) string {
 		label += " (" + ws.Agent.Package + "@" + cmp.Or(ws.Agent.Version, "latest") + ")"
 	case ws.Agent.Release != nil:
 		label += " (" + ws.Agent.Release.Repo + "@" + ws.Agent.Version + ")"
+	case ws.Agent.PyPI != nil:
+		label += " (" + ws.Agent.PyPI.Package + "==" + ws.Agent.Version + ")"
 	}
 	if len(ws.AgentArgs) > 0 {
 		label += ", args: " + strings.Join(ws.AgentArgs, " ")

@@ -396,22 +396,57 @@ func TestAgentInstallPyPI(t *testing.T) {
 	t.Parallel()
 
 	h := agent.Harness{
-		Package: "pkg",
+		Binary:  "cli",
 		Version: "2.0.0",
-		PyPI:    &agent.PyPI{Version: "2.0.0", Uploaded: "2026-01-02T03:04:05Z"},
+		PyPI:    &agent.PyPI{Package: "pkg", Python: "3.14", Version: "2.0.0", Uploaded: "2026-01-02T03:04:05Z"},
 	}
-	install := " UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy \\\n" +
-		"    uv tool install --python /usr/bin/python3 --compile-bytecode --exclude-newer 2026-01-02T03:04:05Z 'pkg==2.0.0' \\\n" +
-		"    && if [ -n \"$JAILOC_CLEAN_CACHES\" ]; then rm -rf /root/.cache/uv; fi\n"
-	copyUV := "COPY --from=" + uvImage + " /uv /usr/local/bin/uv\n"
+	install := " set -eu; \\\n" + pypiInstallHead("cli") +
+		"    \"$tmp/uv\" tool install --python '3.14' --compile-bytecode --exclude-newer '2026-01-02T03:04:05Z' 'pkg==2.0.0'; \\\n" +
+		"    rm -rf \"$tmp\"; \\\n" +
+		"    if [ -n \"${JAILOC_CLEAN_CACHES:-}\" ]; then rm -rf /root/.cache/uv; fi\n"
 	got := agentInstall(h)
-	if want := copyUV + "RUN --mount=type=cache,target=/root/.cache/uv" + install; got != want {
+	if want := "RUN --mount=type=cache,target=/root/.cache/uv" + install; got != want {
 		t.Fatalf("agentInstall() =\n%s\nwant\n%s", got, want)
 	}
 	classic := string(forBuilder(build.BuilderV1, []byte(got), map[string]*string{}))
-	if want := copyUV + "RUN" + install; classic != want {
+	if want := "RUN" + install; classic != want {
 		t.Fatalf("agentInstall() for the classic builder =\n%s\nwant\n%s", classic, want)
 	}
+}
+
+func TestAgentInstallPyPIExtrasAndSetup(t *testing.T) {
+	t.Parallel()
+
+	h := agent.Harness{
+		Binary:  "cli",
+		Version: "1.2.3",
+		PyPI:    &agent.PyPI{Package: "cli-ai", Extras: []string{"a", "b"}, Python: "3.12", Setup: "\"$python\" -m setup", Version: "1.2.3", Uploaded: "2026-01-02T03:04:05Z"},
+	}
+	want := "RUN --mount=type=cache,target=/root/.cache/uv set -eu; \\\n" + pypiInstallHead("cli") +
+		"    \"$tmp/uv\" tool install --python '3.12' --compile-bytecode --exclude-newer '2026-01-02T03:04:05Z' 'cli-ai[a,b]==1.2.3'; \\\n" +
+		"    python='/opt/cli/tools/cli-ai/bin/python'; \\\n" +
+		"    \"$python\" -m setup; \\\n" +
+		"    rm -rf \"$tmp\"; \\\n" +
+		"    if [ -n \"${JAILOC_CLEAN_CACHES:-}\" ]; then rm -rf /root/.cache/uv; fi\n"
+	if got := agentInstall(h); got != want {
+		t.Fatalf("agentInstall() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// pypiInstallHead is the part of the PyPI install instructions of the binary
+// that is the same for every package: the uv download and its environment.
+func pypiInstallHead(binary string) string {
+	return "    case \"$(uname -m)\" in \\\n" +
+		"      x86_64) triple=x86_64-unknown-linux-musl sha=" + uvSHA256["x86_64-unknown-linux-musl"] + " ;; \\\n" +
+		"      aarch64) triple=aarch64-unknown-linux-musl sha=" + uvSHA256["aarch64-unknown-linux-musl"] + " ;; \\\n" +
+		"      *) echo \"unsupported architecture $(uname -m)\" >&2; exit 1 ;; \\\n" +
+		"    esac; \\\n" +
+		"    tmp=$(mktemp -d); \\\n" +
+		"    curl -fsSL -o \"$tmp/uv.tar.gz\" \"https://github.com/astral-sh/uv/releases/download/" + uvVersion + "/uv-${triple}.tar.gz\"; \\\n" +
+		"    echo \"${sha}  $tmp/uv.tar.gz\" | sha256sum -c -; \\\n" +
+		"    tar -xzf \"$tmp/uv.tar.gz\" -C \"$tmp\" --strip-components=1; \\\n" +
+		"    export UV_NO_CONFIG=1 UV_CACHE_DIR=/root/.cache/uv UV_LINK_MODE=copy UV_PYTHON_PREFERENCE=only-managed \\\n" +
+		"      UV_PYTHON_INSTALL_DIR='/opt/" + binary + "/python' UV_TOOL_DIR='/opt/" + binary + "/tools' UV_TOOL_BIN_DIR=/usr/local/bin; \\\n"
 }
 
 func TestForBuilder(t *testing.T) {

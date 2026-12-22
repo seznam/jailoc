@@ -43,6 +43,7 @@ var referenceDenied = []string{
 	".git-credentials", ".config/git/credentials", ".netrc",
 	".claude.json", ".claude/.credentials.json", ".copilot/config.json",
 	".local/share/opencode/auth.json", ".config/opencode/service.json", ".pi/agent/auth.json",
+	".freehand/auth.json", ".freehand/copilot-sdk",
 	".vibe/.env", ".vibe/oidc_tokens.json", ".vibe/mcp_oauth_tokens.json",
 }
 

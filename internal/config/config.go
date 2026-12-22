@@ -36,7 +36,7 @@ const (
 # ubuntu_mirror = "http://cz.archive.ubuntu.com/ubuntu"  # Ubuntu archive of the embedded images
 
 [defaults]
-# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy, vibe or an agent defined under agents
+# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy, vibe, freehand or an agent defined under agents
 # image = ""
 # env = ["KEY=VALUE"]
 # env_file = ["/path/to/.env"]
@@ -162,7 +162,7 @@ allow = [
 
 [workspaces.default]
 paths = []
-# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy, vibe or an agent defined under agents
+# agent = "opencode"  # opencode (OpenCode 2), opencode1, opencode2, claude, copilot, omo, pi, agy, vibe, freehand or an agent defined under agents
 # image = ""
 # env = ["KEY=VALUE"]
 # env_file = ["/path/to/.env"]

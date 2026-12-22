@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -13,7 +14,12 @@ import (
 func TestResolvePyPI(t *testing.T) {
 	t.Parallel()
 
-	pinned := agent.PyPI{Version: "1.0.0", Uploaded: "2026-01-01T00:00:00Z"}
+	pinned := agent.PyPI{Package: "pkg", Extras: []string{"a"}, Python: "3.12", Setup: "true", Version: "1.0.0", Uploaded: "2026-01-01T00:00:00Z"}
+	override := func(version, uploaded string) agent.PyPI {
+		p := pinned
+		p.Version, p.Uploaded = version, uploaded
+		return p
+	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/pkg/2.0.0/json":
@@ -37,7 +43,7 @@ func TestResolvePyPI(t *testing.T) {
 		wantErr string
 	}{
 		{version: "1.0.0", want: pinned},
-		{version: "2.0.0", want: agent.PyPI{Version: "2.0.0", Uploaded: "2026-02-01T10:00:10Z"}},
+		{version: "2.0.0", want: override("2.0.0", "2026-02-01T10:00:10Z")},
 		{version: "3.0.0", wantErr: "has no files on PyPI"},
 		{version: "4.0.0", wantErr: `upload time "yesterday"`},
 		{version: "9.9.9", wantErr: "unexpected status 404"},
@@ -55,7 +61,7 @@ func TestResolvePyPI(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolvePyPI() error = %v", err)
 			}
-			if got != tt.want {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("resolvePyPI() = %+v, want %+v", got, tt.want)
 			}
 		})

@@ -48,8 +48,14 @@ func TestHarnessDefinitions(t *testing.T) {
 			if h.Binary == "" || h.Version == "" || h.Continue == "" || h.Resume == "" {
 				t.Fatalf("incomplete harness: %+v", h)
 			}
-			if (h.Package == "") == (h.Release == nil) {
-				t.Fatalf("harness %s needs either a package or a release", h.Name)
+			kinds := 0
+			for _, set := range []bool{h.Package != "", h.Release != nil, h.PyPI != nil} {
+				if set {
+					kinds++
+				}
+			}
+			if kinds != 1 {
+				t.Fatalf("harness %s needs exactly one of an npm package, a release or a PyPI package", h.Name)
 			}
 			if p := h.PyPI; p != nil {
 				if p.Version != h.Version {
@@ -68,6 +74,9 @@ func TestHarnessDefinitions(t *testing.T) {
 						t.Fatalf("release checksum of %s = %q", arch, r.SHA256[arch])
 					}
 				}
+			}
+			if p := h.PyPI; p != nil && (p.Package == "" || p.Python == "") {
+				t.Fatalf("incomplete PyPI package: %+v", p)
 			}
 			if strings.HasPrefix(h.Version, "v") {
 				t.Fatalf("version %q must be a package version without v", h.Version)
