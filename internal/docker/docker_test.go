@@ -416,7 +416,7 @@ func TestAgentInstallPyPI(t *testing.T) {
 		"    python='/opt/cli/tools/cli-ai/bin/python'; \\\n" +
 		"    \"$python\" -m setup; \\\n" +
 		"    rm -rf \"$tmp\"; \\\n" +
-		"    if [ -n \"$JAILOC_CLEAN_CACHES\" ]; then rm -rf /root/.cache/uv; fi\n"
+		"    if [ -n \"${JAILOC_CLEAN_CACHES:-}\" ]; then rm -rf /root/.cache/uv; fi\n"
 	if got := agentInstall(h); got != want {
 		t.Fatalf("agentInstall() =\n%s\nwant\n%s", got, want)
 	}

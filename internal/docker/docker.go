@@ -667,7 +667,7 @@ func pypiInstall(binary, version string, p agent.PyPI) string {
 		fmt.Fprintf(&b, "    python='%s/tools/%s/bin/python'; \\\n    %s; \\\n", dir, p.Package, p.Setup)
 	}
 	fmt.Fprintf(&b, "    rm -rf \"$tmp\"; \\\n"+
-		"    if [ -n \"$%s\" ]; then rm -rf /root/.cache/uv; fi\n", cleanCachesArg)
+		"    if [ -n \"${%s:-}\" ]; then rm -rf /root/.cache/uv; fi\n", cleanCachesArg)
 	return b.String()
 }
 

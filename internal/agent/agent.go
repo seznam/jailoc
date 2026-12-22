@@ -357,9 +357,11 @@ var piProviders = []Provider{
 	{Name: "opencode", Endpoints: []string{"opencode.ai", "*.opencode.ai"}},
 }
 
-// freehandCopilotRuntime is the GitHub Copilot SDK runtime in the image, under
-// the /opt/freehand directory of the installed package.
-const freehandCopilotRuntime = "/opt/freehand/copilot-runtime"
+// freehandDir holds the installed Freehand package and its Copilot SDK runtime.
+const freehandDir = "/opt/freehand"
+
+// freehandCopilotRuntime is the GitHub Copilot SDK runtime in the image.
+const freehandCopilotRuntime = freehandDir + "/copilot-runtime"
 
 // freehandProviders are the model providers of Freehand, named after its
 // login services, with the hosts of the ChatGPT login and of the GitHub device
@@ -665,7 +667,9 @@ var harnesses = []Harness{
 			Package: "freehand-ai",
 			Extras:  []string{"copilot"},
 			Python:  "3.12",
-			Setup:   "COPILOT_CLI_EXTRACT_DIR=" + freehandCopilotRuntime + " \"$python\" -m copilot download-runtime",
+			// The runtime stays owned by root; the chmod only lets the agent
+			// read and traverse it, whatever the umask of the build.
+			Setup: "COPILOT_CLI_EXTRACT_DIR=" + freehandCopilotRuntime + " \"$python\" -m copilot download-runtime; chmod -R a+rX " + freehandDir,
 		},
 		Continue: "--continue",
 		Resume:   "--resume",
