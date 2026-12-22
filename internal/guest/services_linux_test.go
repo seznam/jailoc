@@ -2,12 +2,14 @@ package guest
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -326,7 +328,7 @@ func TestStopServicesWaitsForGroup(t *testing.T) {
 	}
 
 	start := time.Now()
-	stopServices(discardLogger(), []serviceHandle{pidHandle{svc: Service{Name: "svc"}, pid: cmd.Process.Pid}}, 5*time.Second)
+	stopServices(discardLogger(), []serviceHandle{pidHandle{svc: Service{Name: "svc"}, pid: cmd.Process.Pid}}, 5*time.Second, nil)
 	if b, err := os.ReadFile(done); err != nil || string(b) != "ok\n" { //nolint:gosec // G304: test path
 		t.Fatalf("child cleanup = %q, %v; want it to finish before SIGKILL", b, err)
 	}
@@ -456,7 +458,7 @@ func TestServiceCgroupEndsDetachedChildren(t *testing.T) {
 	stopped := false
 	t.Cleanup(func() {
 		if !stopped {
-			stopServices(discardLogger(), []serviceHandle{s}, time.Second)
+			stopServices(discardLogger(), []serviceHandle{s}, time.Second, nil)
 		}
 	})
 
@@ -475,7 +477,7 @@ func TestServiceCgroupEndsDetachedChildren(t *testing.T) {
 	waitPID(t, launcherPID, launcher)
 	next := waitPID(t, childPID, child)
 
-	stopServices(discardLogger(), []serviceHandle{s}, 500*time.Millisecond)
+	stopServices(discardLogger(), []serviceHandle{s}, 500*time.Millisecond, nil)
 	stopped = true
 	if !processGone(next, time.Second) {
 		t.Error("the child of the restarted service outlived stopServices")
@@ -543,7 +545,7 @@ func TestServiceOutputDrainedOnStop(t *testing.T) {
 	outputs := slices.Clone(s.outputs)
 	s.mu.Unlock()
 	began := time.Now()
-	stopServices(discardLogger(), []serviceHandle{s}, time.Second)
+	stopServices(discardLogger(), []serviceHandle{s}, time.Second, nil)
 	if took := time.Since(began); took > serviceDrainWait+2*time.Second {
 		t.Errorf("stopServices took %v with an output held open", took)
 	}
@@ -579,7 +581,7 @@ func TestStopServicesReleasesTogether(t *testing.T) {
 		slowRelease{Service{Name: "c"}, wait},
 	}
 	began := time.Now()
-	stopServices(discardLogger(), handles, time.Second)
+	stopServices(discardLogger(), handles, time.Second, nil)
 	if took := time.Since(began); took >= 2*wait {
 		t.Errorf("stopServices took %v, want the releases to overlap (about %v)", took, wait)
 	}
@@ -621,7 +623,7 @@ func TestStopServicesHaltsTogether(t *testing.T) {
 		slowHalt{Service{Name: "c"}, wait},
 	}
 	began := time.Now()
-	stopServices(discardLogger(), handles, time.Second)
+	stopServices(discardLogger(), handles, time.Second, nil)
 	if took := time.Since(began); took >= 2*wait {
 		t.Errorf("stopServices took %v, want the halts to overlap (about %v)", took, wait)
 	}
@@ -672,7 +674,7 @@ func TestServiceRestartClosesOrphanOutput(t *testing.T) {
 	run := serviceRun{self: self, env: []string{"PATH=/usr/bin:/bin", "CHILD=" + childPID}, dir: dir}
 	s := startServiceSupervisor(discardLogger(), svc, run, newRotatingLog(filepath.Join(dir, "svc.log"), serviceLogMax, nil))
 	t.Cleanup(func() {
-		stopServices(discardLogger(), []serviceHandle{s}, 100*time.Millisecond)
+		stopServices(discardLogger(), []serviceHandle{s}, 100*time.Millisecond, nil)
 		b, _ := os.ReadFile(childPID) //nolint:gosec // G304: test path
 		for f := range strings.FieldsSeq(string(b)) {
 			if pid, err := strconv.Atoi(f); err == nil {
@@ -714,5 +716,69 @@ func TestServiceRestartClosesOrphanOutput(t *testing.T) {
 	s.mu.Unlock()
 	if n != 1 {
 		t.Errorf("%d outputs kept, want only the current start's", n)
+	}
+}
+
+// stubbornProcs are service processes that ignore TERM and end on kill.
+type stubbornProcs struct{ killed atomic.Bool }
+
+func (p *stubbornProcs) signal(*slog.Logger, string, syscall.Signal) {}
+func (p *stubbornProcs) alive() bool                                 { return !p.killed.Load() }
+func (p *stubbornProcs) kill(*slog.Logger, string)                   { p.killed.Store(true) }
+
+// stubbornHandle is a halted supervisor whose service ignores TERM.
+type stubbornHandle struct {
+	svc   Service
+	procs *stubbornProcs
+}
+
+func (h stubbornHandle) service() Service   { return h.svc }
+func (h stubbornHandle) halt() serviceProcs { return h.procs }
+func (h stubbornHandle) release()           {}
+
+// TestStopServicesInterrupted checks that a pending shutdown ends the TERM
+// wait of a reload at once and kills what is left.
+func TestStopServicesInterrupted(t *testing.T) {
+	t.Parallel()
+	procs := &stubbornProcs{}
+	var interrupted atomic.Bool
+	time.AfterFunc(100*time.Millisecond, func() { interrupted.Store(true) })
+	began := time.Now()
+	stopServices(discardLogger(), []serviceHandle{stubbornHandle{Service{Name: "svc"}, procs}}, 10*time.Second, interrupted.Load)
+	if took := time.Since(began); took >= 5*time.Second {
+		t.Errorf("stopServices took %v after the shutdown was requested, want it to stop waiting for TERM", took)
+	}
+	if !procs.killed.Load() {
+		t.Error("an interrupted stop left the service running")
+	}
+}
+
+// TestServiceManagerShutdownDuringReload checks that a reload that meets a
+// requested shutdown stops the services it replaces but starts nothing, so
+// the shutdown does not wait for services about to be stopped again.
+func TestServiceManagerShutdownDuringReload(t *testing.T) {
+	t.Parallel()
+	envFile := filepath.Join(t.TempDir(), "env")
+	if err := os.WriteFile(envFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var launched []*fakeHandle
+	m := newServiceManager(discardLogger(), func(s Service) serviceHandle {
+		h := &fakeHandle{svc: s}
+		launched = append(launched, h)
+		return h
+	})
+	var shutdown atomic.Bool
+	m.interrupted = shutdown.Load
+	if err := m.set([]Service{{Name: "a", Argv: []string{"a"}}}); err != nil {
+		t.Fatal(err)
+	}
+	m.poll(envFile)
+	shutdown.Store(true)
+	if err := m.set([]Service{{Name: "a", Argv: []string{"a", "--new"}}, {Name: "b", Argv: []string{"b"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(launched) != 1 || !launched[0].halted || !launched[0].released {
+		t.Errorf("launched %d services, the replaced one halted=%v released=%v; want it stopped and nothing started", len(launched), launched[0].halted, launched[0].released)
 	}
 }

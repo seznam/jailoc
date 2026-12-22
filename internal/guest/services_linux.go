@@ -26,6 +26,10 @@ type serviceManager struct {
 	want   []Service
 	// running are the supervisors by service name.
 	running map[string]serviceHandle
+	// interrupted, when set, reports a requested shutdown. A reload then
+	// stops waiting for the services it replaces and starts nothing, so it
+	// cannot delay the shutdown past the host's wait.
+	interrupted func() bool
 }
 
 // serviceHandle is a running service supervisor.
@@ -79,8 +83,11 @@ func (m *serviceManager) sync() {
 			delete(m.running, name)
 		}
 	}
-	stopServices(m.logger, stale, serviceTermWait)
+	stopServices(m.logger, stale, serviceTermWait, m.interrupted)
 	for _, s := range m.want {
+		if m.interrupted != nil && m.interrupted() {
+			return
+		}
 		if _, ok := m.running[s.Name]; !ok {
 			m.running[s.Name] = m.launch(s)
 		}
@@ -98,14 +105,15 @@ func (m *serviceManager) stop() {
 	}
 	m.running = map[string]serviceHandle{}
 	m.ready = false
-	stopServices(m.logger, handles, serviceTermWait)
+	stopServices(m.logger, handles, serviceTermWait, nil)
 }
 
 // stopServices halts the supervisors, sends TERM to the processes of their
 // services (their cgroups, or process groups without one), waits up to
 // termWait for all of them to exit and kills what is left, which also ends
-// processes that ignore TERM.
-func stopServices(logger *slog.Logger, handles []serviceHandle, termWait time.Duration) {
+// processes that ignore TERM. When interrupted reports true, the wait for TERM
+// ends and the rest are killed at once; nil never interrupts.
+func stopServices(logger *slog.Logger, handles []serviceHandle, termWait time.Duration, interrupted func() bool) {
 	type proc struct {
 		name  string
 		procs serviceProcs
@@ -132,7 +140,7 @@ func stopServices(logger *slog.Logger, handles []serviceHandle, termWait time.Du
 	// or npm may exit at once while the server it started still shuts down.
 	deadline := time.Now().Add(termWait)
 	for _, p := range procs {
-		for p.procs.alive() && time.Now().Before(deadline) {
+		for p.procs.alive() && time.Now().Before(deadline) && (interrupted == nil || !interrupted()) {
 			time.Sleep(10 * time.Millisecond)
 		}
 		if p.procs.alive() {

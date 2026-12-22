@@ -262,6 +262,7 @@ func Init(logger *slog.Logger) error {
 		return err
 	}
 	services := newServiceManager(logger, launch)
+	services.interrupted = shutdownRequested
 	if err := services.set(cfg.Services); err != nil {
 		return err
 	}
@@ -289,11 +290,14 @@ func Init(logger *slog.Logger) error {
 	ticker := time.NewTicker(shutdownPoll)
 	defer ticker.Stop()
 	for {
+		// The budget starts here, not when the shutdown is noticed: a
+		// reload that runs while the host asks for it counts against the
+		// host's wait, which the guest's shutdown must still fit into.
+		deadline := time.Now().Add(ShutdownBudget)
 		live.poll()
 		services.poll(EnvFile)
-		if _, err := os.Stat(filepath.Join(ControlDir, "shutdown")); err == nil {
+		if shutdownRequested() {
 			logger.Info("shutdown requested")
-			deadline := time.Now().Add(ShutdownBudget)
 			srv.Close()
 			// The services and the desktop do not depend on each other, so
 			// their TERM waits run together and dockerd, which the services
@@ -314,6 +318,12 @@ func Init(logger *slog.Logger) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// shutdownRequested reports whether the host has asked the guest to shut down.
+func shutdownRequested() bool {
+	_, err := os.Stat(filepath.Join(ControlDir, "shutdown"))
+	return err == nil
 }
 
 func loadConfig() (*Config, error) {
