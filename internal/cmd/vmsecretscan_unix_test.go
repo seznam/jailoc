@@ -99,6 +99,53 @@ func TestScanData(t *testing.T) {
 			data: "\"apiKey\": \"abc123def456ghi\"\n",
 		},
 		{
+			name: "TOML keys, nested arrays and inline tables",
+			file: "profile.toml",
+			kind: agentSecretScan,
+			data: "name = \"x\"\napi_key_env_var = \"MISTRAL_API_KEY\"\n[[providers]]\nname = \"a\"\napi_key = \"abc123def456ghi\"\n" +
+				"[[providers.models]]\nextra_headers = { \"X-API-Key\" = \"abc123def456ghi\", \"X-Api-Version\" = \"2023-06-01\" }\n" +
+				"[[mcp_servers]]\nenv = { DB = \"s3cr3tValue99\", PATH = \"/usr/bin:/opt/x1\" }\nargs = [[\"x\"], [{ token = \"abc123def456ghi\" }]]\n",
+			want: []string{
+				"0: the key mcp_servers[0].args[1][0].token has a literal secret value",
+				"0: the key mcp_servers[0].env.DB has a literal secret value",
+				"0: the key providers[0].api_key has a literal secret value",
+				"0: the key providers[0].models[0].extra_headers.X-API-Key has a literal secret value",
+			},
+		},
+		{
+			name: "TOML references and placeholders are not secrets",
+			file: "profile.toml",
+			kind: agentSecretScan,
+			data: "[[providers]]\napi_key = \"${MISTRAL_API_KEY}\"\ntoken = \"your-api-key-here\"\nextra_headers = { \"X-API-Key\" = \"$MISTRAL_API_KEY\" }\n",
+		},
+		{
+			name: "TOML token hidden by an escape",
+			file: "profile.toml",
+			kind: agentSecretScan,
+			data: "[[prompts]]\ntext = \"use " + strings.Replace(fakeToken("ghp_", 36), "_", `\u005f`, 1) + "\"\n",
+			want: []string{"0: the key prompts[0].text holds a GitHub token"},
+		},
+		{
+			name: "TOML token in the raw text keeps its line",
+			file: "profile.toml",
+			kind: agentSecretScan,
+			data: "name = \"x\"\ntext = \"use " + fakeToken("ghp_", 36) + "\"\n",
+			want: []string{"2: holds a GitHub token"},
+		},
+		{
+			name: "malformed TOML cannot be checked",
+			file: "profile.toml",
+			kind: agentSecretScan,
+			data: "api_key = abc123def456ghi\n",
+			want: []string{"0: is not valid TOML, so jailoc cannot check it for secrets"},
+		},
+		{
+			name: "TOML keys are not checked outside TOML",
+			file: "notes.md",
+			kind: agentSecretScan,
+			data: "api_key = \"abc123def456ghi\"\n",
+		},
+		{
 			name: "Git credential variables",
 			file: ".gitconfig",
 			kind: gitSecretScan,
@@ -226,6 +273,60 @@ func TestStageSnapshotsSecretsBlock(t *testing.T) {
 		if err := stageWorkspaceSnapshots(t, resolve(t, ws)); err != nil {
 			t.Errorf("%s: stageSnapshots: %v", name, err)
 		}
+	}
+}
+
+// TestStageSnapshotsVibeProfileSecrets checks that the TOML profiles of the
+// imported Vibe configuration go through the structured secret check on the
+// real import path: a literal key blocks the start without printing the
+// value, a malformed profile blocks it too, and references and placeholders
+// pass.
+func TestStageSnapshotsVibeProfileSecrets(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	gitOff := false
+	ws, err := workspace.Resolve(&config.Config{
+		Defaults:   config.Defaults{GitConfig: &gitOff},
+		Workspaces: map[string]config.Workspace{"w": {Agent: "vibe"}},
+	}, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(home, ".vibe", "agents", "reviewer.toml")
+	if err := os.MkdirAll(filepath.Dir(profile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(profile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("[[mcp_servers]]\nname = \"x\"\nextra_headers = { \"X-API-Key\" = \"abc123def456ghi\" }\n")
+	err = stageWorkspaceSnapshots(t, ws)
+	if err == nil {
+		t.Fatal("stageSnapshots: no error, want the inline table secret to block the start")
+	}
+	assertContains(t, err.Error(), "~/.vibe/agents/reviewer.toml: the key mcp_servers[0].extra_headers.X-API-Key has a literal secret value")
+	if strings.Contains(err.Error(), "abc123def456ghi") {
+		t.Errorf("error contains the secret value:\n%s", err)
+	}
+
+	write("[[mcp_servers]]\nname = \"x\"\nextra_headers = { \"X-API-Key\" = abc123def456ghi }\n")
+	err = stageWorkspaceSnapshots(t, ws)
+	if err == nil {
+		t.Fatal("stageSnapshots: no error, want the malformed profile to block the start")
+	}
+	assertContains(t, err.Error(), "~/.vibe/agents/reviewer.toml: is not valid TOML, so jailoc cannot check it for secrets")
+	if strings.Contains(err.Error(), "abc123def456ghi") {
+		t.Errorf("error contains the secret value:\n%s", err)
+	}
+
+	write("[[mcp_servers]]\nname = \"x\"\nextra_headers = { \"X-API-Key\" = \"${MCP_API_KEY}\" }\nenv = { MODE = \"/usr/bin\" }\n")
+	if err := stageWorkspaceSnapshots(t, ws); err != nil {
+		t.Errorf("stageSnapshots with references only: %v", err)
 	}
 }
 

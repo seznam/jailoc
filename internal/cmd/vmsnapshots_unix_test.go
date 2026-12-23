@@ -437,7 +437,11 @@ func TestAgentConfigSnapshotsImportConfig(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				content := "x"
+				if isTOMLFile(rel) {
+					content = "# x\n" // a TOML file that does not parse blocks the start
+				}
+				if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

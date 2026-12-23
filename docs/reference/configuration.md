@@ -1292,12 +1292,13 @@ At `jailoc up`, `jailoc reload`, `jailoc restart` and every command that starts 
 
 | Finding | Files |
 |---------|-------|
-| A key whose name marks a secret, such as `apiKey`, `api_key`, `token`, `password`, `authorization` or a name ending in `_KEY`, `_TOKEN`, `_SECRET`, with a literal value | agent JSON and JSONC files |
-| Any value in a `headers`, `env` or `environment` object, except paths and URLs without a password | agent JSON and JSONC files |
+| A key whose name marks a secret, such as `apiKey`, `api_key`, `token`, `password`, `authorization` or a name ending in `_KEY`, `_TOKEN`, `_SECRET`, with a literal value | agent JSON, JSONC and TOML files, including Vibe profiles |
+| Any value in `headers`, `extra_headers` (including `X-API-Key`), `env` or `environment`, except paths and URLs without a password | agent JSON, JSONC and TOML files |
 | `http.extraHeader`, `sendemail.smtpPass`, `credential.password`, `credential.oauthRefreshToken`, a `credential.helper` with a `password=` | Git configuration |
 | Anthropic, OpenAI, GitHub, GitLab, Slack and Google API keys, AWS access key IDs, private keys with their body, bearer tokens, URLs with a password | every copied file |
 
 - A value counts as a secret when it has at least 8 characters without spaces and contains letters and digits.
+- Invalid agent TOML fails the check because jailoc cannot inspect its keys.
 - References the agent resolves, such as `{env:NAME}`, `{file:path}`, `${NAME}` and `$NAME`, a bare variable name such as `OPENAI_API_KEY`, and placeholders such as `your-api-key-here` are not secrets.
 - An agent configuration file larger than 8 MiB cannot be checked and fails the start the same way, as does a link with a JSON name that reaches its file through more than 8 links.
 - Configured [`snapshots`](#snapshots), including one that replaces a default copy, and `~/.ssh/known_hosts` are not checked.

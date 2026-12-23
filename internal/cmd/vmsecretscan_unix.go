@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/BurntSushi/toml"
 	"github.com/tailscale/hujson"
 
 	"github.com/seznam/jailoc/internal/agent"
@@ -32,8 +33,8 @@ const (
 	// known_hosts.
 	noSecretScan scanKind = iota
 	// agentSecretScan looks for token formats in every file and for
-	// secret-named keys with literal values in JSON and JSONC files of the
-	// agent configuration.
+	// secret-named keys with literal values in JSON, JSONC and TOML files of
+	// the agent configuration.
 	agentSecretScan
 	// gitSecretScan looks for token formats and Git credential variables in a
 	// Git configuration file.
@@ -331,6 +332,8 @@ func scanData(name string, data []byte, kind scanKind, json bool) []secretFindin
 	lineAt := lineIndex(data)
 	var entries []gitConfigEntry
 	var strs []jsonString
+	var tomlKeys []string
+	var tomlStrs []tomlString
 	switch {
 	case kind == gitSecretScan:
 		entries = parseGitConfig(data)
@@ -345,6 +348,15 @@ func scanData(name string, data []byte, kind scanKind, json bool) []secretFindin
 		for _, f := range keys {
 			add(f.line, fmt.Sprintf("the key %s has a literal secret value", f.key))
 		}
+	case kind == agentSecretScan && isTOMLFile(name):
+		// The decode error is dropped: it can quote the text of the file.
+		var err error
+		if tomlKeys, tomlStrs, err = tomlSecrets(data); err != nil {
+			out = append(out, secretFinding{file: name, what: "is not valid TOML, so jailoc cannot check it for secrets"})
+		}
+		for _, k := range tomlKeys {
+			out = append(out, secretFinding{file: name, what: fmt.Sprintf("the key %s has a literal secret value", k)})
+		}
 	}
 	matchTokens(data, func(at int, rule string) {
 		add(lineAt(at), "holds a "+rule)
@@ -357,6 +369,16 @@ func scanData(name string, data []byte, kind scanKind, json bool) []secretFindin
 	for _, s := range strs {
 		matchTokens([]byte(s.value), func(_ int, rule string) {
 			add(s.line, "holds a "+rule)
+		})
+	}
+	// TOML values have no line, so a token that an escape hides is reported
+	// by its key, unless the raw text already showed the token format.
+	for _, s := range tomlStrs {
+		matchTokens([]byte(s.value), func(_ int, rule string) {
+			what := "holds a " + rule
+			if !slices.ContainsFunc(out, func(f secretFinding) bool { return f.what == what || strings.HasPrefix(f.what, "the key "+s.key+" ") }) {
+				out = append(out, secretFinding{file: name, what: fmt.Sprintf("the key %s %s", s.key, what)})
+			}
 		})
 	}
 	for i := range out {
@@ -390,6 +412,11 @@ func isJSONFile(name string) bool {
 		return true
 	}
 	return false
+}
+
+// isTOMLFile reports whether the file name holds TOML.
+func isTOMLFile(name string) bool {
+	return strings.ToLower(path.Ext(name)) == ".toml"
 }
 
 // lineIndex returns the function that gives the line, counted from 1, of an
@@ -448,10 +475,8 @@ func jsonSecrets(data []byte, lineAt func(offset int) int) ([]jsonSecret, []json
 				m := &t.Members[i]
 				name := m.Name.Value.(hujson.Literal).String()
 				key := strings.TrimPrefix(at+"."+name, ".")
-				if lit, ok := m.Value.Value.(hujson.Literal); ok && lit.Kind() == '"' {
-					if (secretKeyName(name) || values && !plainValue(lit.String())) && looksLikeSecret(stripAuthScheme(lit.String())) {
-						keys = append(keys, jsonSecret{key: key, line: line(&m.Value)})
-					}
+				if lit, ok := m.Value.Value.(hujson.Literal); ok && lit.Kind() == '"' && literalSecret(name, lit.String(), values) {
+					keys = append(keys, jsonSecret{key: key, line: line(&m.Value)})
 				}
 				walk(&m.Value, key, slices.Contains(secretValueObjects, strings.ToLower(name)))
 			}
@@ -465,9 +490,61 @@ func jsonSecrets(data []byte, lineAt func(offset int) int) ([]jsonSecret, []json
 	return keys, strs
 }
 
+// tomlString is a decoded string value of a TOML file, at the key path key.
+type tomlString struct {
+	value, key string
+}
+
+// tomlSecrets is jsonSecrets for a TOML document: the key paths, such as
+// providers[0].api_key, of the string values that look like credentials,
+// found in tables, arrays of tables, arrays and inline tables at any depth,
+// and every decoded string value. The error, for a document that does not
+// parse, is not safe to print.
+func tomlSecrets(data []byte) ([]string, []tomlString, error) {
+	var doc map[string]any
+	if _, err := toml.Decode(string(data), &doc); err != nil {
+		return nil, nil, fmt.Errorf("decode TOML: %w", err)
+	}
+	var keys []string
+	var strs []tomlString
+	var walk func(v any, at string, values bool)
+	walk = func(v any, at string, values bool) {
+		switch t := v.(type) {
+		case string:
+			strs = append(strs, tomlString{value: t, key: at})
+		case map[string]any:
+			for _, name := range slices.Sorted(maps.Keys(t)) {
+				key := strings.TrimPrefix(at+"."+name, ".")
+				if s, ok := t[name].(string); ok && literalSecret(name, s, values) {
+					keys = append(keys, key)
+				}
+				walk(t[name], key, slices.Contains(secretValueObjects, strings.ToLower(name)))
+			}
+		case []map[string]any:
+			for i, e := range t {
+				walk(e, at+"["+strconv.Itoa(i)+"]", false)
+			}
+		case []any:
+			for i, e := range t {
+				walk(e, at+"["+strconv.Itoa(i)+"]", false)
+			}
+		}
+	}
+	walk(doc, "", false)
+	return keys, strs, nil
+}
+
+// literalSecret reports whether the string value of the key name is a
+// literal credential: the key is named like a secret, or values is set
+// because it sits in a headers or env object and the value is not a path or
+// URL, and the value is shaped like a credential.
+func literalSecret(name, value string, values bool) bool {
+	return (secretKeyName(name) || values && !plainValue(value)) && looksLikeSecret(stripAuthScheme(value))
+}
+
 // secretValueObjects are the names of JSON objects whose values are checked
 // whatever their keys are called.
-var secretValueObjects = []string{"headers", "env", "environment"}
+var secretValueObjects = []string{"headers", "extra_headers", "env", "environment"}
 
 // plainValue reports whether a value of a headers or env object is a path
 // or a URL without credentials, which is not a secret. URLs with a password
