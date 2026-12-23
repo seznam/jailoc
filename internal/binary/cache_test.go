@@ -188,6 +188,43 @@ func TestOpenReplacesCorruptCacheEntry(t *testing.T) {
 	}
 }
 
+func TestOpenRefusesDirectoryAtDigestPathBeforeDownload(t *testing.T) {
+	t.Parallel()
+	content := []byte("genuine")
+	hash, name := digestOf(content)
+	var hits atomic.Int32
+	ts, f := contentServer(t, content, &hits)
+	dir := t.TempDir()
+	path := filepath.Join(dir, name)
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keep := []byte("user data")
+	if err := os.WriteFile(filepath.Join(path, "keep"), keep, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := open(context.Background(), f, dir, ts.URL+"/bin?"+signedQuery, hash)
+	if err == nil {
+		_ = file.Close()
+		t.Fatal("expected error for directory at digest path")
+	}
+	assertContains(t, err.Error(), path)
+	assertContains(t, err.Error(), "directory")
+	assertContains(t, err.Error(), "move it aside")
+	assertNotContains(t, err.Error(), signedQuery)
+	if n := hits.Load(); n != 0 {
+		t.Errorf("server hits = %d, want 0", n)
+	}
+	got, err := fs.ReadFile(os.DirFS(path), "keep")
+	if err != nil || !bytes.Equal(got, keep) {
+		t.Errorf("directory contents = %q, %v; want preserved", got, err)
+	}
+	if got := entries(t, dir); len(got) != 1 || got[0] != name {
+		t.Errorf("dir entries = %v, want only %q", got, name)
+	}
+}
+
 func TestOpenRejectsDigestMismatch(t *testing.T) {
 	t.Parallel()
 	hash, name := digestOf([]byte("expected"))

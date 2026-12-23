@@ -149,8 +149,9 @@ func parseURL(rawURL string) (*url.URL, error) {
 
 // openVerified returns the cached file when it is a regular file within the
 // size limit whose content matches want. A missing, corrupt, oversized or
-// non-regular entry (symlink, FIFO, directory) yields (nil, nil) so the caller
-// replaces it.
+// special entry (symlink, FIFO, device) yields (nil, nil) so the caller
+// replaces it. A directory is never replaced: it may hold user data, so it is
+// reported before any download.
 func (f fetcher) openVerified(dir, name string, want []byte) (*os.File, error) {
 	file, err := openCacheEntry(dir, name)
 	if errors.Is(err, os.ErrNotExist) || isSymlinkOpenError(err) {
@@ -159,20 +160,25 @@ func (f fetcher) openVerified(dir, name string, want []byte) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open cached binary: %w", err)
 	}
-	if f.hashMatches(file, want) {
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("stat cached binary: %w", err)
+	}
+	if info.IsDir() {
+		_ = file.Close()
+		return nil, fmt.Errorf("cached binary path %s is a directory; move it aside and retry", filepath.Join(dir, name))
+	}
+	if info.Mode().IsRegular() && info.Size() <= f.maxBytes && f.hashMatches(file, want) {
 		return file, nil
 	}
 	_ = file.Close()
 	return nil, nil
 }
 
-// hashMatches re-hashes file and leaves it rewound on success. It never reads a
-// file that is not regular or is larger than the download limit.
+// hashMatches re-hashes file, reading at most the download limit, and leaves it
+// rewound on success.
 func (f fetcher) hashMatches(file *os.File, want []byte) bool {
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > f.maxBytes {
-		return false
-	}
 	h := sha256.New()
 	if _, err := io.Copy(h, io.LimitReader(file, f.maxBytes+1)); err != nil {
 		return false
@@ -180,7 +186,7 @@ func (f fetcher) hashMatches(file *os.File, want []byte) bool {
 	if !bytes.Equal(h.Sum(nil), want) {
 		return false
 	}
-	_, err = file.Seek(0, io.SeekStart)
+	_, err := file.Seek(0, io.SeekStart)
 	return err == nil
 }
 
