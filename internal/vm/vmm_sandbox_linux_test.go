@@ -12,10 +12,23 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stacklok/go-microvm/runner"
 	"golang.org/x/sys/unix"
 )
+
+// runnerHelperEnv makes the test binary act as a long-lived VM runner, so
+// tests can spawn a real process through confinedSpawner.
+const runnerHelperEnv = "JAILOC_TEST_RUNNER_HELPER"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(runnerHelperEnv) == "1" {
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // TestConfinedRunnerAccess runs shell commands under the rules a VM runner
 // gets and checks that only the declared paths are reachable. Paths through
@@ -400,5 +413,80 @@ func TestConfinedSpawnerRejectsVsockPorts(t *testing.T) {
 	}
 	if _, err := (confinedSpawner{}).Spawn(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "vsock") {
 		t.Fatalf("Spawn with VsockPorts = %v, want vsock error", err)
+	}
+}
+
+// TestConfinedSpawnerResolvesRunnerPath checks that a runner path reached
+// through a symlinked directory is resolved before the process starts:
+// go-microvm compares the runner path with /proc/PID/exe, which never holds a
+// symlink, so an unresolved path makes a live runner look dead.
+func TestConfinedSpawnerResolvesRunnerPath(t *testing.T) {
+	fd, _, err := createRuleset()
+	if err != nil {
+		t.Skipf("Landlock unavailable: %v", err)
+	}
+	_ = unix.Close(fd)
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "runtime-link")
+	if err := os.Symlink(filepath.Dir(exe), link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(runnerHelperEnv, "1")
+
+	h, err := (confinedSpawner{}).Spawn(context.Background(), runner.Config{RunnerPath: filepath.Join(link, filepath.Base(exe))})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	t.Cleanup(func() { _ = h.Stop(context.Background()) })
+	if !h.IsAlive() {
+		t.Fatal("runner started through a symlinked directory is not reported alive")
+	}
+}
+
+func TestResolveRunnerPath(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	realRunner, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(base, "link")
+	if err := os.Symlink(filepath.Dir(realRunner), linkDir); err != nil {
+		t.Fatal(err)
+	}
+	linkRunner := filepath.Join(base, "runner-link")
+	if err := os.Symlink(realRunner, linkRunner); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name, path, want string
+		wantErr          bool
+	}{
+		{name: "empty path is left to go-microvm's lookup", path: "", want: ""},
+		{name: "plain path", path: realRunner, want: realRunner},
+		{name: "symlinked parent", path: filepath.Join(linkDir, filepath.Base(realRunner)), want: realRunner},
+		{name: "symlinked file", path: linkRunner, want: realRunner},
+		{name: "missing file", path: filepath.Join(base, "missing"), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := resolveRunnerPath(tt.path)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("resolveRunnerPath(%q) error = %v, wantErr %v", tt.path, err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Fatalf("resolveRunnerPath(%q) = %q, want %q", tt.path, got, tt.want)
+			}
+		})
 	}
 }
