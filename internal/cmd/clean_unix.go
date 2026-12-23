@@ -56,7 +56,11 @@ func describeParts(parts []diskPart) string {
 			// The size is the whole cache: what is unused is known only when cleaning.
 			s = append(s, fmt.Sprintf("unused images and layers (image cache: %s)", formatBytes(p.Allocated)))
 		case cleanRuntime:
-			s = append(s, fmt.Sprintf("unused VM runtimes (runtime cache: %s)", formatBytes(p.Allocated)))
+			if p.Name == binariesPartName {
+				s = append(s, fmt.Sprintf("unused downloaded binaries (binary cache: %s)", formatBytes(p.Allocated)))
+			} else {
+				s = append(s, fmt.Sprintf("unused VM runtimes (runtime cache: %s)", formatBytes(p.Allocated)))
+			}
 		default:
 			s = append(s, fmt.Sprintf("%s (%s)", p.Name, formatBytes(p.Allocated)))
 		}
@@ -276,7 +280,11 @@ func cleanShared(cfg *config.Config, parts []diskPart) error {
 				errs = append(errs, fmt.Errorf("clean VM image cache: %w", err))
 			}
 		case cleanRuntime:
-			errs = append(errs, cleanRuntimes(root, runtimeKeep(specs, configuredRuntime(cfg)...)))
+			if p.Name == binariesPartName {
+				errs = append(errs, cleanDownloadedBinaries(cfg))
+			} else {
+				errs = append(errs, cleanRuntimes(root, runtimeKeep(specs, configuredRuntime(cfg)...)))
+			}
 		default:
 			builderPaths = append(builderPaths, p.paths...)
 		}
@@ -311,6 +319,19 @@ func cleanRuntimes(root string, keep []string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// cleanDownloadedBinaries deletes the cached binary downloads that neither
+// the defaults nor any workspace configures.
+func cleanDownloadedBinaries(cfg *config.Config) error {
+	keep, err := configuredBinaryHashes(cfg)
+	if err != nil {
+		return fmt.Errorf("clean downloaded binaries: %w", err)
+	}
+	if _, err := cleanBinaryCache(binaryCacheDir(), keep); err != nil {
+		return fmt.Errorf("clean downloaded binaries: %w", err)
+	}
+	return nil
 }
 
 // configuredRuntime lists the runtime files a start uses without unpacking
