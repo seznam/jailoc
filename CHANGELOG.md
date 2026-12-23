@@ -6,6 +6,75 @@
 
 * **Proxy users:** If `jailoc proxy status` reports a legacy P-256 CA, rerun `jailoc proxy install` or [rotate and trust the new root manually](https://seznam.github.io/jailoc/how-to/proxy-routes/#rotate-the-proxy-ca) before March 15, 2027. Proxy and inspection certificates now use ECDSA P-384. `jailoc up` rotates the workspace inspection CA automatically.
 
+## [2.14.0](https://github.com/seznam/jailoc/compare/v2.13.0...v2.14.0) (2026-12-23)
+
+
+### Features
+
+* **agent:** add Microsoft Freehand harness ([ee1cc7c](https://github.com/seznam/jailoc/commit/ee1cc7cb747d1bb546cc96288c08167c84741a35))
+* **agent:** add Mistral Vibe harness ([f1ac6d6](https://github.com/seznam/jailoc/commit/f1ac6d6fea6a10f6bbacab195601131c31d57b17))
+* **agent:** merge Freehand into Vibe with a shared PyPI installer ([64dc30d](https://github.com/seznam/jailoc/commit/64dc30ddfeae56035630b81e8f7fe3b62a654015))
+* **binary:** cache and verify pinned HTTPS downloads ([a103f07](https://github.com/seznam/jailoc/commit/a103f07bdcf39f458629a61bbd92d3f45c25b8f7))
+* **binary:** stream a selected executable from zip or tar.gz ([8364263](https://github.com/seznam/jailoc/commit/8364263f6973a7c4c20c52ad4ce0b2214de7a519))
+* **cmd:** report and prune unused binary downloads ([d272a53](https://github.com/seznam/jailoc/commit/d272a53540b41fe0b59db423b5ab2e800b8457f2))
+* **config:** validate pinned binary downloads and merge them by name ([f8a60bc](https://github.com/seznam/jailoc/commit/f8a60bcdb8879886049fe3a8cd1c834c2d070269))
+* **guest:** run workspace services in the VM ([cef0d54](https://github.com/seznam/jailoc/commit/cef0d5455570bd4aac96c1035c4972f9ae8dafcc))
+* **guest:** run workspace services in the VM ([9e36ec8](https://github.com/seznam/jailoc/commit/9e36ec833ab1b4c86f9dd15ea14080db318fe9ca))
+* **vm:** stage read-only binaries on startup and reload ([4963f50](https://github.com/seznam/jailoc/commit/4963f50b529e0d7284cf5c5791c793ff85f93ff4))
+* **workspace:** install pinned binaries without rebuilding the VM image ([fe537e9](https://github.com/seznam/jailoc/commit/fe537e90b2e3b98f26cd0b17a0696fa643dbb78c))
+* **workspace:** resolve inherited binaries for each workspace ([3773ea6](https://github.com/seznam/jailoc/commit/3773ea65d0807ffac0b66f7968c6ecf16c8080f1))
+
+
+### Bug Fixes
+
+* **agent:** check imported TOML profiles for literal secrets ([3643a14](https://github.com/seznam/jailoc/commit/3643a1436c325982ecdba05a79c2523a51249435))
+* **agent:** check linked profiles in every imported format ([55976ae](https://github.com/seznam/jailoc/commit/55976ae0d18155f76d56e515da3cfe042b14c973))
+* **agent:** compare PyPI state versions in PEP 440 order ([b0af162](https://github.com/seznam/jailoc/commit/b0af16279bc612187c21410e031c2a2e7c4a5531))
+* **agent:** make the Freehand runtime accessible and tolerate unset BuildKit cache flags ([fd7c701](https://github.com/seznam/jailoc/commit/fd7c701b5cc5091030452920a72976017a06cd3f))
+* **agent:** omit Vibe hook contents from TOML diagnostics ([3f9bb20](https://github.com/seznam/jailoc/commit/3f9bb20cd66e7bee16c544bcfd7a17e9a0c20e79))
+* **agent:** upgrade Freehand to 0.1.6 for Copilot login consent ([1e3870f](https://github.com/seznam/jailoc/commit/1e3870f7adba47a17fc76bf65723912a4c9fcfed))
+* **binary:** report cache directory conflicts before downloading ([f9488b1](https://github.com/seznam/jailoc/commit/f9488b155487257e442cb9a0608af4ccc7ef1da1))
+* **ci:** deduplicate govulncheck SARIF stacks ([627ec0b](https://github.com/seznam/jailoc/commit/627ec0bea10fa8ee3cd86b32a7cb4676f0b79db0))
+* **guest:** address service review findings ([02dbbd8](https://github.com/seznam/jailoc/commit/02dbbd83aa7bedf527462c19723ccb3c7587a0bf))
+* **guest:** drain service output and remove nested service cgroups ([6eca766](https://github.com/seznam/jailoc/commit/6eca76640f000e4d412b91a72ca2d0865dd170c5))
+* **guest:** end detached service children through a cgroup ([aced0ab](https://github.com/seznam/jailoc/commit/aced0abfea02c66afd7a6aadc2d68bbb66a2ff4c))
+* **guest:** interrupt service reloads to preserve the shutdown budget ([f444800](https://github.com/seznam/jailoc/commit/f44480003c2e310eba999cb67cfe750a672e2998))
+* **guest:** keep a service alive when its log fails, bound stops ([1bc439f](https://github.com/seznam/jailoc/commit/1bc439f4e40bb66d58fa1904fe46f7a3d72b3c61))
+* **guest:** keep VM shutdown within the host's wait ([9141d6e](https://github.com/seznam/jailoc/commit/9141d6edb52e4c627c5f81af7e00399853268117))
+* **guest:** send SIGTERM to nested service cgroups ([eac496b](https://github.com/seznam/jailoc/commit/eac496b4b1f61593bd80903fc7d958e078d55575))
+* **inspection:** renew workspace CAs with P-384 keys ([5c63ae0](https://github.com/seznam/jailoc/commit/5c63ae06f409f11f8781d35e569c93d559805718))
+* **netbroker:** issue inspection leaves with P-384 keys ([1e86c89](https://github.com/seznam/jailoc/commit/1e86c89a58e13d8c37245b54dec457b1a0551581))
+* **nix:** build jailoc with Go 1.27 and refresh vendorHash ([1be4b9f](https://github.com/seznam/jailoc/commit/1be4b9fcc7212b2c4849efea01f10a3b734d15ce))
+* **proxy:** issue P-384 certificates while preserving trusted roots ([fa6623c](https://github.com/seznam/jailoc/commit/fa6623cd5e8cbb7ba6c3b71d538d5427ba81a037))
+* **proxy:** keep the rotated CA once the trust stores change ([556cca7](https://github.com/seznam/jailoc/commit/556cca7d898aba348b90f412430859851c2bc3e8))
+* **proxy:** limit CA rollback to interrupted file replacement ([b92d237](https://github.com/seznam/jailoc/commit/b92d237f020eb82f55012609409c6e5409112a46))
+* **proxy:** restore the legacy CA when a rotation does not finish ([9b8d5c5](https://github.com/seznam/jailoc/commit/9b8d5c5805a9478fe28faee54d88dbab81145897))
+* **proxy:** rotate legacy roots on confirmed host install ([dde9824](https://github.com/seznam/jailoc/commit/dde982499e3301fd287de100327b2a0d92e186e0))
+* **setup:** follow the selected agent when offering model providers ([940c98a](https://github.com/seznam/jailoc/commit/940c98a54174b776a68b38a92984c8bb7ed267f2))
+* **tls:** migrate proxy and inspection certificates to ECDSA P-384 ([35617e8](https://github.com/seznam/jailoc/commit/35617e828f00e6f0ec6f3252f12bf6674f98ee09))
+* **vm:** resolve Linux runner symlinks before checking liveness ([0e0e05c](https://github.com/seznam/jailoc/commit/0e0e05c7cc2e51d7aac07d31e13102b410a94890))
+* **vm:** resolve Linux runner symlinks before checking liveness ([82e5d71](https://github.com/seznam/jailoc/commit/82e5d7148196c171ed958cb859cb92163167c1bf))
+
+
+### Documentation
+
+* add a how-to guide for workspace services ([88ae2c3](https://github.com/seznam/jailoc/commit/88ae2c31afe156332245cfe9180684d385c3200e))
+* **alternatives:** compare jailoc with Strands Box ([f41b0de](https://github.com/seznam/jailoc/commit/f41b0ded1847588ff046117cbe538af8f5552a4c))
+* **binaries:** explain pinned tools, reloads and shared cache cleanup ([3686acc](https://github.com/seznam/jailoc/commit/3686acc01668b6e91ff37700c02c96d655e185a7))
+* compare jailoc with Strands Box ([f8e9578](https://github.com/seznam/jailoc/commit/f8e95786166db58e93cbd9cc154e70f6d754fb91))
+* **proxy:** explain how to rotate legacy trust before March 15, 2027 ([d93fe24](https://github.com/seznam/jailoc/commit/d93fe249ba7ee4dfea5411debc743d5e7ddbfc77))
+* **proxy:** explain recovery after interrupted CA rotation ([d979ee1](https://github.com/seznam/jailoc/commit/d979ee1d711627910fac271a2410a24169f75fea))
+* **readme:** drop the Strands Box changelog note ([844374d](https://github.com/seznam/jailoc/commit/844374d7ac330e4a76fcdcab80f2246e67a51804))
+
+
+### Tests
+
+* **netbroker:** isolate subprocess launches from callback port rebinding ([4e0a619](https://github.com/seznam/jailoc/commit/4e0a619c1fb0c886a63b2695de02622c9ba02cbc))
+* **setup:** deliver wizard navigation messages without a scheduling timeout ([00391ce](https://github.com/seznam/jailoc/commit/00391ce62ff30646f027c4e69e4755edcfe163b4))
+* **vm:** avoid racing the waiting shell during OOM score cleanup ([68cabaa](https://github.com/seznam/jailoc/commit/68cabaa264d3f8b2bdf5de99f2a54201a308b346))
+* **vm:** exercise binary replacement and removal in a running guest ([fc70795](https://github.com/seznam/jailoc/commit/fc7079572f65a6d0b8690d50e533e05a2ea655c8))
+* **vmintegration:** let the service test child reuse its port ([2f392f1](https://github.com/seznam/jailoc/commit/2f392f1d463a2f16a4d3502be5c41ee1826aaa54))
+
 ## [2.13.0](https://github.com/seznam/jailoc/compare/v2.12.0...v2.13.0) (2026-12-08)
 
 
