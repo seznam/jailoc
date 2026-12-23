@@ -1300,7 +1300,7 @@ At `jailoc up`, `jailoc reload`, `jailoc restart` and every command that starts 
 - A value counts as a secret when it has at least 8 characters without spaces and contains letters and digits.
 - Invalid agent TOML fails the check because jailoc cannot inspect its keys.
 - References the agent resolves, such as `{env:NAME}`, `{file:path}`, `${NAME}` and `$NAME`, a bare variable name such as `OPENAI_API_KEY`, and placeholders such as `your-api-key-here` are not secrets.
-- An agent configuration file larger than 8 MiB cannot be checked and fails the start the same way, as does a link with a JSON name that reaches its file through more than 8 links.
+- A JSON, JSONC or TOML link name determines how jailoc checks its target, even when the target has a different extension. Startup fails if resolving the file takes more than 8 links or an agent configuration file exceeds 8 MiB.
 - Configured [`snapshots`](#snapshots), including one that replaces a default copy, and `~/.ssh/known_hosts` are not checked.
 
 To fix a finding, use one of the following:

@@ -77,10 +77,10 @@ func scanStaged(ws *workspace.Resolved, fsys fs.FS, snapshots []snapshot, dsts [
 	// replaced[i] are the paths, relative to snapshots[i], that other
 	// snapshots replace.
 	replaced := make([][]string, len(snapshots))
-	// aliased are the files that links with a JSON name lead to in any
-	// checked copy, followed through every snapshot as the guest sees them:
-	// a link in one snapshot can lead into another.
-	aliased := map[string]bool{}
+	// aliased are the files that links with a JSON or TOML name lead to in
+	// any checked copy, followed through every snapshot as the guest sees
+	// them: a link in one snapshot can lead into another.
+	aliased := map[string]docFormat{}
 	g := guestFS{fsys: fsys, dsts: dsts}
 	for _, s := range snapshots {
 		g.containers = append(g.containers, s.Container)
@@ -97,15 +97,17 @@ func scanStaged(ws *workspace.Resolved, fsys fs.FS, snapshots []snapshot, dsts [
 		if s.scan != agentSecretScan {
 			continue
 		}
-		a, chains, err := jsonAliases(g, dsts[i], s.Container, skipReplaced(replaced[i]))
+		a, chains, err := formatAliases(g, dsts[i], s.Container, skipReplaced(replaced[i]))
 		if err != nil {
 			return fmt.Errorf("workspace %q: check %s for secrets: %w", ws.Name, s.Host, err)
 		}
-		maps.Copy(aliased, a)
+		for p, f := range a {
+			aliased[p] |= f
+		}
 		for _, rel := range chains {
 			findings = append(findings, secretFinding{
 				file: filepath.Join(s.Host, filepath.FromSlash(rel)),
-				what: fmt.Sprintf("is a chain of more than %d symbolic links, so jailoc cannot check the file it leads to as JSON", maxAliasHops),
+				what: fmt.Sprintf("is a chain of more than %d symbolic links, so jailoc cannot check the file it leads to as %s", maxAliasHops, formatOf(rel)),
 				via:  s.via,
 				dest: path.Join(s.Container, rel),
 			})
@@ -116,9 +118,9 @@ func scanStaged(ws *workspace.Resolved, fsys fs.FS, snapshots []snapshot, dsts [
 			continue
 		}
 		// A file that a Git variable names inside the agent configuration, or
-		// that a link with a JSON name in it leads to, takes the place of a
+		// that a link with a JSON or TOML name in it leads to, takes the place of a
 		// file the agent reads, so it gets the agent checks too.
-		if s.scan == gitFileSecretScan && (aliased[dsts[i]] || slices.ContainsFunc(snapshots, func(o snapshot) bool {
+		if s.scan == gitFileSecretScan && (aliased[dsts[i]] != plainDoc || slices.ContainsFunc(snapshots, func(o snapshot) bool {
 			return o.scan == agentSecretScan && strings.HasPrefix(s.Container, o.Container+"/")
 		})) {
 			s.scan = agentSecretScan
@@ -149,11 +151,11 @@ func skipReplaced(replaced []string) func(rel string) bool {
 
 // scanTree checks the regular files of the staged copy dst of the snapshot
 // s, reported by their host path, except those at or below the relative
-// paths in replaced. A file is JSON when its host or guest name says so, or
-// when aliased, the files that symbolic links with a JSON name lead to,
-// holds its path in fsys: a named file can be a link whose target has
-// another name, and a directory snapshot keeps its links.
-func scanTree(fsys fs.FS, dst string, s snapshot, replaced []string, aliased map[string]bool) ([]secretFinding, error) {
+// paths in replaced. A file is JSON or TOML when its host or guest name says
+// so, or when aliased, the files that symbolic links with a JSON or TOML
+// name lead to, holds its path in fsys: a named file can be a link whose
+// target has another name, and a directory snapshot keeps its links.
+func scanTree(fsys fs.FS, dst string, s snapshot, replaced []string, aliased map[string]docFormat) ([]secretFinding, error) {
 	skip := skipReplaced(replaced)
 	var out []secretFinding
 	err := fs.WalkDir(fsys, dst, func(p string, d fs.DirEntry, err error) error {
@@ -171,8 +173,8 @@ func scanTree(fsys fs.FS, dst string, s snapshot, replaced []string, aliased map
 			return nil
 		}
 		name := filepath.Join(s.Host, filepath.FromSlash(rel))
-		json := aliased[p] || isJSONFile(name) || isJSONFile(path.Join(s.Container, rel))
-		f, err := scanFile(fsys, p, name, json, s.scan)
+		format := aliased[p] | formatOf(name) | formatOf(path.Join(s.Container, rel))
+		f, err := scanFile(fsys, p, name, format, s.scan)
 		for j := range f {
 			f[j].dest = path.Join(s.Container, rel)
 		}
@@ -256,14 +258,15 @@ func (g guestFS) resolve(p string) (sp string, chain, ok bool) {
 	return sp, false, ok
 }
 
-// jsonAliases returns the paths in fsys of the files that symbolic links
-// with a JSON name lead to in the staged copy dst of a snapshot whose guest
-// path is container, leaving out the relative paths skip reports, and the
-// relative paths of the links whose chain is longer than maxAliasHops, so
-// what they lead to cannot be checked as JSON. Links resolve through g, so a
-// link can lead into another snapshot, but never out of the snapshots.
-func jsonAliases(g guestFS, dst, container string, skip func(rel string) bool) (map[string]bool, []string, error) {
-	aliased := map[string]bool{}
+// formatAliases returns the paths in fsys of the files that symbolic links
+// with a JSON or TOML name lead to in the staged copy dst of a snapshot whose
+// guest path is container, with the format that name gives, leaving out the
+// relative paths skip reports, and the relative paths of the links whose
+// chain is longer than maxAliasHops, so what they lead to cannot be checked.
+// Links resolve through g, so a link can lead into another snapshot, but
+// never out of the snapshots.
+func formatAliases(g guestFS, dst, container string, skip func(rel string) bool) (map[string]docFormat, []string, error) {
+	aliased := map[string]docFormat{}
 	var chains []string
 	err := fs.WalkDir(g.fsys, dst, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -276,7 +279,8 @@ func jsonAliases(g guestFS, dst, container string, skip func(rel string) bool) (
 			}
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink == 0 || !isJSONFile(rel) {
+		format := formatOf(rel)
+		if d.Type()&fs.ModeSymlink == 0 || format == plainDoc {
 			return nil
 		}
 		sp, chain, ok := g.resolve(path.Join(container, rel))
@@ -288,16 +292,16 @@ func jsonAliases(g guestFS, dst, container string, skip func(rel string) bool) (
 			return nil
 		}
 		if info, err := fs.Lstat(g.fsys, sp); err == nil && info.Mode().IsRegular() {
-			aliased[sp] = true
+			aliased[sp] |= format
 		}
 		return nil
 	})
 	return aliased, chains, err
 }
 
-// scanFile checks the regular file p in fsys, reported as name, as JSON when
-// json is set.
-func scanFile(fsys fs.FS, p, name string, json bool, kind scanKind) ([]secretFinding, error) {
+// scanFile checks the regular file p in fsys, reported as name, as a
+// document of the given format.
+func scanFile(fsys fs.FS, p, name string, format docFormat, kind scanKind) ([]secretFinding, error) {
 	f, err := fsys.Open(p)
 	if err != nil {
 		return nil, err
@@ -310,16 +314,26 @@ func scanFile(fsys fs.FS, p, name string, json bool, kind scanKind) ([]secretFin
 	if len(data) > maxScanSize {
 		return []secretFinding{{file: name, what: fmt.Sprintf("is larger than %d MiB, so jailoc cannot check it for secrets", maxScanSize>>20)}}, nil
 	}
-	return scanData(name, data, kind, json), nil
+	return scanDoc(name, data, kind, format), nil
 }
 
-// scanData checks the content of the file name, at most one finding per
-// line: Git credential variables or secret-named JSON keys first, then
-// token formats, in a Git configuration also in the decoded values, which
-// join continued lines, and in JSON content, which json marks, in the
-// decoded strings. The lines of a Git configuration copy are those of the
-// host file; see rewriteGitConfig.
+// scanData checks the content of the file name as scanDoc does, for a
+// document that is JSON when json is set, and TOML when its name says so.
 func scanData(name string, data []byte, kind scanKind, json bool) []secretFinding {
+	format := formatOf(name) &^ jsonDoc
+	if json {
+		format |= jsonDoc
+	}
+	return scanDoc(name, data, kind, format)
+}
+
+// scanDoc checks the content of the file name, at most one finding per
+// line: Git credential variables or secret-named JSON or TOML keys first,
+// then token formats, in a Git configuration also in the decoded values,
+// which join continued lines, and in JSON and TOML content, which format
+// marks, in the decoded strings. The lines of a Git configuration copy are
+// those of the host file; see rewriteGitConfig.
+func scanDoc(name string, data []byte, kind scanKind, format docFormat) []secretFinding {
 	var out []secretFinding
 	git := kind == gitSecretScan || kind == gitFileSecretScan
 	seen := map[int]bool{}
@@ -334,28 +348,33 @@ func scanData(name string, data []byte, kind scanKind, json bool) []secretFindin
 	var strs []jsonString
 	var tomlKeys []string
 	var tomlStrs []tomlString
-	switch {
-	case kind == gitSecretScan:
+	switch kind {
+	case gitSecretScan:
 		entries = parseGitConfig(data)
 		for _, e := range entries {
 			if gitCredentialVariable(e) {
 				add(e.first+1, "holds a credential")
 			}
 		}
-	case kind == agentSecretScan && json:
-		var keys []jsonSecret
-		keys, strs = jsonSecrets(data, lineAt)
-		for _, f := range keys {
-			add(f.line, fmt.Sprintf("the key %s has a literal secret value", f.key))
+	case agentSecretScan:
+		// A file that links with different names lead to is checked as every
+		// format they give.
+		if format&jsonDoc != 0 {
+			var keys []jsonSecret
+			keys, strs = jsonSecrets(data, lineAt)
+			for _, f := range keys {
+				add(f.line, fmt.Sprintf("the key %s has a literal secret value", f.key))
+			}
 		}
-	case kind == agentSecretScan && isTOMLFile(name):
-		// The decode error is dropped: it can quote the text of the file.
-		var err error
-		if tomlKeys, tomlStrs, err = tomlSecrets(data); err != nil {
-			out = append(out, secretFinding{file: name, what: "is not valid TOML, so jailoc cannot check it for secrets"})
-		}
-		for _, k := range tomlKeys {
-			out = append(out, secretFinding{file: name, what: fmt.Sprintf("the key %s has a literal secret value", k)})
+		if format&tomlDoc != 0 {
+			// The decode error is dropped: it can quote the text of the file.
+			var err error
+			if tomlKeys, tomlStrs, err = tomlSecrets(data); err != nil {
+				out = append(out, secretFinding{file: name, what: "is not valid TOML, so jailoc cannot check it for secrets"})
+			}
+			for _, k := range tomlKeys {
+				out = append(out, secretFinding{file: name, what: fmt.Sprintf("the key %s has a literal secret value", k)})
+			}
 		}
 	}
 	matchTokens(data, func(at int, rule string) {
@@ -403,6 +422,36 @@ func gitCredentialVariable(e gitConfigEntry) bool {
 		return strings.Contains(e.value, "password=")
 	}
 	return false
+}
+
+// docFormat is the set of structured formats a file is checked as: the
+// names that lead to it, such as links with a JSON and a TOML name, can each
+// add one.
+type docFormat uint8
+
+const (
+	plainDoc docFormat = 0
+	jsonDoc  docFormat = 1 << (iota - 1)
+	tomlDoc
+)
+
+// String names the format of a name that gives exactly one.
+func (f docFormat) String() string {
+	if f == tomlDoc {
+		return "TOML"
+	}
+	return "JSON"
+}
+
+// formatOf is the format that the file name gives.
+func formatOf(name string) docFormat {
+	switch {
+	case isJSONFile(name):
+		return jsonDoc
+	case isTOMLFile(name):
+		return tomlDoc
+	}
+	return plainDoc
 }
 
 // isJSONFile reports whether the file name holds JSON or JSONC.
