@@ -66,6 +66,10 @@ func (s confinedSpawner) Spawn(ctx context.Context, cfg runner.Config) (runner.P
 	if len(cfg.VsockPorts) > 0 {
 		return nil, fmt.Errorf("start confined VM runner: vsock ports are not permitted (%d configured)", len(cfg.VsockPorts))
 	}
+	var err error
+	if cfg.RunnerPath, err = resolveRunnerPath(cfg.RunnerPath); err != nil {
+		return nil, fmt.Errorf("start confined VM runner: %w", err)
+	}
 	if err := prepareVMLog(cfg.VMLogPath); err != nil {
 		return nil, fmt.Errorf("start confined VM runner: %w", err)
 	}
@@ -100,6 +104,21 @@ func (s confinedSpawner) Spawn(ctx context.Context, cfg runner.Config) (runner.P
 	// The pipe writer stays open until Stop, after the runner has exited, so
 	// the reader cannot see EOF before libkrun opens the pipe.
 	return consoleProcessHandle{ProcessHandle: proc, wait: waitConsole}, nil
+}
+
+// resolveRunnerPath resolves symlinks in the runner path. go-microvm compares
+// the path with /proc/PID/exe, which never contains a symlink, so an
+// unresolved path makes a live runner look dead. It also makes the Landlock
+// rule name the file the runner executes.
+func resolveRunnerPath(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve runner path %s: %w", path, err)
+	}
+	return resolved, nil
 }
 
 // prepareVMLog creates the runner's log file before confinement. The runner
