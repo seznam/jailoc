@@ -52,6 +52,7 @@
 in {
   jailoc = pkgs.callPackage ./jailoc.nix {
     inherit jailocVersion jailocRev;
+    buildGoModule = pkgs.buildGo127Module;
     # The VM runtime is built for Linux only; see docs/development.md for macOS.
     vmRuntime =
       if pkgs.stdenv.hostPlatform.isLinux
