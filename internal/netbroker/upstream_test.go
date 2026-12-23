@@ -232,7 +232,7 @@ func TestUpstreamInspectedNon2xx(t *testing.T) {
 }
 
 func TestUpstreamUnixHelper(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forks a process; see freePort.
 	dir, err := os.MkdirTemp("", "upstream")
 	if err != nil {
 		t.Fatal(err)

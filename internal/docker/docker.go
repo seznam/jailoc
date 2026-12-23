@@ -411,6 +411,15 @@ func BuildWorkspaceLayers(ctx context.Context, base string, l WorkspaceLayers, c
 		h.Release = &r
 		l.Agent = &h
 	}
+	if l.Agent != nil && l.Agent.PyPI != nil {
+		h := *l.Agent
+		r, err := resolvePyPI(ctx, pypiAPI, h.PyPI.Package, *h.PyPI, h.Version, ca)
+		if err != nil {
+			return "", fmt.Errorf("resolve the %s %s release: %w", h.Title, h.Version, err)
+		}
+		h.PyPI = &r
+		l.Agent = &h
+	}
 	return buildLayerImage(ctx, base, "jailoc-layers", l.label(), buildArgs, func(user string) []byte {
 		return layersDockerfile(l, user)
 	}, ca)
@@ -590,7 +599,7 @@ func chromeInstall(run []byte, version string) string {
 	return b.String()
 }
 
-// agentInstall returns the RUN instruction that installs h.
+// agentInstall returns the instructions that install h.
 func agentInstall(h agent.Harness) string {
 	if h.Release != nil {
 		return releaseInstall(h.Binary, *h.Release)
@@ -643,7 +652,10 @@ var uvSHA256 = map[string]string{
 // pypiInstall returns the RUN instruction that installs version of p with a
 // checksum-verified uv as a uv tool under /opt/binary, on a Python that uv
 // downloads there and verifies, links its executables into /usr/local/bin
-// and runs p.Setup. Everything belongs to root, so the agent can't replace
+// and runs p.Setup. The package comes with the dependency releases PyPI had
+// when it received the last file of its release (p.Uploaded), and its
+// bytecode is compiled at build time because the agent can't write
+// __pycache__ there. Everything belongs to root, so the agent can't replace
 // it, and uv itself is not kept. The uv cache lives in a BuildKit cache
 // mount; see forBuilder for the classic builder.
 func pypiInstall(binary, version string, p agent.PyPI) string {
@@ -662,7 +674,7 @@ func pypiInstall(binary, version string, p agent.PyPI) string {
 		"    tar -xzf \"$tmp/uv.tar.gz\" -C \"$tmp\" --strip-components=1; \\\n")
 	fmt.Fprintf(&b, "    export UV_NO_CONFIG=1 UV_CACHE_DIR=/root/.cache/uv UV_LINK_MODE=copy UV_PYTHON_PREFERENCE=only-managed \\\n"+
 		"      UV_PYTHON_INSTALL_DIR='%[1]s/python' UV_TOOL_DIR='%[1]s/tools' UV_TOOL_BIN_DIR=/usr/local/bin; \\\n", dir)
-	fmt.Fprintf(&b, "    \"$tmp/uv\" tool install --python '%s' '%s'; \\\n", p.Python, p.Requirement(version))
+	fmt.Fprintf(&b, "    \"$tmp/uv\" tool install --python '%s' --compile-bytecode --exclude-newer '%s' '%s'; \\\n", p.Python, p.Uploaded, p.Requirement(version))
 	if p.Setup != "" {
 		fmt.Fprintf(&b, "    python='%s/tools/%s/bin/python'; \\\n    %s; \\\n", dir, p.Package, p.Setup)
 	}

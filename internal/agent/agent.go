@@ -126,6 +126,12 @@ type PyPI struct {
 	// installation, with $python set to the interpreter of the package's
 	// virtual environment.
 	Setup string
+	// Version is the release Uploaded is for.
+	Version string
+	// Uploaded is when the last file of Version was uploaded (RFC 3339).
+	// The install ignores dependency releases uploaded after it, so the
+	// image gets the dependencies that were current for Version.
+	Uploaded string
 }
 
 // Requirement returns the requirement of version of p for uv.
@@ -188,7 +194,7 @@ type Harness struct {
 	// Binary is the command that starts the agent.
 	Binary string
 	// Package and Version are the pinned npm package the built-in image
-	// layer installs.
+	// layer installs; with Release or PyPI set, Version is that release.
 	Package string
 	Version string
 	// Release, when set instead of Package, is the native binary of
@@ -656,6 +662,37 @@ var harnesses = []Harness{
 		Endpoints:   []string{"generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "accounts.google.com"},
 	},
 	{
+		Name:    "vibe",
+		Title:   "Mistral Vibe",
+		Binary:  "vibe",
+		Version: "3.2.1",
+		// The Python of the base image, the one this release was tested on.
+		PyPI:     &PyPI{Package: "mistral-vibe", Python: "3.14", Version: "3.2.1", Uploaded: "2026-12-03T16:02:09Z"},
+		Continue: "--continue",
+		Resume:   "--resume",
+		// --trust loads the project's .vibe configuration without the
+		// trusted-folder prompt, for this session only.
+		DefaultArgs: []string{"--auto-approve", "--trust"},
+		// Turn off the PyPI version check and the telemetry, experiment
+		// and error reporting services.
+		Env: []string{"VIBE_ENABLE_UPDATE_CHECKS=false", "VIBE_ENABLE_TELEMETRY=false"},
+		// Sessions, logs, trusted folders and the API key, which falls back
+		// to ~/.vibe/.env without a keyring.
+		State: []StateDir{{Name: "vibe", Path: "/home/agent/.vibe"}},
+		// Not config.toml: Vibe writes the selected model and other
+		// preferences there.
+		ConfigFiles: []ConfigFile{
+			{Path: ".vibe/AGENTS.md"},
+			{Path: ".vibe/hooks.toml"},
+			{Path: ".vibe/agents"},
+			{Path: ".vibe/prompts"},
+			{Path: ".vibe/skills"},
+			{Path: ".vibe/plugins"},
+		},
+		References: []Reference{{Path: ".vibe/hooks.toml", Kind: VibeHookCommands}},
+		Endpoints:  []string{"api.mistral.ai", "console.mistral.ai", "chat.mistral.ai", "auth.mistral.ai"},
+	},
+	{
 		Name:    "freehand",
 		Title:   "Freehand",
 		Binary:  "freehand",
@@ -664,9 +701,11 @@ var harnesses = []Harness{
 		// is downloaded into the image because the SDK otherwise fetches it
 		// into a cache on first use.
 		PyPI: &PyPI{
-			Package: "freehand-ai",
-			Extras:  []string{"copilot"},
-			Python:  "3.12",
+			Package:  "freehand-ai",
+			Extras:   []string{"copilot"},
+			Python:   "3.12",
+			Version:  "0.1.6",
+			Uploaded: "2026-12-19T08:32:34Z",
 			// The runtime stays owned by root; the chmod only lets the agent
 			// read and traverse it, whatever the umask of the build.
 			Setup: "COPILOT_CLI_EXTRACT_DIR=" + freehandCopilotRuntime + " \"$python\" -m copilot download-runtime; chmod -R a+rX " + freehandDir,

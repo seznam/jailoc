@@ -191,6 +191,21 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 			},
 		},
 		{
+			name:  "Mistral Vibe hook commands",
+			agent: "vibe",
+			files: map[string]string{
+				".vibe/hooks.toml":  "[[hooks]]\nname = \"check\"\ntype = \"PRE_TOOL\"\ncommand = \"~/scripts/check.sh\"\n\n[[hooks]]\nname = \"lint\"\ntype = \"POST_TOOL\"\ncommand = \"python3 ~/scripts/lint.py\"\n",
+				"scripts/check.sh":  "sh",
+				"scripts/lint.py":   "py",
+				".vibe/.env":        "MISTRAL_API_KEY=x",
+				".vibe/config.toml": "",
+			},
+			want: map[string]string{
+				"scripts/check.sh": ".vibe/hooks.toml",
+			},
+			wantWarn: []string{`not copying the files that a hook command in ~/.vibe/hooks.toml runs`},
+		},
+		{
 			name:  "pi names no files",
 			agent: "pi",
 			files: map[string]string{".pi/agent/AGENTS.md": "@~/x.md", "x.md": "x"},
@@ -232,6 +247,45 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 			}
 			if len(tt.wantWarn) == 0 && len(warnings) > 0 {
 				t.Errorf("warnings = %q, want none", warnings)
+			}
+		})
+	}
+}
+
+// TestVibeHooksMalformedNoDisclosure checks that the warning about an
+// unparsable hooks.toml does not repeat anything the parser saw.
+func TestVibeHooksMalformedNoDisclosure(t *testing.T) {
+	t.Parallel()
+	const canary = "SYNTHETIC-CANARY-7f3a"
+	tests := []struct {
+		name string
+		toml string
+	}{
+		{"unterminated string", "[[hooks]]\ncommand = \"" + canary + "\n"},
+		{"bad key", "[[hooks]]\n" + canary + " = = 1\n"},
+		{"wrong type", "[[hooks]]\ncommand = [\"" + canary + "\"]\n"},
+		{"bad table", "[[hooks]\ncommand = \"" + canary + "\"\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			writeHome(t, home, map[string]string{".vibe/hooks.toml": tt.toml})
+			h, ok := agent.Lookup("vibe")
+			if !ok {
+				t.Fatal("unknown agent vibe")
+			}
+			var warnings []string
+			agentReferenceSnapshots(h, home, nil, nil, map[string]bool{}, func(format string, args ...any) {
+				warnings = append(warnings, fmt.Sprintf(format, args...))
+			})
+			if !slices.ContainsFunc(warnings, func(s string) bool { return strings.Contains(s, "cannot read ~/.vibe/hooks.toml") }) {
+				t.Fatalf("warnings = %q, want one about the unreadable hooks.toml", warnings)
+			}
+			for _, w := range warnings {
+				if strings.Contains(w, canary) || strings.Contains(w, "last key") {
+					t.Errorf("warning %q discloses parser content", w)
+				}
 			}
 		})
 	}

@@ -1,6 +1,6 @@
 # How to choose a coding agent
 
-Each workspace runs one coding agent: OpenCode by default, or Claude Code, GitHub Copilot CLI, OmO, pi, Antigravity CLI or Freehand. jailoc installs the agent into the workspace image and starts it with its unattended-mode flags by default, because the VM is the security boundary. [`default_args`](#change-the-default-arguments) changes them.
+Each workspace runs one coding agent: OpenCode by default, or Claude Code, GitHub Copilot CLI, OmO, pi, Antigravity CLI, Mistral Vibe or Freehand. jailoc installs the agent into the workspace image and starts it with its unattended-mode flags by default, because the VM is the security boundary. [`default_args`](#change-the-default-arguments) changes them.
 
 ## Select the agent
 
@@ -17,7 +17,7 @@ jailoc up my-project
 jailoc -w my-project
 ```
 
-Values: `opencode`, `opencode1`, `opencode2`, `claude`, `copilot`, `omo`, `pi`, `agy`, `freehand`. To switch the agent of a running workspace, change `agent` and run `jailoc restart my-project`; sessions fail with a hint to restart until you do.
+Values: `opencode`, `opencode1`, `opencode2`, `claude`, `copilot`, `omo`, `pi`, `agy`, `vibe`, `freehand`. To switch the agent of a running workspace, change `agent` and run `jailoc restart my-project`; sessions fail with a hint to restart until you do.
 
 `opencode` is an alias of `opencode2`, OpenCode 2. `opencode1` runs OpenCode 1 (`opencode-ai`). The two keep their sessions apart: OpenCode 2 doesn't see the sessions of OpenCode 1, and switching back and forth doesn't mix their databases. Both get a read-only copy of the same `~/.config/opencode`. To keep using OpenCode 1 and its existing sessions:
 
@@ -55,6 +55,7 @@ from_command = "security find-generic-password -s anthropic -w"
 - **GitHub Copilot CLI** (`copilot`) signs in with a device code in the terminal. With no keyring in the VM, jailoc sets `storeTokenPlaintext` in `~/.copilot/settings.json` so Copilot keeps the token in `~/.copilot/config.json`. You can also pass `COPILOT_GITHUB_TOKEN` (or `GH_TOKEN`) as an env secret.
 - **pi** (`pi`) logs in with `/login`. With no browser in the VM, open the printed URL on the host and paste the redirect URL back into pi for Claude Pro/Max and ChatGPT; GitHub Copilot uses a device code. pi keeps the credentials in `~/.pi/agent/auth.json`, its state directory. API keys such as `ANTHROPIC_API_KEY` work as env secrets. pi runs with `PI_OFFLINE=1`: it uses the model list it ships and skips the version check and automatic package installs and updates. `pi install` still works and keeps packages in `~/.pi/agent`. Extensions and skills in `~/.pi/agent` on the host are copied in by `import_agent_config`.
 - **Antigravity CLI** (`agy`) prints a sign-in URL and reads the code back in the terminal, so the login works without a browser in the VM. With no keyring in the VM, it keeps the token in a file in `~/.gemini`, its state directory.
+- **Mistral Vibe** (`vibe`) signs in to Mistral AI Studio on first start: open the printed URL on the host, and Vibe picks up the key once you approve it. With no keyring in the VM, it keeps the key in `~/.vibe/.env`, its state directory. You can also pass `MISTRAL_API_KEY` as an env secret, which skips the sign-in. Vibe runs with update checks and telemetry off.
 - **Freehand** (`freehand`) logs in with `freehand login` in a session: `freehand login` for ChatGPT, which jailoc opens in the host browser, `freehand login anthropic` or `freehand login openai` for an API key, and `freehand login copilot` for GitHub Copilot with a device code. Since 0.1.4, `freehand login copilot` first asks whether the GitHub sign-in may be kept in a file, because the VM has no keyring: agree at the prompt, or pass `--allow-plaintext` to agree in advance. Until you agree, Freehand requests nothing from GitHub. It keeps the credentials in `~/.freehand/auth.json`, its state directory, and the Copilot login in `~/.freehand/copilot-sdk`; jailoc sets `storeTokenPlaintext` in `~/.freehand/copilot-sdk/settings.json` because the VM has no keyring. `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` work as env secrets. The GitHub Copilot runtime is installed with Freehand, so Freehand never downloads it in the VM.
 
 `jailoc down --purge` deletes the state, including logins (not a named profile, below).
@@ -109,7 +110,7 @@ To copy a file the list leaves out, such as a plugin's configuration, add it wit
 import_config_extra = ["~/.config/opencode/dcp.jsonc"]
 ```
 
-Files that the copied configuration names are copied without an entry: OpenCode `instructions` written `~/...` and `{file:...}` prompts, Claude Code `@path` imports, Antigravity CLI `@[label](path)` includes, OmO `file://` prompts and the hook scripts of Claude Code and Copilot CLI when the command is the script path alone. `jailoc up` prints them and warns about the paths it does not follow, such as absolute paths. Write those paths as `~/...` or relative to the file, so the agent finds them in the VM. Skill directories listed in OpenCode `skills` are not followed: copy them with `snapshots` or share them with `paths`. [Named files](../reference/configuration.md#named-files) lists what jailoc follows.
+Files that the copied configuration names are copied without an entry: OpenCode `instructions` written `~/...` and `{file:...}` prompts, Claude Code `@path` imports, Antigravity CLI `@[label](path)` includes, OmO `file://` prompts and the hook scripts of Claude Code, Copilot CLI and Mistral Vibe when the command is the script path alone. `jailoc up` prints them and warns about the paths it does not follow, such as absolute paths. Write those paths as `~/...` or relative to the file, so the agent finds them in the VM. Skill directories listed in OpenCode `skills` are not followed: copy them with `snapshots` or share them with `paths`. [Named files](../reference/configuration.md#named-files) lists what jailoc follows.
 
 Leave out one copy with an empty-host snapshot, or all of them with `import_agent_config`:
 
@@ -221,7 +222,7 @@ The next `jailoc up` or `jailoc restart` builds the agent layer with that versio
 
 Antigravity CLI is installed from its GitHub release rather than npm. For a version other than the pinned one, jailoc reads the asset checksums from the GitHub API on every `jailoc up` and `jailoc restart`, and the download is checked against them.
 
-Freehand is installed from PyPI (`freehand-ai`, with the `copilot` extra) with [uv](https://docs.astral.sh/uv/) as a tool with its own Python 3.12, which uv downloads and checks. Its dependencies are resolved at build time, as with the npm agents.
+Mistral Vibe and Freehand are installed from PyPI with a pinned, checksum-verified [uv](https://docs.astral.sh/uv/), each on a Python that uv downloads, checks and manages: 3.14 for Vibe and 3.12 for Freehand (`freehand-ai`, with the `copilot` extra). Neither needs a Python in the base image. The dependencies of both are limited to releases published before the agent version, so a rebuild resolves the same versions; for a version other than the pinned one, jailoc reads its upload time from the PyPI API on every `jailoc up` and `jailoc restart`.
 
 ## Define a custom agent
 

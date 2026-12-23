@@ -80,7 +80,7 @@ func TestUpstreamHelperExecution(t *testing.T) {
 }
 
 func TestUpstreamReloadRetainsRoute(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forks a process; see freePort.
 	dir := t.TempDir()
 	result := filepath.Join(dir, "result.json")
 	stderr := filepath.Join(dir, "stderr")
@@ -141,7 +141,7 @@ func TestUpstreamReloadRetainsRoute(t *testing.T) {
 }
 
 func TestUpstreamCAChangeAndStop(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forks a process; see freePort.
 	dir := t.TempDir()
 	ca1, ca2 := newTestCA(t, "first"), newTestCA(t, "second")
 	result := filepath.Join(dir, "result.json")
@@ -195,7 +195,7 @@ func TestUpstreamCAChangeAndStop(t *testing.T) {
 }
 
 func TestUpstreamStartFailure(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forks a process; see freePort.
 	for _, tt := range []struct {
 		name     string
 		upstream UpstreamProxy
@@ -231,7 +231,7 @@ func TestUpstreamStartFailure(t *testing.T) {
 }
 
 func TestUpstreamRecovery(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forks a process; see freePort.
 	dir, err := os.MkdirTemp("", "up-recovery")
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +311,7 @@ func TestUpstreamPublicErrorsRedactHeaders(t *testing.T) {
 }
 
 func TestUpstreamHelperPipeHoldingChild(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forks a process; see freePort.
 	marker := filepath.Join(t.TempDir(), "leaked")
 	_, err := runUpstreamHelper(t.Context(), `(sleep 0.5; printf leaked > `+marker+`) & exit 0`, "test", "start", time.Second)
 	if err == nil {
@@ -331,7 +331,7 @@ func TestUpstreamAuthStderrRedaction(t *testing.T) {
 	}
 }
 func TestUpstreamMalformedHelperStdOutWithholdsStdErr(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forks a process; see freePort.
 	p, err := ParsePolicy([]byte(`{"upstream_proxy":{"workspace":"test","command":"printf '{\"version\":1,\"headers\":{\"Proxy-Authorization\":\"Bearer '; printf 'secret-in-stderr' >&2"}}`), "malformed")
 	if err != nil {
 		t.Fatal(err)
@@ -435,7 +435,7 @@ func TestUpstreamMalformedHelperStdOutWithholdsStdErr(t *testing.T) {
 }
 
 func TestUpstreamReloadAtomicSnapshot(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forks a process; see freePort.
 	dir := t.TempDir()
 	stopStarted := filepath.Join(dir, "stop-started")
 	stopRelease := filepath.Join(dir, "stop-release")
@@ -579,7 +579,7 @@ func TestUpstreamReloadAtomicSnapshot(t *testing.T) {
 }
 
 func TestUpstreamPolicyReloadErrorPreservesHelperStateAndRetries(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forks a process; see freePort.
 	dir := t.TempDir()
 	recCount := filepath.Join(dir, "count")
 	cmd := `if [ "$JAILOC_UPSTREAM_EVENT" = stop ]; then exit 0; fi; n=0; if [ -f ` + recCount + ` ]; then n=$(cat ` + recCount + `); fi; n=$((n+1)); printf '%s' "$n" > ` + recCount + `; if [ "$n" -eq 1 ]; then printf '{"version":1,"url":"unix:///tmp/nonexistent-policy-err.sock"}'; elif [ "$n" -eq 2 ]; then printf 'helper-retry-err' >&2; exit 1; else printf '{"version":1,"url":"http://127.0.0.1:3128"}'; fi`
@@ -640,7 +640,7 @@ func TestUpstreamPolicyReloadErrorPreservesHelperStateAndRetries(t *testing.T) {
 }
 
 func TestUpstreamReloadBlockedCommandRecoversAndRejectsFIFOCA(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forks a process; see freePort.
 	dir := t.TempDir()
 
 	// 1. A FIFO CA path without a writer must fail immediately without blocking.

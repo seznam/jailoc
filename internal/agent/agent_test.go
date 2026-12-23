@@ -5,12 +5,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLookup(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"opencode", "opencode1", "opencode2", "claude", "copilot", "omo", "pi", "agy"} {
+	for _, name := range []string{"opencode", "opencode1", "opencode2", "claude", "copilot", "omo", "pi", "agy", "vibe"} {
 		h, ok := Lookup(name)
 		if !ok || h.Name != name {
 			t.Fatalf("Lookup(%q) = %+v, %v", name, h, ok)
@@ -56,6 +57,14 @@ func TestHarnessDefinitions(t *testing.T) {
 			if kinds != 1 {
 				t.Fatalf("harness %s needs exactly one of an npm package, a release or a PyPI package", h.Name)
 			}
+			if p := h.PyPI; p != nil {
+				if p.Version != h.Version {
+					t.Fatalf("PyPI release %s, want version %s", p.Version, h.Version)
+				}
+				if _, err := time.Parse(time.RFC3339, p.Uploaded); err != nil {
+					t.Fatalf("PyPI upload time: %v", err)
+				}
+			}
 			if r := h.Release; r != nil {
 				if r.Repo == "" || r.Binary == "" || !strings.Contains(r.Asset, "{arch}") || r.Version != h.Version {
 					t.Fatalf("incomplete release: %+v", r)
@@ -70,7 +79,7 @@ func TestHarnessDefinitions(t *testing.T) {
 				t.Fatalf("incomplete PyPI package: %+v", p)
 			}
 			if strings.HasPrefix(h.Version, "v") {
-				t.Fatalf("version %q must be an npm version without v", h.Version)
+				t.Fatalf("version %q must be a package version without v", h.Version)
 			}
 			if len(h.State) == 0 {
 				t.Fatal("harness persists no state")
@@ -104,6 +113,7 @@ func TestCommand(t *testing.T) {
 	pi, _ := Lookup("pi")
 	copilot, _ := Lookup("copilot")
 	agy, _ := Lookup("agy")
+	vibe, _ := Lookup("vibe")
 	opencode, _ := Lookup("opencode")
 	opencode1, _ := Lookup("opencode1")
 	tests := []struct {
@@ -129,6 +139,8 @@ func TestCommand(t *testing.T) {
 		{"copilot plain", copilot, nil, "", false, []string{"copilot", "--allow-all"}},
 		{"agy conversation", agy, nil, "c1", false, []string{"agy", "--dangerously-skip-permissions", "--conversation", "c1"}},
 		{"agy continue", agy, nil, "", true, []string{"agy", "--dangerously-skip-permissions", "--continue"}},
+		{"vibe resume", vibe, nil, "s1", false, []string{"vibe", "--auto-approve", "--trust", "--resume", "s1"}},
+		{"vibe continue", vibe, nil, "", true, []string{"vibe", "--auto-approve", "--trust", "--continue"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -319,6 +331,47 @@ func TestSandboxEnv(t *testing.T) {
 				if !slices.Contains(h.Env, want) {
 					t.Errorf("claude.Env = %q, want %q", h.Env, want)
 				}
+			}
+		})
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	t.Parallel()
+	npm := Harness{Name: "npm"}
+	pypi := Harness{Name: "pypi", PyPI: &PyPI{}}
+	tests := []struct {
+		name   string
+		h      Harness
+		a, b   string
+		want   int
+		wantOK bool
+	}{
+		{name: "npm lower", h: npm, a: "1.18.4", b: "1.19.5", want: -1, wantOK: true},
+		{name: "npm prerelease", h: npm, a: "1.0.0-rc.1", b: "1.0.0", want: -1, wantOK: true},
+		{name: "npm post is not semver", h: npm, a: "3.2.1.post1", b: "3.2.1"},
+		{name: "pypi equal", h: pypi, a: "3.2.1", b: "3.2.1", want: 0, wantOK: true},
+		{name: "pypi trailing zeros", h: pypi, a: "3.2", b: "3.2.0", want: 0, wantOK: true},
+		{name: "pypi numeric not lexical", h: pypi, a: "3.10.0", b: "3.9.0", want: 1, wantOK: true},
+		{name: "pypi post newer", h: pypi, a: "3.2.1.post1", b: "3.2.1", want: 1, wantOK: true},
+		{name: "pypi post older than next", h: pypi, a: "3.2.1.post2", b: "3.2.2", want: -1, wantOK: true},
+		{name: "pypi epoch wins", h: pypi, a: "1!1.0.0", b: "3.2.1", want: 1, wantOK: true},
+		{name: "pypi epoch with post", h: pypi, a: "1!3.2.1", b: "1!3.2.1.post1", want: -1, wantOK: true},
+		{name: "pypi pre before final", h: pypi, a: "3.2.1rc1", b: "3.2.1", want: -1, wantOK: true},
+		{name: "pypi pre order", h: pypi, a: "3.2.1a2", b: "3.2.1b1", want: -1, wantOK: true},
+		{name: "pypi dev before pre", h: pypi, a: "3.2.1.dev1", b: "3.2.1a1", want: -1, wantOK: true},
+		{name: "pypi dev of post before post", h: pypi, a: "3.2.1.post1.dev1", b: "3.2.1.post1", want: -1, wantOK: true},
+		{name: "pypi post after dev of final", h: pypi, a: "3.2.1.post1", b: "3.2.1.dev1", want: 1, wantOK: true},
+		{name: "pypi huge number", h: pypi, a: "99999999999999999999999.0", b: "99999999999999999999998.0", want: 1, wantOK: true},
+		{name: "pypi invalid", h: pypi, a: "latest", b: "3.2.1"},
+		{name: "pypi invalid other side", h: pypi, a: "3.2.1", b: "1.0.0-rc.1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := tt.h.CompareVersions(tt.a, tt.b)
+			if ok != tt.wantOK || got != tt.want {
+				t.Errorf("CompareVersions(%q, %q) = %d, %v, want %d, %v", tt.a, tt.b, got, ok, tt.want, tt.wantOK)
 			}
 		})
 	}

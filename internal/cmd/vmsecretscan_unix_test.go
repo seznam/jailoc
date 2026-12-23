@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -97,6 +98,53 @@ func TestScanData(t *testing.T) {
 			file: "notes.md",
 			kind: agentSecretScan,
 			data: "\"apiKey\": \"abc123def456ghi\"\n",
+		},
+		{
+			name: "TOML keys, nested arrays and inline tables",
+			file: "profile.toml",
+			kind: agentSecretScan,
+			data: "name = \"x\"\napi_key_env_var = \"MISTRAL_API_KEY\"\n[[providers]]\nname = \"a\"\napi_key = \"abc123def456ghi\"\n" +
+				"[[providers.models]]\nextra_headers = { \"X-API-Key\" = \"abc123def456ghi\", \"X-Api-Version\" = \"2023-06-01\" }\n" +
+				"[[mcp_servers]]\nenv = { DB = \"s3cr3tValue99\", PATH = \"/usr/bin:/opt/x1\" }\nargs = [[\"x\"], [{ token = \"abc123def456ghi\" }]]\n",
+			want: []string{
+				"0: the key mcp_servers[0].args[1][0].token has a literal secret value",
+				"0: the key mcp_servers[0].env.DB has a literal secret value",
+				"0: the key providers[0].api_key has a literal secret value",
+				"0: the key providers[0].models[0].extra_headers.X-API-Key has a literal secret value",
+			},
+		},
+		{
+			name: "TOML references and placeholders are not secrets",
+			file: "profile.toml",
+			kind: agentSecretScan,
+			data: "[[providers]]\napi_key = \"${MISTRAL_API_KEY}\"\ntoken = \"your-api-key-here\"\nextra_headers = { \"X-API-Key\" = \"$MISTRAL_API_KEY\" }\n",
+		},
+		{
+			name: "TOML token hidden by an escape",
+			file: "profile.toml",
+			kind: agentSecretScan,
+			data: "[[prompts]]\ntext = \"use " + strings.Replace(fakeToken("ghp_", 36), "_", `\u005f`, 1) + "\"\n",
+			want: []string{"0: the key prompts[0].text holds a GitHub token"},
+		},
+		{
+			name: "TOML token in the raw text keeps its line",
+			file: "profile.toml",
+			kind: agentSecretScan,
+			data: "name = \"x\"\ntext = \"use " + fakeToken("ghp_", 36) + "\"\n",
+			want: []string{"2: holds a GitHub token"},
+		},
+		{
+			name: "malformed TOML cannot be checked",
+			file: "profile.toml",
+			kind: agentSecretScan,
+			data: "api_key = abc123def456ghi\n",
+			want: []string{"0: is not valid TOML, so jailoc cannot check it for secrets"},
+		},
+		{
+			name: "TOML keys are not checked outside TOML",
+			file: "notes.md",
+			kind: agentSecretScan,
+			data: "api_key = \"abc123def456ghi\"\n",
 		},
 		{
 			name: "Git credential variables",
@@ -226,6 +274,263 @@ func TestStageSnapshotsSecretsBlock(t *testing.T) {
 		if err := stageWorkspaceSnapshots(t, resolve(t, ws)); err != nil {
 			t.Errorf("%s: stageSnapshots: %v", name, err)
 		}
+	}
+}
+
+// TestStageSnapshotsVibeProfileSecrets checks that the TOML profiles of the
+// imported Vibe configuration go through the structured secret check on the
+// real import path: a literal key blocks the start without printing the
+// value, a malformed profile blocks it too, and references and placeholders
+// pass.
+func TestStageSnapshotsVibeProfileSecrets(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	gitOff := false
+	ws, err := workspace.Resolve(&config.Config{
+		Defaults:   config.Defaults{GitConfig: &gitOff},
+		Workspaces: map[string]config.Workspace{"w": {Agent: "vibe"}},
+	}, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(home, ".vibe", "agents", "reviewer.toml")
+	if err := os.MkdirAll(filepath.Dir(profile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(profile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("[[mcp_servers]]\nname = \"x\"\nextra_headers = { \"X-API-Key\" = \"abc123def456ghi\" }\n")
+	err = stageWorkspaceSnapshots(t, ws)
+	if err == nil {
+		t.Fatal("stageSnapshots: no error, want the inline table secret to block the start")
+	}
+	assertContains(t, err.Error(), "~/.vibe/agents/reviewer.toml: the key mcp_servers[0].extra_headers.X-API-Key has a literal secret value")
+	if strings.Contains(err.Error(), "abc123def456ghi") {
+		t.Errorf("error contains the secret value:\n%s", err)
+	}
+
+	write("[[mcp_servers]]\nname = \"x\"\nextra_headers = { \"X-API-Key\" = abc123def456ghi }\n")
+	err = stageWorkspaceSnapshots(t, ws)
+	if err == nil {
+		t.Fatal("stageSnapshots: no error, want the malformed profile to block the start")
+	}
+	assertContains(t, err.Error(), "~/.vibe/agents/reviewer.toml: is not valid TOML, so jailoc cannot check it for secrets")
+	if strings.Contains(err.Error(), "abc123def456ghi") {
+		t.Errorf("error contains the secret value:\n%s", err)
+	}
+
+	write("[[mcp_servers]]\nname = \"x\"\nextra_headers = { \"X-API-Key\" = \"${MCP_API_KEY}\" }\nenv = { MODE = \"/usr/bin\" }\n")
+	if err := stageWorkspaceSnapshots(t, ws); err != nil {
+		t.Errorf("stageSnapshots with references only: %v", err)
+	}
+}
+
+// TestStageSnapshotsVibeProfileLink checks that a TOML profile that is a
+// symbolic link gets the TOML checks for the file it leads to, whatever the
+// name of that file, including a file in another imported directory, and
+// that a file no TOML link leads to is not checked as TOML.
+func TestStageSnapshotsVibeProfileLink(t *testing.T) {
+	const profile = "[[mcp_servers]]\nname = \"x\"\nextra_headers = { \"X-API-Key\" = \"abc123def456ghi\" }\n"
+	for _, tt := range []struct {
+		name   string
+		files  map[string]string
+		target string // of ~/.vibe/agents/reviewer.toml
+		want   string // empty: the start goes on
+	}{
+		{
+			name:   "target in the same directory",
+			files:  map[string]string{".vibe/agents/reviewer-source": profile},
+			target: "reviewer-source",
+			want:   "~/.vibe/agents/reviewer-source: the key mcp_servers[0].extra_headers.X-API-Key has a literal secret value",
+		},
+		{
+			name:   "target in another imported directory",
+			files:  map[string]string{".vibe/prompts/reviewer": profile},
+			target: "../prompts/reviewer",
+			want:   "~/.vibe/prompts/reviewer: the key mcp_servers[0].extra_headers.X-API-Key has a literal secret value",
+		},
+		{
+			name:   "target that is not valid TOML",
+			files:  map[string]string{".vibe/agents/reviewer-source": "api_key = abc123def456ghi\n"},
+			target: "reviewer-source",
+			want:   "~/.vibe/agents/reviewer-source: is not valid TOML, so jailoc cannot check it for secrets",
+		},
+		{
+			name:   "target with references only",
+			files:  map[string]string{".vibe/agents/reviewer-source": "[[mcp_servers]]\nextra_headers = { \"X-API-Key\" = \"${MCP_API_KEY}\" }\n"},
+			target: "reviewer-source",
+		},
+		{
+			name: "file that no TOML link leads to",
+			files: map[string]string{
+				".vibe/agents/reviewer-source": "[[mcp_servers]]\nname = \"x\"\n",
+				".vibe/prompts/notes":          "api_key = \"abc123def456ghi\"\n",
+			},
+			target: "reviewer-source",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			writeHome(t, home, tt.files)
+			if err := os.MkdirAll(filepath.Join(home, ".vibe", "agents"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tt.target, filepath.Join(home, ".vibe", "agents", "reviewer.toml")); err != nil {
+				t.Fatal(err)
+			}
+			gitOff := false
+			ws, err := workspace.Resolve(&config.Config{
+				Defaults:   config.Defaults{GitConfig: &gitOff},
+				Workspaces: map[string]config.Workspace{"w": {Agent: "vibe"}},
+			}, "w")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = stageWorkspaceSnapshots(t, ws)
+			if tt.want == "" {
+				if err != nil {
+					t.Errorf("stageSnapshots: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("stageSnapshots: %v\nwant %q", err, tt.want)
+			}
+			if strings.Contains(err.Error(), "abc123def456ghi") {
+				t.Errorf("error contains the secret value:\n%s", err)
+			}
+		})
+	}
+}
+
+// TestStageSnapshotsVibeMixedLinks checks that a file that links with a JSON
+// name and links with a TOML name lead to gets both structured checks,
+// whether the links are in one imported directory or in two.
+func TestStageSnapshotsVibeMixedLinks(t *testing.T) {
+	const (
+		tomlDocument = "[[mcp_servers]]\nextra_headers = { \"X-API-Key\" = \"abc123def456ghi\" }\n"
+		jsonDocument = "{\"api_key\": \"abc123def456ghi\"}\n"
+	)
+	for _, tt := range []struct {
+		name   string
+		source string // relative to the home directory
+		doc    string
+		links  [][2]string // link, target, relative to the home directory
+		want   string
+	}{
+		{
+			name:   "TOML file, links in one directory",
+			source: ".vibe/agents/source",
+			doc:    tomlDocument,
+			links:  [][2]string{{".vibe/agents/reviewer.toml", "source"}, {".vibe/agents/reviewer.json", "source"}},
+			want:   "~/.vibe/agents/source: the key mcp_servers[0].extra_headers.X-API-Key has a literal secret value",
+		},
+		{
+			name:   "JSON file, links in one directory",
+			source: ".vibe/agents/source",
+			doc:    jsonDocument,
+			links:  [][2]string{{".vibe/agents/reviewer.toml", "source"}, {".vibe/agents/reviewer.json", "source"}},
+			want:   "~/.vibe/agents/source:1: the key api_key has a literal secret value",
+		},
+		{
+			name:   "TOML file, links in two directories",
+			source: ".vibe/prompts/source",
+			doc:    tomlDocument,
+			links:  [][2]string{{".vibe/agents/reviewer.toml", "../prompts/source"}, {".vibe/prompts/reviewer.json", "source"}},
+			want:   "~/.vibe/prompts/source: the key mcp_servers[0].extra_headers.X-API-Key has a literal secret value",
+		},
+		{
+			name:   "JSON file, links in two directories",
+			source: ".vibe/prompts/source",
+			doc:    jsonDocument,
+			links:  [][2]string{{".vibe/agents/reviewer.toml", "../prompts/source"}, {".vibe/prompts/reviewer.json", "source"}},
+			want:   "~/.vibe/prompts/source:1: the key api_key has a literal secret value",
+		},
+		{
+			name:   "TOML file, links in two directories the other way round",
+			source: ".vibe/agents/source",
+			doc:    tomlDocument,
+			links:  [][2]string{{".vibe/agents/reviewer.toml", "source"}, {".vibe/prompts/reviewer.json", "../agents/source"}},
+			want:   "~/.vibe/agents/source: the key mcp_servers[0].extra_headers.X-API-Key has a literal secret value",
+		},
+		{
+			name:   "JSON file, links in two directories the other way round",
+			source: ".vibe/agents/source",
+			doc:    jsonDocument,
+			links:  [][2]string{{".vibe/agents/reviewer.toml", "source"}, {".vibe/prompts/reviewer.json", "../agents/source"}},
+			want:   "~/.vibe/agents/source:1: the key api_key has a literal secret value",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			writeHome(t, home, map[string]string{tt.source: tt.doc})
+			for _, l := range tt.links {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(home, l[0])), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(l[1], filepath.Join(home, l[0])); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gitOff := false
+			ws, err := workspace.Resolve(&config.Config{
+				Defaults:   config.Defaults{GitConfig: &gitOff},
+				Workspaces: map[string]config.Workspace{"w": {Agent: "vibe"}},
+			}, "w")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = stageWorkspaceSnapshots(t, ws)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("stageSnapshots: %v\nwant %q", err, tt.want)
+			}
+			if strings.Contains(err.Error(), "abc123def456ghi") {
+				t.Errorf("error contains the secret value:\n%s", err)
+			}
+		})
+	}
+}
+
+// TestStageSnapshotsVibeProfileLinkChain checks that a TOML link whose chain
+// is longer than jailoc follows blocks the start, as for JSON.
+func TestStageSnapshotsVibeProfileLinkChain(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeHome(t, home, map[string]string{".vibe/agents/profile": "name = \"x\"\n"})
+	dir := filepath.Join(home, ".vibe", "agents")
+	link := func(name, target string) {
+		t.Helper()
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("reviewer.toml", "l1")
+	for i := 1; i < maxAliasHops; i++ {
+		link(fmt.Sprintf("l%d", i), fmt.Sprintf("l%d", i+1))
+	}
+	link(fmt.Sprintf("l%d", maxAliasHops), "profile")
+	gitOff := false
+	ws, err := workspace.Resolve(&config.Config{
+		Defaults:   config.Defaults{GitConfig: &gitOff},
+		Workspaces: map[string]config.Workspace{"w": {Agent: "vibe"}},
+	}, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = stageWorkspaceSnapshots(t, ws)
+	want := fmt.Sprintf("~/.vibe/agents/reviewer.toml: is a chain of more than %d symbolic links", maxAliasHops)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("stageSnapshots: %v\nwant %q", err, want)
 	}
 }
 

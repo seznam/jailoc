@@ -50,7 +50,7 @@ func TestNetbrokerMainHelperProcess(t *testing.T) {
 // browser launcher run the host opener found in the child's own PATH, with
 // exactly the registered URL, and answer 202.
 func TestMainAutomaticOAuthOpenWithRealLauncher(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forks a process; see freePort.
 	// Short paths keep the unix sockets under the sun_path limit.
 	dir, err := os.MkdirTemp("", "nbo")
 	if err != nil {
