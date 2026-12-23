@@ -136,6 +136,7 @@ Every way data or control crosses from the host into a workspace is opt-in or fi
 | Workspace `paths`, `rw` mounts | Both | Read, change and delete the files on the host | `paths`, `mounts` |
 | `ro` mounts | Host to guest | Read the files | `mounts` |
 | Snapshots, Git and agent configuration, `known_hosts` | Host to guest | Read a copy; nothing writes back. The Git and agent copies hold only allowlisted files and variables and fail the start when they contain a secret | `snapshots`, `git_config`, `git_config_keys`, `import_agent_config`, `import_config`, `ssh_auth_sock` |
+| Binaries | Host to guest | Run the installed executable with the agent's privileges; it is read-only and its content is pinned by the `sha256` of the download. jailoc fetches the URL from the host over HTTPS, outside the workspace's network policy, so the URL can name anything the host can reach. The hash proves the bytes, not that the publisher is trustworthy | `binaries` |
 | Secrets | Host to guest | Read every configured value | `secrets` |
 | SSH agent | Guest to host | Ask the host agent to sign while forwarded; keys stay on the host | `ssh_auth_sock` |
 | GPG agent | Guest to host | Ask the host gpg-agent to sign or decrypt with any key it holds while forwarded; the extra socket refuses key export and management; keys stay on the host | `gpg_agent` |
