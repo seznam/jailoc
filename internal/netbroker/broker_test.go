@@ -156,6 +156,12 @@ var (
 // socket holds and that no running test of this process got. The port is
 // handed out again once t ends; a socket the test left open makes the probe
 // skip it until it closes.
+//
+// A test that forks (exec.Command, runUpstreamHelper) must not be parallel.
+// The child holds a copy of every open descriptor until it execs, so a
+// listener a parallel test closed and rebinds, like the OAuth callback on a
+// retried registration, still owns its port in the child and the rebind fails
+// with EADDRINUSE. Sequential tests finish before the parallel ones resume.
 func freePort(t *testing.T) uint16 {
 	t.Helper()
 	usedPortsMu.Lock()
