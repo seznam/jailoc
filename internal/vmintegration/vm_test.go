@@ -576,7 +576,8 @@ PY`)
 read agent child < /tmp/oom-pids
 holder=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$agent/status)
 cat /proc/$holder/oom_score_adj /proc/$agent/oom_score_adj /proc/$child/oom_score_adj
-kill $child $agent`)
+# The agent shell exits once its wait returns, so only the child is killed.
+kill "$child"`)
 		if got != "-1000\n-500\n0" {
 			t.Fatalf("oom_score_adj of holder, agent, child = %q, want -1000, -500, 0", got)
 		}
