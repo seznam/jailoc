@@ -141,6 +141,35 @@ snapshots = [
 - A destination can't overlap a shared path (a workspace path or a `mounts` destination). Symlink handling and the other rules are in [`snapshots`](../reference/configuration.md#snapshots).
 - Credential directories such as `~/.config/gh` can't be snapshotted. For the GitHub CLI, pass a token as an env secret instead (see [Pass a credential file](secrets.md#pass-a-credential-file)).
 
+## Install binaries into the workspace
+
+To put a pinned tool on `PATH` without building an image, list it in `binaries`. Each entry needs an HTTPS `url` and the `hash` of the download:
+
+```toml
+[defaults]
+binaries = [
+  { url = "https://example.com/releases/tool-linux-arm64", hash = "sha256:<64 hex digits>", name = "tool" },
+]
+
+[workspaces.myproject]
+binaries = [
+  { url = "https://example.com/releases/other-linux-arm64.tar.gz", hash = "sha256:<64 hex digits>", extract = "other-1.2/bin/other", name = "other" },
+]
+```
+
+Get the hash from the publisher or compute it from a download you trust, for example `sha256sum tool-linux-arm64`. It is the digest of the file the URL serves, not of a file inside an archive.
+
+- jailoc downloads on the host, so the VM's network rules don't apply and the host needs to reach the URL. A download whose digest doesn't match is rejected.
+- jailoc doesn't detect the architecture. Use the URL of the build that matches the guest.
+- Without `extract`, the download is installed as is, also when it is an archive. With `extract`, the download must be a `tar.gz` or `zip` (detected by content) and `extract` the exact entry path of one regular file in it, as stored in the archive (no `./` is added or removed); jailoc installs only that file.
+- The file lands in `/usr/local/bin/<name>`, read-only and executable, even for root. `name` defaults to the basename of `extract`, else of the URL path. Set `name` when the URL names no file and `extract` is unset, or when the default isn't a valid name.
+- A binary can shadow a regular tool of the same name that the image provides. Pick a `name` that doesn't clash with a tool you still need.
+- A workspace entry replaces a `[defaults]` entry with the same name. To drop an inherited binary, add `{ url = "", name = "tool" }` to the workspace.
+- Two entries with the same name in one section are rejected.
+- `jailoc up`, `jailoc reload` and `jailoc restart` install the entries again. A download or verification failure fails the command.
+
+Downloads are cached on the host and checked again on every use, so a cached binary needs no network. The name rules, size limits and cache are in [`binaries`](../reference/configuration.md#binaries).
+
 ## Publish ports
 
 To reach a service in the VM from the host, publish its port:
@@ -327,7 +356,7 @@ After editing the config, apply it without restarting:
 jailoc reload myproject
 ```
 
-These apply live: network rules, DNS filtering, `ports`, `host_ports`, `ssh_auth_sock`, `gpg_agent`, `ca_bundle`, `snapshots`, `env`, `env_file`, `tmp_ttl`, `proxy` routes, `services` and secrets. Running sessions and services keep their old environment.
+These apply live: network rules, DNS filtering, `ports`, `host_ports`, `ssh_auth_sock`, `gpg_agent`, `ca_bundle`, `snapshots`, `binaries`, `env`, `env_file`, `tmp_ttl`, `proxy` routes, `services` and secrets. Running sessions and services keep their old environment.
 
 `ca_bundle` applies live to the VM's trust store only. Trust that image builds baked into the image changes only with a rebuild: after you change or disable `ca_bundle`, `jailoc reload` reports that `jailoc restart` is required, and the VM and its sessions keep running until you restart. See [Build with a private CA](custom-images.md#build-with-a-private-ca).
 

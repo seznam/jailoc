@@ -808,7 +808,7 @@ func TestStageSnapshotsReferencedInsideConfig(t *testing.T) {
 		t.Fatalf("vmSnapshots: %v", err)
 	}
 	state := t.TempDir()
-	binds, err := stageSnapshots(ws, state, snapshots, "")
+	binds, err := stageSnapshots(t.Context(), ws, state, snapshots, "")
 	if err != nil {
 		t.Fatalf("stageSnapshots: %v", err)
 	}

@@ -118,6 +118,7 @@ func sharedParts(root string) []diskPart {
 	return []diskPart{
 		{Name: "image cache", Clean: cleanImages, paths: []string{filepath.Join(root, "images")}},
 		{Name: "VM runtimes", Clean: cleanRuntime, paths: runtime},
+		{Name: binariesPartName, Clean: cleanRuntime, paths: []string{filepath.Join(root, "binaries")}},
 		{Name: "builder disk", Clean: cleanBuilder, paths: []string{vm.DockerDiskPath(builder)}},
 		{Name: "logs", Clean: cleanLogs, paths: vmLogs(builder)},
 	}

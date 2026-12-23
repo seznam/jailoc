@@ -94,6 +94,9 @@ type Resolved struct {
 	HostPorts []config.HostPortTarget
 	// Services are programs the workspace VM keeps running (backend "vm").
 	Services []config.Service
+	// Binaries are the https downloads installed into /usr/local/bin of the
+	// guest, merged over the defaults, with Name set and Hash normalized.
+	Binaries []config.Binary
 	// IPv6 gives the guest IPv6 connectivity (network.ipv6).
 	IPv6            bool
 	FilteredDNS     bool
@@ -225,6 +228,11 @@ func Resolve(cfg *config.Config, name string) (*Resolved, error) {
 		return nil, fmt.Errorf("workspace %s: %w", name, err)
 	}
 
+	binaries, err := config.ResolveBinaries(cfg.Defaults.Binaries, ws.Binaries)
+	if err != nil {
+		return nil, fmt.Errorf("workspace %s: %w", name, err)
+	}
+
 	r := &Resolved{
 		Name:              name,
 		Paths:             paths,
@@ -283,6 +291,7 @@ func Resolve(cfg *config.Config, name string) (*Resolved, error) {
 	r.Ports = config.MergePorts(cfg.Defaults.Ports, ws.Ports)
 	r.HostPorts = config.MergeHostPorts(cfg.Defaults.HostPorts, ws.HostPorts)
 	r.Services = slices.Clone(ws.Services)
+	r.Binaries = binaries
 	r.AllowedHosts = mergeUnique(cfg.Defaults.AllowedHosts, ws.AllowedHosts)
 	r.AllowedNetworks = mergeUnique(cfg.Defaults.AllowedNetworks, ws.AllowedNetworks)
 	r.NetworkRules = resolveNetworkRules(cfg, ws, r.AllowedHosts, r.AllowedNetworks, r.DNSBlockedZones, h)

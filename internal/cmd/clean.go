@@ -31,7 +31,7 @@ var cleanCategories = []struct{ name, usage string }{
 	{cleanLogs, "delete VM, console, supervisor, up and traffic logs"},
 	{cleanLegacyHome, "delete home directories archived by earlier jailoc versions"},
 	{cleanImages, "delete images and layers no workspace uses from the VM image cache"},
-	{cleanRuntime, "delete VM runtimes and guest binaries no workspace uses"},
+	{cleanRuntime, "delete VM runtimes, guest binaries and downloaded binaries no workspace uses"},
 }
 
 // cleanOptions selects what `jailoc clean` deletes.
@@ -52,9 +52,9 @@ var cleanCmd = &cobra.Command{
 	Short: "Free disk space taken by workspace caches, logs and unused images",
 	Long: `Delete what jailoc recreates on demand: the cache disk, the Docker data disk,
 builder disks, logs, archived home directories and unused entries of the shared
-image and runtime caches. Every category is on by default; turn one off with
---<category>=false, for example --docker=false. Agent state (state.img: agent
-sessions, settings and credentials) is never deleted.
+image, runtime and downloaded binary caches. Every category is on by default;
+turn one off with --<category>=false, for example --docker=false. Agent state
+(state.img: agent sessions, settings and credentials) is never deleted.
 
 A running workspace is not cleaned: stop it with jailoc down, clean it, and start
 it again with jailoc up. A builder VM that is building is skipped.

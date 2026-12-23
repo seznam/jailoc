@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -56,14 +57,17 @@ type snapshot struct {
 	// follow a symbolic link that replaced it.
 	regular bool
 	info    fs.FileInfo
+	// binary, when not nil, is a downloaded executable that stands in for a
+	// host source (see binarySnapshots).
+	binary *config.Binary
 }
 
 // vmSnapshots returns the workspace snapshots: the Git configuration
 // (git_config, see gitConfigSnapshots), known_hosts (ssh_auth_sock) and the
 // agent configuration (import_agent_config, see agentConfigSnapshots) with
 // the files it names (see agentReferenceSnapshots) as default snapshots,
-// overridden by configured snapshots. stageSnapshots checks the
-// copies of the Git and agent configuration for secrets.
+// overridden by configured snapshots, and the workspace binaries. stageSnapshots
+// checks the copies of the Git and agent configuration for secrets.
 func vmSnapshots(ws *workspace.Resolved, shares []vm.Share) ([]snapshot, error) {
 	var defaults []snapshot
 	home, homeErr := os.UserHomeDir()
@@ -130,6 +134,7 @@ func vmSnapshots(ws *workspace.Resolved, shares []vm.Share) ([]snapshot, error) 
 		snapshots = append(snapshots, snapshot{Mount: m})
 		configured = append(configured, m.Container)
 	}
+	snapshots = append(snapshots, binarySnapshots(ws)...)
 	// A configured snapshot of a directory, such as ~/.config/git, replaces
 	// the default snapshots inside it, and binds before any explicit child
 	// override inside it.
@@ -156,6 +161,16 @@ func checkSnapshots(ws *workspace.Resolved, snapshots []snapshot, shares []vm.Sh
 		for _, s := range shares {
 			if p := s.GuestPath; p != "" && overlaps(c.Container, p) {
 				return fmt.Errorf("workspace %q: snapshot destination %q overlaps the shared path %q", ws.Name, c.Container, p)
+			}
+		}
+	}
+	for i, c := range snapshots {
+		if c.binary == nil {
+			continue
+		}
+		for j, o := range snapshots {
+			if i != j && overlaps(c.Container, o.Container) {
+				return fmt.Errorf("workspace %q: binary %q destination %q overlaps the snapshot destination %q", ws.Name, c.binary.Name, c.Container, o.Container)
 			}
 		}
 	}
@@ -227,7 +242,7 @@ const snapshotsStagingDir = "snapshots-staging"
 // generation keeps the guest from reading stale virtio-fs entries. Every
 // write goes through an os.Root that does not follow links out of the
 // directory.
-func stageSnapshots(ws *workspace.Resolved, stateDir string, snapshots []snapshot, keep string) ([]guest.Snapshot, error) {
+func stageSnapshots(ctx context.Context, ws *workspace.Resolved, stateDir string, snapshots []snapshot, keep string) ([]guest.Snapshot, error) {
 	ro, err := vm.OpenGuestReadOnly(stateDir)
 	if err != nil {
 		return nil, fmt.Errorf("workspace %q: %w", ws.Name, err)
@@ -282,15 +297,15 @@ func stageSnapshots(ws *workspace.Resolved, stateDir string, snapshots []snapsho
 			return strings.HasPrefix(c.Container, b.Target+"/")
 		}); p >= 0 {
 			rel := strings.TrimPrefix(c.Container, binds[p].Target+"/")
-			if err := stageChildSnapshot(root, staged[p], rel, c); err != nil {
-				return nil, fmt.Errorf("workspace %q: snapshot %q: %w", ws.Name, c.Host, err)
+			if err := stageChildSnapshot(ctx, root, staged[p], rel, c); err != nil {
+				return nil, fmt.Errorf("workspace %q: snapshot %q: %w", ws.Name, c.label(), err)
 			}
 			dsts = append(dsts, path.Join(staged[p], rel))
 			continue
 		}
 		dst := path.Join(genDir, strconv.Itoa(i))
-		if err := stageSnapshot(root, c, dst); err != nil {
-			return nil, fmt.Errorf("workspace %q: snapshot %q: %w", ws.Name, c.Host, err)
+		if err := stageSnapshot(ctx, root, c, dst); err != nil {
+			return nil, fmt.Errorf("workspace %q: snapshot %q: %w", ws.Name, c.label(), err)
 		}
 		staged = append(staged, dst)
 		dsts = append(dsts, dst)
@@ -307,7 +322,7 @@ func stageSnapshots(ws *workspace.Resolved, stateDir string, snapshots []snapsho
 
 // stageChildSnapshot stages c at rel inside the staged directory parentDst,
 // replacing any entry already there without following symbolic links.
-func stageChildSnapshot(root *os.Root, parentDst, rel string, c snapshot) error {
+func stageChildSnapshot(ctx context.Context, root *os.Root, parentDst, rel string, c snapshot) error {
 	sub, err := root.OpenRoot(parentDst)
 	if err != nil {
 		return err
@@ -336,12 +351,15 @@ func stageChildSnapshot(root *os.Root, parentDst, rel string, c snapshot) error 
 	if err := sub.RemoveAll(rel); err != nil {
 		return err
 	}
-	return stageSnapshot(sub, c, rel)
+	return stageSnapshot(ctx, sub, c, rel)
 }
 
-// stageSnapshot writes the generated content of c, or copies its source, to
-// dst inside root.
-func stageSnapshot(root *os.Root, c snapshot, dst string) error {
+// stageSnapshot writes the generated content of c, or copies its source, or
+// fetches its binary, to dst inside root.
+func stageSnapshot(ctx context.Context, root *os.Root, c snapshot, dst string) error {
+	if c.binary != nil {
+		return stageBinary(ctx, root, *c.binary, dst)
+	}
 	if c.regular {
 		return copyReferenced(root, c.Host, dst, c.info)
 	}

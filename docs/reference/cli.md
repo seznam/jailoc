@@ -153,7 +153,7 @@ jailoc du [workspace] [flags]
 | `logs` | `up.log`, `supervisor.log`, `broker.jsonl*`, `microvm/vm.log`, `microvm/console.log*`, also of the isolated builder | `logs` |
 | `other` | everything else, such as the boot root | `-` |
 
-Shared entries are `image cache` (`images`), `VM runtimes` (`runtime`, unpacked runtimes and guest binaries), the shared builder's `builder disk` and `logs`, and `agent profiles` (`~/.local/share/jailoc/profiles`, never cleaned).
+Shared entries are `image cache` (`images`), `VM runtimes` (`runtime`, unpacked runtimes and guest binaries), `downloaded binaries` (`runtime`, the cache of [`binaries`](configuration.md#binaries) downloads in `~/.cache/jailoc-vm/binaries/`), the shared builder's `builder disk` and `logs`, and `agent profiles` (`~/.local/share/jailoc/profiles`, never cleaned).
 
 | Flag | Short | Description |
 |------|-------|-------------|
@@ -170,6 +170,7 @@ myproject (running)      6.4 GiB    50.1 GiB
 shared                   3.2 GiB    3.2 GiB
   image cache            2.9 GiB    2.9 GiB   images
   VM runtimes            310 MiB    310 MiB   runtime
+  downloaded binaries    24 MiB     24 MiB    runtime
 total                    9.6 GiB    53.3 GiB
 
 Inside myproject:
@@ -208,7 +209,7 @@ jailoc clean [workspace] [flags]
 | `--logs` | | Delete the VM, supervisor, console, network broker and start logs. Default `true`. |
 | `--legacy-home` | | Delete the archived home directories, `legacy-home/` and `legacy-home-<n>/`. Default `true`. |
 | `--images` | | Delete images and layers of the VM image cache that no workspace, builder or the `[vm]` runtime settings reference and that are older than one hour. Default `true`; only without a workspace argument: `--images` with one fails. |
-| `--runtime` | | Delete unpacked VM runtimes and guest binaries that no workspace or builder references and that are older than one hour. Skipped with a warning while a VM is starting. Default `true`; only without a workspace argument: `--runtime` with one fails. |
+| `--runtime` | | Delete unpacked VM runtimes and guest binaries that no workspace or builder references and that are older than one hour, and cached [`binaries`](configuration.md#binaries) downloads whose digest no `binaries` entry in `[defaults]` or any workspace names and that are older than one hour. The runtime part is skipped with a warning while a VM is starting. Default `true`; only without a workspace argument: `--runtime` with one fails. |
 | `--orphans` | | Delete the whole VM state of workspaces that are not in the configuration, agent state included. A state directory that is a symbolic link is kept with a warning. Default `false`. |
 | `--yes` | `-y` | Don't ask for confirmation. |
 
@@ -253,6 +254,7 @@ jailoc reload [workspace] [flags]
 - GPG agent: `gpg_agent`, with the socket looked up again with `gpgconf` and the public keys imported again
 - `ca_bundle`, for the VM's trust store. A change that affects the image's trust (a changed bundle, or `ca_bundle = false`) is listed as needing `jailoc restart`; reload doesn't rebuild the image or interrupt sessions. See [Image builds with a CA bundle](configuration.md#image-builds-with-a-ca-bundle).
 - `snapshots`, including the Git configuration and `known_hosts`: every reload copies the sources again, adds new entries and removes dropped ones
+- `binaries`: every reload installs the entries again, from the host cache when its content verifies and by download otherwise, adds new entries, replaces changed ones and removes dropped ones. A failed download or verification fails the reload
 - `env`, `env_file` and secrets
 - `timezone`, or the host's current zone when it is unset
 - `tmp_ttl`

@@ -140,7 +140,7 @@ func runUpVM(ctx context.Context, cfg *config.Config, ws *workspace.Resolved) (e
 	warnDanglingShareLinks(ws, shares, snapshots)
 	// Before the image build, so a secret in the copied configuration fails
 	// the start early.
-	binds, err := stageSnapshots(ws, stateDir, snapshots, "")
+	binds, err := stageSnapshots(ctx, ws, stateDir, snapshots, "")
 	if err != nil {
 		return err
 	}

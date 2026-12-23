@@ -520,6 +520,9 @@ type Defaults struct {
 	ProtectGit            *bool      `toml:"protect_git,omitempty"`
 	Ports                 []Port     `toml:"ports,omitempty"`
 	HostPorts             []HostPort `toml:"host_ports,omitempty"`
+	// Binaries are https downloads installed into /usr/local/bin of the guest.
+	// A workspace list merges over the defaults list by binary name.
+	Binaries []Binary `toml:"binaries,omitempty"`
 }
 
 type Workspace struct {
@@ -570,6 +573,9 @@ type Workspace struct {
 	ProtectGit            *bool      `toml:"protect_git,omitempty"`
 	Ports                 []Port     `toml:"ports,omitempty"`
 	HostPorts             []HostPort `toml:"host_ports,omitempty"`
+	// Binaries are https downloads installed into /usr/local/bin of the guest.
+	// A workspace list merges over the defaults list by binary name.
+	Binaries []Binary `toml:"binaries,omitempty"`
 	// Proxy maps a proxy route name to the guest port (and optional auth)
 	// it serves, reachable at https://<name>.<workspace>.jailoc.local.
 	Proxy *ProxyTable `toml:"proxy,omitempty"`
@@ -1507,6 +1513,9 @@ func validate(cfg *Config, extraCfgPaths ...string) error {
 	if err := validateHostPorts(cfg.Defaults.HostPorts); err != nil {
 		return fmt.Errorf("defaults: %w", err)
 	}
+	if _, err := validateBinaries(cfg.Defaults.Binaries, false); err != nil {
+		return fmt.Errorf("defaults: %w", err)
+	}
 
 	if cfg.Defaults.CPU != nil && (*cfg.Defaults.CPU <= 0 || math.IsNaN(*cfg.Defaults.CPU) || math.IsInf(*cfg.Defaults.CPU, 0)) {
 		return fmt.Errorf("defaults: cpu must be a finite number greater than 0")
@@ -1718,6 +1727,9 @@ func validate(cfg *Config, extraCfgPaths ...string) error {
 			return fmt.Errorf("workspace %q: %w", name, err)
 		}
 		if err := validateServices(ws.Services); err != nil {
+			return fmt.Errorf("workspace %q: %w", name, err)
+		}
+		if _, err := validateBinaries(ws.Binaries, true); err != nil {
 			return fmt.Errorf("workspace %q: %w", name, err)
 		}
 		if err := validateProxy(cfg, name, ws); err != nil {

@@ -148,7 +148,7 @@ func stageWorkspaceSnapshots(t *testing.T, ws *workspace.Resolved) error {
 	if err != nil {
 		t.Fatalf("vmSnapshots: %v", err)
 	}
-	_, err = stageSnapshots(ws, t.TempDir(), snapshots, "")
+	_, err = stageSnapshots(t.Context(), ws, t.TempDir(), snapshots, "")
 	return err
 }
 
@@ -285,7 +285,7 @@ func TestStageSnapshotsChecksStagedCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
-	_, err = stageSnapshots(ws, state, snapshots, "")
+	_, err = stageSnapshots(t.Context(), ws, state, snapshots, "")
 	if err == nil {
 		t.Fatal("stageSnapshots: no error, want the secret written after vmSnapshots to block the start")
 	}
@@ -306,7 +306,7 @@ func TestStageSnapshotsChecksStagedCopy(t *testing.T) {
 	if err := os.WriteFile(file, []byte("# rules\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	binds, err := stageSnapshots(ws, state, snapshots, "")
+	binds, err := stageSnapshots(t.Context(), ws, state, snapshots, "")
 	if err != nil {
 		t.Fatalf("stageSnapshots: %v", err)
 	}

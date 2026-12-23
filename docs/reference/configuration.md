@@ -192,6 +192,7 @@ Defaults applied to all workspaces. A workspace can override or extend them; see
 | `env_file` | string[] | `[]` | `.env` files loaded for all workspaces. Each file must exist at config load time. |
 | `mounts` | string[] | `[]` | Additional directory shares, `host:container[:mode]`. See [`mounts`](#mounts). |
 | `snapshots` | string[] | `[]` | Read-only snapshots of host files or directories. See [`snapshots`](#snapshots). |
+| `binaries` | table[] | `[]` | Pinned executables downloaded over HTTPS and installed in `/usr/local/bin`. See [`binaries`](#binaries). |
 | `secrets` | table | `{}` | Secrets for all workspaces. See [`secrets`](#secrets). |
 
 ### Network and port fields
@@ -822,6 +823,7 @@ Fields with the same meaning as in [`[defaults]`](#defaults); the workspace valu
 |-------|------|---------|-------------|
 | `mounts` | string[] | `[]` | Directory shares for this workspace, merged with `[defaults].mounts`. |
 | `snapshots` | string[] | `[]` | Read-only snapshots, merged with `[defaults].snapshots`. |
+| `binaries` | table[] | `[]` | Pinned executables, merged by name with `[defaults].binaries`. |
 | `allowed_hosts` | string[] | `[]` | Merged with `[defaults].allowed_hosts`. |
 | `allowed_networks` | string[] | `[]` | Merged with `[defaults].allowed_networks`. |
 | `ports` | (int \| string)[] | `[]` | Merged with `[defaults].ports`. |
@@ -1134,6 +1136,47 @@ Format: `host:container`, optionally `:ro`; `:rw` is rejected because snapshots 
 - jailoc copies the sources when the VM starts and again on every `jailoc reload`, which also applies added and removed entries.
 - At `jailoc up` and `jailoc reload`, the destination must not equal, contain or lie inside a shared path (workspace `paths`, `mounts` destinations, the persistent home directories), and the source must exist.
 - A symlink given as the source root is resolved; symlinks inside a copied directory are copied unchanged.
+
+### `binaries`
+
+Array of tables in `[defaults]` and `[workspaces.<name>]`, written inline (`binaries = [{ url = "...", hash = "..." }]`) or as `[[defaults.binaries]]` and `[[workspaces.<name>.binaries]]`. Each entry installs one executable at `/usr/local/bin/<name>` in the guest.
+
+| Key | Type | Required | Description |
+|-----|------|----------|-------------|
+| `url` | string | yes | `https` download URL with a host, no user info, no whitespace or control characters. An empty `url` with a `name` removes an inherited entry (workspace only). |
+| `hash` | string | yes | `sha256:` followed by 64 hex digits: the digest of the file the URL serves, before any extraction. |
+| `name` | string | no | File name under `/usr/local/bin`. Default: the basename of `extract`, else of the URL path. |
+| `extract` | string | no | Path of one regular file inside a `tar.gz` or `zip` download, clean, relative and slash-separated (no `.`, `..` or absolute path). Unset installs the download as is. |
+
+**Name.** A single file name of letters, digits, `.`, `_`, `+` and `-`, starting with a letter, digit or `_`, at most 255 characters. `xdg-open` is reserved by jailoc and rejected. A URL whose path names no file (ends in `/`) needs an explicit `name` only when `extract` is unset; with `extract`, the name defaults to its basename.
+
+**Download.**
+
+- jailoc downloads on the host with its own HTTPS client. The VM's network rules and DNS filtering don't apply, and the download doesn't depend on `allowed_hosts` or the guest network.
+- Redirects must stay on HTTPS (fewer than 10 redirects), the response must be `200`, and `Content-Encoding` isn't undone: the digest covers the bytes as served. The timeout is 2 minutes.
+- The download is limited to 512 MiB. A digest mismatch rejects the download; jailoc never publishes data that doesn't match the hash to the cache.
+- jailoc doesn't detect the architecture; the URL must serve a build for the guest.
+
+**Extraction.** Without `extract`, the download is installed as is, even when it is an archive. With `extract`, the format (`tar.gz` or `zip`) is detected from the content, not the file name, and exactly one entry must match the path and be a regular file. `extract` is the exact entry path as stored in the archive: jailoc doesn't add or strip a `./` prefix. Nothing else is unpacked, and a link, directory or ambiguous match is an error. The installed file is limited to 512 MiB; a `tar.gz` is decompressed for at most 1 GiB while it is searched, and a `zip` may hold at most 100,000 entries and is read for at most 16 MiB of metadata in total.
+
+**Installation.**
+
+- The file is installed read-only (`0555`) and bound read-only like a [snapshot](#snapshots), so guest root can't change it.
+- `jailoc up`, `jailoc reload` and `jailoc restart` install the entries again; `jailoc reload` also adds, replaces and removes them in a running VM. A failed download or verification fails the command.
+- The destination `/usr/local/bin/<name>` must not overlap another snapshot or a shared path.
+- The binding hides a file of the same name in the image's `/usr/local/bin`, and a regular image tool of that name later on `PATH` (for example in `/usr/bin`) is shadowed. Pick a `name` that doesn't clash with a tool you still need.
+
+**Cache.** Verified downloads are stored as `~/.cache/jailoc-vm/binaries/sha256/<hex>`, one file per digest, shared by all workspaces. A cached file is hashed again on every use and used without network access when it matches; a missing or corrupt file is downloaded again. `jailoc du` lists the cache as the shared entry `downloaded binaries`. The global [`jailoc clean --runtime`](cli.md#jailoc-clean) deletes only cached files whose digest no `binaries` entry in `[defaults]` or in any workspace names and that are older than one hour; other names, links and directories stay.
+
+**Validation.**
+
+- A missing or malformed `hash`, and a `url` that isn't `https`, fail config loading.
+- Entries in one section with the same resolved name are rejected, in `[defaults]` and in each workspace separately.
+- A removal takes `name` only, without `hash` or `extract` (the `hash` is not needed), and is rejected in `[defaults]`.
+- Merging is by name; see [Merge Semantics](#merge-semantics).
+
+!!! warning
+    A binary runs in the guest as the agent's code, and jailoc fetches it from the host. The hash pins the content, not the publisher: take it from a source you trust. See [Security boundaries](../explanation/security-boundaries.md#channels-across-the-boundaries).
 
 ### `git_config`
 
@@ -1774,6 +1817,8 @@ See the [secrets how-to](../how-to/secrets.md).
 - The OmO plugin (`oh-my-openagent`) of `opencode1` writes its configuration, state and lock files to `~/.omo`, which is a persistent home directory of the workspace. To share the host's `~/.omo` instead, mount it: `[defaults.agents.opencode1] mounts = ["~/.omo:/home/agent/.omo:rw"]`.
 
 **`snapshots`**: merges `[defaults].snapshots` and workspace `snapshots` keyed by destination. `git_config`, `import_agent_config` and `ssh_auth_sock` add lowest-priority snapshots (the [Git configuration files](#git_config), the [agent configuration](#import_agent_config), `/home/agent/.ssh/known_hosts`), which a `snapshots` entry for the same destination replaces or, with an empty host, removes.
+
+**`binaries`**: merges `[defaults].binaries` and workspace `binaries` by resolved name. A workspace entry replaces the default entry with the same name in place, a removal (`{ url = "", name = "tool" }`) drops it, and other workspace entries follow the defaults.
 
 **`ports` and `host_ports`**: `ports` merges by host port; the workspace entry wins. `host_ports` merges by guest port; the workspace entry wins.
 
