@@ -252,6 +252,45 @@ func TestAgentReferenceSnapshots(t *testing.T) {
 	}
 }
 
+// TestVibeHooksMalformedNoDisclosure checks that the warning about an
+// unparsable hooks.toml does not repeat anything the parser saw.
+func TestVibeHooksMalformedNoDisclosure(t *testing.T) {
+	t.Parallel()
+	const canary = "SYNTHETIC-CANARY-7f3a"
+	tests := []struct {
+		name string
+		toml string
+	}{
+		{"unterminated string", "[[hooks]]\ncommand = \"" + canary + "\n"},
+		{"bad key", "[[hooks]]\n" + canary + " = = 1\n"},
+		{"wrong type", "[[hooks]]\ncommand = [\"" + canary + "\"]\n"},
+		{"bad table", "[[hooks]\ncommand = \"" + canary + "\"\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			writeHome(t, home, map[string]string{".vibe/hooks.toml": tt.toml})
+			h, ok := agent.Lookup("vibe")
+			if !ok {
+				t.Fatal("unknown agent vibe")
+			}
+			var warnings []string
+			agentReferenceSnapshots(h, home, nil, nil, map[string]bool{}, func(format string, args ...any) {
+				warnings = append(warnings, fmt.Sprintf(format, args...))
+			})
+			if !slices.ContainsFunc(warnings, func(s string) bool { return strings.Contains(s, "cannot read ~/.vibe/hooks.toml") }) {
+				t.Fatalf("warnings = %q, want one about the unreadable hooks.toml", warnings)
+			}
+			for _, w := range warnings {
+				if strings.Contains(w, canary) || strings.Contains(w, "last key") {
+					t.Errorf("warning %q discloses parser content", w)
+				}
+			}
+		})
+	}
+}
+
 func mergeFiles(maps ...map[string]string) map[string]string {
 	out := map[string]string{}
 	for _, m := range maps {

@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -694,8 +695,10 @@ func vibeHookCommands(data []byte) ([]hookCommand, error) {
 			Command string `toml:"command"`
 		} `toml:"hooks"`
 	}
+	// The parser's error quotes the file's keys and values, which can be
+	// credentials, so it is not returned.
 	if _, err := toml.Decode(string(data), &file); err != nil {
-		return nil, err
+		return nil, errors.New("invalid TOML")
 	}
 	out := make([]hookCommand, 0, len(file.Hooks))
 	for _, h := range file.Hooks {
