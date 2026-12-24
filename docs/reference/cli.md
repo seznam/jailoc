@@ -124,8 +124,13 @@ jailoc down [workspace] [flags]
 - Any cached `from_command` secrets in the system keychain. The command fails if an entry can't be deleted; the next purge retries it.
 - The workspace's [inspection CA](../explanation/network-isolation.md#the-inspection-ca). The next start creates a new one.
 - With `isolated_build`, the workspace's builder VM and build cache.
+- The files jailoc generated for the workspace: `~/.cache/jailoc/<workspace>/` (the generated TUI configuration and plugin) and `workspaces/<workspace>/` next to the active [configuration file](configuration.md#file-location) (for example the copied `ca_bundle`). The next start creates them again.
 
-**`--purge` keeps** named agent [profiles](configuration.md#agent-profiles).
+**`--purge` keeps**
+
+- Named agent [profiles](configuration.md#agent-profiles).
+- The workspace's entry in the configuration file.
+- The `<workspace>.secret-cache.lock` and `<workspace>.secret-cache.gen` files next to the VM state in `~/.cache/jailoc-vm/workspaces/`. The generation file stops a command that started before the purge from filling the secret cache again, so deleting it would reopen that race.
 
 ---
 

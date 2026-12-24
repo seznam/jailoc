@@ -12,7 +12,7 @@ Every `config.toml` field with its type, default, validation rule and merge beha
 
 - `~` is expanded and relative paths are resolved against the current directory.
 - The default file is auto-created with defaults on first run. A file set with `--config` or `JAILOC_CONFIG` must exist.
-- Per-workspace files, such as the CA bundle copied by [`ca_bundle`](#ca_bundle), live in `workspaces/<name>/` next to the configuration file.
+- Per-workspace files, such as the CA bundle copied by [`ca_bundle`](#ca_bundle), live in `workspaces/<name>/` next to the configuration file. `jailoc down --purge` deletes that directory.
 - VM state under `~/.cache/jailoc-vm/` is keyed by workspace name only and is shared by all configuration files: workspaces with the same name in two files control the same VM.
 - All fields are optional unless noted.
 - jailoc ignores settings it does not know and prints a warning naming each of them. For a config-load error naming a rejected setting, see [Upgrade an existing installation](../how-to/migrate-from-v1.md#recognize-a-v1-configuration).
