@@ -28,8 +28,8 @@ require (
 	github.com/vishvananda/netlink v1.3.1
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
-	golang.org/x/crypto v0.61.0
-	golang.org/x/net v0.64.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 	gvisor.dev/gvisor v0.0.0-20260413194555-9680d69bf798
