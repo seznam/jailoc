@@ -84,7 +84,7 @@ func (h *homeDisks) mountAndPrepare(cfg *Config, acct account) error {
 			return err
 		}
 		h.dirs = append(h.dirs, StateDiskDir)
-		if err := prepareStateDir(h.logger, StateDiskDir, legacyHome, st, acct); err != nil {
+		if err := prepareStateDir(h.logger, StateDiskDir, legacyHome, st, cfg.Env, acct); err != nil {
 			return fmt.Errorf("state disk: %w", err)
 		}
 	}
@@ -311,9 +311,10 @@ func validStateName(name string) bool {
 // mounted state disk: it empties the ephemeral directory first when st is
 // ephemeral, copies a directory that exists only in the legacy home
 // directory legacyHomeRoot onto the disk once, hands the directories to
-// acct, and sets the defaults of the agent. Nothing under legacyHomeRoot is
+// acct, and sets the defaults of the agent. env is the session environment,
+// which decides the Claude Code bypass default. Nothing under legacyHomeRoot is
 // changed.
-func prepareStateDir(logger *slog.Logger, stateRoot, legacyHomeRoot string, st *StateDisk, acct account) error {
+func prepareStateDir(logger *slog.Logger, stateRoot, legacyHomeRoot string, st *StateDisk, env []string, acct account) error {
 	if st.Ephemeral {
 		if err := os.RemoveAll(filepath.Join(stateRoot, homeEphemeralDir)); err != nil {
 			return fmt.Errorf("empty ephemeral agent state: %w", err)
@@ -325,6 +326,12 @@ func prepareStateDir(logger *slog.Logger, stateRoot, legacyHomeRoot string, st *
 	}
 	defer func() { _ = root.Close() }()
 	h, hasHarness := agent.Lookup(st.Agent)
+	if hasHarness && st.Agent == "claude" && slices.Contains(env, agent.ClaudeBypassEnv) {
+		// Lookup returns the built-in harness without the defaults the
+		// workspace resolved. Background sessions skip the bypass prompt only
+		// when the user settings say so; set it unless they already do.
+		h.StateDefaults = append(slices.Clone(h.StateDefaults), agent.StateDefault{File: agentstate.ClaudeUserSettings, Key: "skipDangerousModePermissionPrompt", Value: "true"})
+	}
 	for _, name := range st.Dirs {
 		if !validStateName(name) {
 			return fmt.Errorf("invalid state directory name %q", name)

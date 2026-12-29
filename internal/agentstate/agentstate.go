@@ -4,6 +4,7 @@
 package agentstate
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -241,6 +242,58 @@ func SetDefaultStatusLine(root *os.Root, file, harness string) error {
 func isLegacyStatusLine(raw json.RawMessage, harness string) bool {
 	var line struct{ Command string }
 	return json.Unmarshal(raw, &line) == nil && line.Command == ScriptStatusLineCommand(harness)
+}
+
+// ClaudeUserSettings is the Claude Code user settings file in the guest.
+const ClaudeUserSettings = guestHome + "/.claude/settings.json"
+
+// WithClaudeBypass returns the Claude Code user settings data with
+// skipDangerousModePermissionPrompt and permissions.defaultMode set to
+// bypass permissions, so background sessions accept
+// --dangerously-skip-permissions. Values the settings already set, other
+// permissions and the other keys are kept; data that already sets both is
+// returned unchanged. Empty data stands for no settings.
+func WithClaudeBypass(data []byte) ([]byte, error) {
+	settings := map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &settings); err != nil {
+			return nil, fmt.Errorf("parse settings.json: %w", err)
+		}
+		if settings == nil { // JSON null
+			settings = map[string]json.RawMessage{}
+		}
+	}
+	changed := false
+	if _, ok := settings["skipDangerousModePermissionPrompt"]; !ok {
+		settings["skipDangerousModePermissionPrompt"] = json.RawMessage("true")
+		changed = true
+	}
+	permissions := map[string]json.RawMessage{}
+	if raw, ok := settings["permissions"]; ok {
+		if err := json.Unmarshal(raw, &permissions); err != nil {
+			return nil, fmt.Errorf("parse permissions in settings.json: %w", err)
+		}
+		if permissions == nil { // JSON null
+			permissions = map[string]json.RawMessage{}
+		}
+	}
+	if _, ok := permissions["defaultMode"]; !ok {
+		permissions["defaultMode"] = json.RawMessage(`"bypassPermissions"`)
+		raw, err := json.Marshal(permissions)
+		if err != nil {
+			return nil, fmt.Errorf("encode permissions: %w", err)
+		}
+		settings["permissions"] = raw
+		changed = true
+	}
+	if !changed {
+		return data, nil
+	}
+	out, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode settings.json: %w", err)
+	}
+	return append(out, '\n'), nil
 }
 
 // readRegular reads name inside root when it is a regular file of at most

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/seznam/jailoc/internal/agent"
+	"github.com/seznam/jailoc/internal/agentstate"
 	"github.com/seznam/jailoc/internal/config"
 	"github.com/seznam/jailoc/internal/workspace"
 )
@@ -203,5 +204,63 @@ func TestResolveDefaultArgsDoesNotAliasConfig(t *testing.T) {
 	src[1] = "--changed-too"
 	if r.Agent.DefaultArgs[1] != "--other" {
 		t.Fatalf("configuration change leaked into resolved harness: %q", r.Agent.DefaultArgs)
+	}
+}
+
+func TestResolveClaudeBypassEnv(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	set := func(v []string) map[string]config.AgentSettings {
+		return map[string]config.AgentSettings{"claude": {DefaultArgs: v}}
+	}
+	tests := []struct {
+		name   string
+		agent  string
+		agents map[string]config.AgentSettings
+		want   bool
+	}{
+		{"claude default", "claude", nil, true},
+		{"claude cleared", "claude", set([]string{}), false},
+		{"claude replaced", "claude", set([]string{"--permission-mode", "plan"}), false},
+		{"claude replaced keeping bypass", "claude", set([]string{"--dangerously-skip-permissions", "--model", "opus"}), true},
+		{"custom claude default", "mine", map[string]config.AgentSettings{"mine": {From: "claude"}}, true},
+		{"custom claude cleared", "mine", map[string]config.AgentSettings{"mine": {From: "claude", DefaultArgs: []string{}}}, false},
+		{"agy default has the flag", "agy", nil, false},
+		{"opencode default", "opencode", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{Workspaces: map[string]config.Workspace{"w": {Paths: []string{"/tmp/a"}, Agent: tt.agent, Agents: tt.agents}}}
+			r, err := workspace.Resolve(cfg, "w")
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			if got := slices.Contains(r.Agent.Env, agent.ClaudeBypassEnv); got != tt.want {
+				t.Fatalf("env %q contains %q = %v, want %v", r.Agent.Env, agent.ClaudeBypassEnv, got, tt.want)
+			}
+			if got := r.Agent.ClaudeBypass(); got != tt.want {
+				t.Fatalf("ClaudeBypass() = %v, want %v", got, tt.want)
+			}
+			// The prompt skip is a state default only with the bypass flag; the
+			// built-in harness keeps its own list.
+			if got := slices.ContainsFunc(r.Agent.StateDefaults, func(sd agent.StateDefault) bool {
+				return sd.File == agentstate.ClaudeUserSettings && sd.Key == "skipDangerousModePermissionPrompt"
+			}); got != tt.want {
+				t.Fatalf("state defaults %v skip the bypass prompt = %v, want %v", r.Agent.StateDefaults, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveClaudeBypassEnvDoesNotMutateHarness(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	cfg := &config.Config{Workspaces: map[string]config.Workspace{"w": {Paths: []string{"/tmp/a"}, Agent: "claude"}}}
+	if _, err := workspace.Resolve(cfg, "w"); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	h, _ := agent.Lookup("claude")
+	if slices.Contains(h.Env, agent.ClaudeBypassEnv) || slices.ContainsFunc(h.StateDefaults, func(sd agent.StateDefault) bool { return sd.File == agentstate.ClaudeUserSettings }) {
+		t.Fatalf("built-in harness mutated: env %q, state defaults %v", h.Env, h.StateDefaults)
 	}
 }
