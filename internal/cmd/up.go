@@ -238,7 +238,7 @@ func writeAgentFiles(ws *workspace.Resolved, cacheDir string) error {
 	case agent.PiExtension:
 		return writeTUIPlugin(cacheDir, map[string][]byte{"pi.js": embed.PiExtensionJS()})
 	case agent.ClaudeStatusLine:
-		settings, err := statusLineSettings("claude")
+		settings, err := statusLineSettings("claude", h.ClaudeBypass())
 		if err != nil {
 			return err
 		}
@@ -261,9 +261,16 @@ func statusLine(harness string) map[string]string {
 }
 
 // statusLineSettings returns the settings file of harness that sets the
-// jailoc status line.
-func statusLineSettings(harness string) ([]byte, error) {
-	data, err := json.Marshal(map[string]any{"statusLine": statusLine(harness)})
+// jailoc status line and, with bypass, the Claude Code default permission
+// mode. Claude Code ranks --settings above the user settings, so the mode
+// wins over a defaultMode the user set, as --dangerously-skip-permissions
+// itself does.
+func statusLineSettings(harness string, bypass bool) ([]byte, error) {
+	settings := map[string]any{"statusLine": statusLine(harness)}
+	if bypass {
+		settings["permissions"] = map[string]string{"defaultMode": "bypassPermissions"}
+	}
+	data, err := json.Marshal(settings)
 	if err != nil {
 		return nil, fmt.Errorf("encode %s settings: %w", harness, err)
 	}

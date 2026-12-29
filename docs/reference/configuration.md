@@ -905,7 +905,7 @@ Each workspace runs one coding agent. By default, sessions start it in unattende
 |---------|-----------|
 | `opencode2` | `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1`, `OPENCODE_CLI_CONFIG_CONTENT` |
 | `opencode1` | `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1`, `OPENCODE_TUI_CONFIG` |
-| `claude` | `CLAUDE_CONFIG_DIR=/home/agent/.claude`, `CLAUDE_CODE_SANDBOXED=1`, `DISABLE_AUTOUPDATER=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` |
+| `claude` | `CLAUDE_CONFIG_DIR=/home/agent/.claude`, `CLAUDE_CODE_SANDBOXED=1`, `DISABLE_AUTOUPDATER=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` |
 | `copilot` | `COPILOT_AUTO_UPDATE=false` |
 | `omo` | `PI_OFFLINE=1`, `OMO_DISABLE_TELEMETRY=1`, `OMO_RUNTIME=node` |
 | `pi` | `PI_OFFLINE=1` |
@@ -939,7 +939,12 @@ The update, model catalog and telemetry switches keep each agent within its [`ag
 - Every agent except `vibe` and `freehand` shows the workspace name. `OPENCODE_TUI_CONFIG`, `OPENCODE_CLI_CONFIG_CONTENT`, `--settings` and `--extension` load the jailoc indicator. See [Workspace indicator](../how-to/tui-plugin.md).
 - For `copilot` and `agy`, jailoc adds a `statusLine` to `~/.copilot/settings.json` and `~/.gemini/antigravity-cli/settings.json` when it sets none. For `copilot` it also sets `storeTokenPlaintext = true` in `~/.copilot/settings.json` when unset, so Copilot stores logins without a system keyring. For `freehand` it sets the same key in `~/.freehand/copilot-sdk/settings.json` for its GitHub Copilot login.
 - For `vibe`, `--trust` loads the project's `.vibe` configuration without the trusted-folder prompt, for that session only.
-- For `claude`, jailoc sets `bypassPermissionsModeAccepted = true` in `~/.claude/.claude.json` on every VM start when the file does not set it, and `CLAUDE_CODE_SANDBOXED=1` makes Claude Code trust the working directory without its trust prompt. Background sessions (`claude --bg`, which switching sessions in Claude Code uses) start only after both, and would otherwise ask to run `claude --dangerously-skip-permissions` interactively once.
+- For `claude`, `CLAUDE_CODE_SANDBOXED=1` skips the working directory trust prompt. For older versions, jailoc sets `bypassPermissionsModeAccepted = true` in `~/.claude/.claude.json` if absent.
+- When Claude's `default_args` include `--dangerously-skip-permissions`, jailoc sets `permissions.defaultMode` to `bypassPermissions` in the launch `--settings` file. This takes precedence over the user default. For background sessions, jailoc adds `skipDangerousModePermissionPrompt: true` if absent in the VM's `~/.claude/settings.json`. For the default import, jailoc fills in both missing values in the read-only copy. Explicit snapshots and user mounts are left as supplied.
+- Set `default_args = []` to omit the bypass flag, the launch default and `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`. This stops jailoc from adding the prompt setting but does not remove a value already saved in the VM.
+
+!!! warning
+    In bypass mode, `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` removes the confirmation for dangerous `rm` commands. Deletions in shared paths reach the host immediately. Claude in Chrome actions in connected browsers can also skip automatic checks, prompts and the extension's site permissions.
 
 **Installation**
 

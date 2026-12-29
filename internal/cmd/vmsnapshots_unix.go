@@ -60,6 +60,9 @@ type snapshot struct {
 	// binary, when not nil, is a downloaded executable that stands in for a
 	// host source (see binarySnapshots).
 	binary *config.Binary
+	// patch, when not nil, rewrites the staged copy of the host file before
+	// it is checked for secrets (see withClaudeBypass).
+	patch func([]byte) ([]byte, error)
 }
 
 // vmSnapshots returns the workspace snapshots: the Git configuration
@@ -144,6 +147,7 @@ func vmSnapshots(ws *workspace.Resolved, shares []vm.Share) ([]snapshot, error) 
 			return strings.HasPrefix(s.Container, c+"/")
 		})
 	})
+	withClaudeBypass(ws, snapshots)
 	slices.SortStableFunc(snapshots, func(a, b snapshot) int {
 		return cmp.Compare(strings.Count(a.Container, "/"), strings.Count(b.Container, "/"))
 	})
@@ -370,8 +374,19 @@ func stageSnapshot(ctx context.Context, root *os.Root, c snapshot, dst string) e
 		if c.scan != noSecretScan {
 			limit = maxScanSize + 1
 		}
-		return copyTree(root, c.Host, dst, c.include, c.exclude, c.extra, limit)
+		if err := copyTree(root, c.Host, dst, c.include, c.exclude, c.extra, limit); err != nil {
+			return err
+		}
+		if c.patch != nil {
+			return patchStaged(root, c, dst)
+		}
+		return nil
 	}
+	return writeStaged(root, dst, c.data)
+}
+
+// writeStaged writes data to the new file dst inside root.
+func writeStaged(root *os.Root, dst string, data []byte) error {
 	// The agent must read the file in the guest, where its owner may show as
 	// root. The snapshot directories, created 0700, keep it from other host
 	// users.
@@ -379,7 +394,7 @@ func stageSnapshot(ctx context.Context, root *os.Root, c snapshot, dst string) e
 	if err != nil {
 		return fmt.Errorf("create staged file: %w", err)
 	}
-	if _, err := out.Write(c.data); err != nil {
+	if _, err := out.Write(data); err != nil {
 		_ = out.Close()
 		return fmt.Errorf("write staged file: %w", err)
 	}

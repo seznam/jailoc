@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/seznam/jailoc/internal/agent"
+	"github.com/seznam/jailoc/internal/agentstate"
 	"github.com/seznam/jailoc/internal/config"
 )
 
@@ -358,6 +359,12 @@ func resolveAgent(cfg *config.Config, ws config.Workspace) (agent.Harness, confi
 	h.Version = cmp.Or(settings.Version, h.Version)
 	if settings.DefaultArgs != nil {
 		h.DefaultArgs = slices.Clone(settings.DefaultArgs)
+	}
+	if h.ClaudeBypass() {
+		h.Env = append(slices.Clone(h.Env), agent.ClaudeBypassEnv)
+		// Background sessions skip the bypass prompt only when the user
+		// settings say so; set it unless they already do.
+		h.StateDefaults = append(slices.Clone(h.StateDefaults), agent.StateDefault{File: agentstate.ClaudeUserSettings, Key: "skipDangerousModePermissionPrompt", Value: "true"})
 	}
 	h, err := h.WithImportConfig(settings.ImportConfig, settings.ImportConfigExtra)
 	if err != nil {

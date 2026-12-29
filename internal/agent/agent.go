@@ -510,7 +510,7 @@ var harnesses = []Harness{
 		Title:       "Claude Code",
 		Binary:      "claude",
 		Package:     "@anthropic-ai/claude-code",
-		Version:     "2.1.318",
+		Version:     "2.1.352",
 		Continue:    "--continue",
 		Resume:      "--resume",
 		DefaultArgs: []string{"--dangerously-skip-permissions"},
@@ -783,4 +783,17 @@ func (h Harness) Command(args []string, id string, cont bool) []string {
 		cmd = append(cmd, h.Continue)
 	}
 	return append(cmd, args...)
+}
+
+// claudeBypassFlag is the Claude Code flag that skips permission prompts.
+const claudeBypassFlag = "--dangerously-skip-permissions"
+
+// ClaudeBypassEnv is set in the VM for a Claude Code session that starts with
+// claudeBypassFlag.
+const ClaudeBypassEnv = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1"
+
+// ClaudeBypass reports whether h is Claude Code (built-in or derived) and its
+// DefaultArgs, after any default_args setting, include the bypass flag.
+func (h Harness) ClaudeBypass() bool {
+	return h.Builtin == "claude" && slices.Contains(h.DefaultArgs, claudeBypassFlag)
 }

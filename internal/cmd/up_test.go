@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/seznam/jailoc/internal/agent"
@@ -398,6 +399,20 @@ func TestWriteAgentFilesOpenCode2(t *testing.T) {
 	}
 }
 
+func TestWriteAgentFilesClaudeOptOut(t *testing.T) {
+	t.Parallel()
+	h, _ := agent.Lookup("claude")
+	h.DefaultArgs = nil
+	dir := t.TempDir()
+	if err := writeAgentFiles(&workspace.Resolved{Agent: h}, dir); err != nil {
+		t.Fatalf("writeAgentFiles() error = %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "tui-plugin", "claude-settings.json")) //nolint:gosec // G304: test file
+	if err != nil || strings.Contains(string(got), "permissions") {
+		t.Fatalf("claude-settings.json = %q, %v; want the status line only", got, err)
+	}
+}
+
 func TestWriteAgentFilesIndicators(t *testing.T) {
 	t.Parallel()
 
@@ -412,7 +427,7 @@ func TestWriteAgentFilesIndicators(t *testing.T) {
 		{"vibe", nil},
 		{"claude", map[string][]byte{
 			"statusline.mjs":       embed.StatusLineJS(),
-			"claude-settings.json": []byte(`{"statusLine":{"command":"node /etc/jailoc-tui-plugin/statusline.mjs claude","type":"command"}}`),
+			"claude-settings.json": []byte(`{"permissions":{"defaultMode":"bypassPermissions"},"statusLine":{"command":"node /etc/jailoc-tui-plugin/statusline.mjs claude","type":"command"}}`),
 		}},
 	}
 	for _, tt := range tests {

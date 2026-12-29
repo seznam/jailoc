@@ -264,3 +264,66 @@ func TestAddStatusLine(t *testing.T) {
 		}
 	})
 }
+
+func TestWithClaudeBypass(t *testing.T) {
+	t.Parallel()
+	const bypass = `{"permissions":{"defaultMode":"bypassPermissions"},"skipDangerousModePermissionPrompt":true}`
+	tests := map[string]struct {
+		in      string
+		want    string // compared as JSON; "=" keeps the input byte for byte
+		wantErr bool
+	}{
+		"missing file":        {want: bypass},
+		"blank file":          {in: " \n", want: bypass},
+		"null":                {in: `null`, want: bypass},
+		"other keys":          {in: `{"model":"opus"}`, want: `{"model":"opus","permissions":{"defaultMode":"bypassPermissions"},"skipDangerousModePermissionPrompt":true}`},
+		"other permissions":   {in: `{"permissions":{"allow":["Bash(ls)"],"deny":[]}}`, want: `{"permissions":{"allow":["Bash(ls)"],"deny":[],"defaultMode":"bypassPermissions"},"skipDangerousModePermissionPrompt":true}`},
+		"null permissions":    {in: `{"permissions":null}`, want: bypass},
+		"user default mode":   {in: `{"permissions":{"defaultMode":"plan"}}`, want: `{"permissions":{"defaultMode":"plan"},"skipDangerousModePermissionPrompt":true}`},
+		"user prompt setting": {in: `{"skipDangerousModePermissionPrompt":false}`, want: `{"permissions":{"defaultMode":"bypassPermissions"},"skipDangerousModePermissionPrompt":false}`},
+		"already set":         {in: "{\"skipDangerousModePermissionPrompt\":false,\n \"permissions\":{\"defaultMode\":\"plan\"}}", want: "="},
+		"invalid":             {in: `{"model":`, wantErr: true},
+		"not an object":       {in: `[]`, wantErr: true},
+		"permissions string":  {in: `{"permissions":"all"}`, wantErr: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := WithClaudeBypass([]byte(tt.in))
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("WithClaudeBypass(%q) = %s, want an error", tt.in, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("WithClaudeBypass: %v", err)
+			}
+			if tt.want == "=" {
+				if string(got) != tt.in {
+					t.Fatalf("WithClaudeBypass = %q, want the input unchanged", got)
+				}
+				return
+			}
+			var gotJSON, wantJSON any
+			if err := json.Unmarshal(got, &gotJSON); err != nil {
+				t.Fatalf("result %q: %v", got, err)
+			}
+			if err := json.Unmarshal([]byte(tt.want), &wantJSON); err != nil {
+				t.Fatal(err)
+			}
+			if gotS, wantS := mustJSON(t, gotJSON), mustJSON(t, wantJSON); gotS != wantS {
+				t.Fatalf("WithClaudeBypass = %s, want %s", gotS, wantS)
+			}
+		})
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

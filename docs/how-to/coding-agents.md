@@ -122,6 +122,8 @@ snapshots = [":/home/agent/.claude/settings.json"]
 import_agent_config = false
 ```
 
+If Claude Code can't save changes to `~/.claude/settings.json`, check whether jailoc imports that file. The imported copy is read-only. Exclude it with the empty-host snapshot above and run `jailoc reload` to use the VM's writable settings instead.
+
 ## Fix a secret found in the agent configuration
 
 jailoc checks the copied configuration for secrets, such as a literal API key in `opencode.json` or a token in `settings.json`. When it finds one, `jailoc up` and `jailoc reload` fail and print each finding as `file:line` with the ways to fix it. The usual fix moves the key into a jailoc secret and references it from the file:

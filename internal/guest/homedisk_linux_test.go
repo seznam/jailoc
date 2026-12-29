@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/seznam/jailoc/internal/agent"
 )
 
 func homeTestLogger() *slog.Logger {
@@ -175,7 +177,7 @@ func TestPrepareStateDir(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		st := &StateDisk{Agent: "claude", Dirs: []string{"claude"}}
-		if err := prepareStateDir(homeTestLogger(), root, "", st, homeTestAccount()); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, "", st, nil, homeTestAccount()); err != nil {
 			t.Fatal(err)
 		}
 		info, err := os.Stat(filepath.Join(root, "claude"))
@@ -196,7 +198,7 @@ func TestPrepareStateDir(t *testing.T) {
 		root := t.TempDir()
 		homeWrite(t, filepath.Join(root, "claude", ".claude.json"), `{"bypassPermissionsModeAccepted": false, "x": 1}`, 0o600)
 		st := &StateDisk{Agent: "claude", Dirs: []string{"claude"}}
-		if err := prepareStateDir(homeTestLogger(), root, "", st, homeTestAccount()); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, "", st, nil, homeTestAccount()); err != nil {
 			t.Fatal(err)
 		}
 		got := homeJSON(t, filepath.Join(root, "claude", ".claude.json"))
@@ -205,11 +207,52 @@ func TestPrepareStateDir(t *testing.T) {
 		}
 	})
 
+	t.Run("claude bypass env sets the user settings default", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name     string
+			agent    string
+			env      []string
+			existing string
+			want     string
+		}{
+			{name: "missing file", agent: "claude", env: []string{agent.ClaudeBypassEnv}, want: "true"},
+			{name: "other keys kept", agent: "claude", env: []string{"X=1", agent.ClaudeBypassEnv}, existing: `{"theme": "dark"}`, want: "true"},
+			{name: "explicit false kept", agent: "claude", env: []string{agent.ClaudeBypassEnv}, existing: `{"skipDangerousModePermissionPrompt": false, "theme": "dark"}`, want: "false"},
+			{name: "opt-out", agent: "claude", env: []string{"X=1"}, existing: `{"theme": "dark"}`},
+			{name: "other agent", agent: "copilot", env: []string{agent.ClaudeBypassEnv}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				root := t.TempDir()
+				settings := filepath.Join(root, tt.agent, "settings.json")
+				if tt.existing != "" {
+					homeWrite(t, settings, tt.existing, 0o600)
+				}
+				st := &StateDisk{Agent: tt.agent, Dirs: []string{tt.agent}}
+				if err := prepareStateDir(homeTestLogger(), root, "", st, tt.env, homeTestAccount()); err != nil {
+					t.Fatal(err)
+				}
+				got := homeJSON(t, settings)
+				if string(got["skipDangerousModePermissionPrompt"]) != tt.want {
+					t.Fatalf("settings.json = %v, want skipDangerousModePermissionPrompt %q", got, tt.want)
+				}
+				if _, ok := got["permissions"]; ok {
+					t.Fatalf("settings.json = %v, want no permissions", got)
+				}
+				if tt.existing != "" && string(got["theme"]) != `"dark"` {
+					t.Fatalf("settings.json = %v, want theme kept", got)
+				}
+			})
+		}
+	})
+
 	t.Run("copilot status line", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		st := &StateDisk{Agent: "copilot", Dirs: []string{"copilot"}}
-		if err := prepareStateDir(homeTestLogger(), root, "", st, homeTestAccount()); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, "", st, nil, homeTestAccount()); err != nil {
 			t.Fatal(err)
 		}
 		got := homeJSON(t, filepath.Join(root, "copilot", "settings.json"))
@@ -234,7 +277,7 @@ func TestPrepareStateDir(t *testing.T) {
 			t.Fatal(err)
 		}
 		st := &StateDisk{Agent: "claude", Dirs: []string{"claude"}}
-		if err := prepareStateDir(homeTestLogger(), root, "", st, homeTestAccount()); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, "", st, nil, homeTestAccount()); err != nil {
 			t.Fatal(err)
 		}
 		homeMissing(t, filepath.Join(root, "claude", "CLAUDE.md"))
@@ -248,7 +291,7 @@ func TestPrepareStateDir(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		st := &StateDisk{Agent: "nope", Dirs: []string{"a", "b"}}
-		if err := prepareStateDir(homeTestLogger(), root, "", st, homeTestAccount()); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, "", st, nil, homeTestAccount()); err != nil {
 			t.Fatal(err)
 		}
 		for _, d := range []string{"a", "b"} {
@@ -263,7 +306,7 @@ func TestPrepareStateDir(t *testing.T) {
 		for _, name := range []string{"", ".", "..", "a/b", "../x"} {
 			root := t.TempDir()
 			st := &StateDisk{Dirs: []string{name}}
-			if err := prepareStateDir(homeTestLogger(), root, "", st, homeTestAccount()); err == nil {
+			if err := prepareStateDir(homeTestLogger(), root, "", st, nil, homeTestAccount()); err == nil {
 				t.Fatalf("name %q: want an error", name)
 			}
 		}
@@ -274,7 +317,7 @@ func TestPrepareStateDir(t *testing.T) {
 		root := t.TempDir()
 		homeWrite(t, filepath.Join(root, "claude"), "x", 0o600)
 		st := &StateDisk{Agent: "claude", Dirs: []string{"claude"}}
-		if err := prepareStateDir(homeTestLogger(), root, "", st, homeTestAccount()); err == nil {
+		if err := prepareStateDir(homeTestLogger(), root, "", st, nil, homeTestAccount()); err == nil {
 			t.Fatal("want an error")
 		}
 	})
@@ -290,7 +333,7 @@ func TestPrepareStateDir(t *testing.T) {
 		legacy := t.TempDir()
 		homeWrite(t, filepath.Join(legacy, "claude", "legacy"), "legacy", 0o600)
 		st := &StateDisk{Agent: "claude", Dirs: []string{"claude"}, Ephemeral: true}
-		if err := prepareStateDir(homeTestLogger(), root, legacy, st, homeTestAccount()); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, legacy, st, nil, homeTestAccount()); err != nil {
 			t.Fatal(err)
 		}
 		homeMissing(t, filepath.Join(root, "ephemeral", "claude", "old"))
@@ -362,7 +405,7 @@ func TestPrepareStateDirLegacyMigration(t *testing.T) {
 		legacy, root := newLegacy(t), t.TempDir()
 		before := snapshot(t, legacy)
 		st := &StateDisk{Agent: "claude", Dirs: []string{"claude"}}
-		if err := prepareStateDir(homeTestLogger(), root, legacy, st, acct); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, legacy, st, nil, acct); err != nil {
 			t.Fatal(err)
 		}
 		if got := snapshot(t, legacy); !mapsEqual(got, before) {
@@ -401,7 +444,7 @@ func TestPrepareStateDirLegacyMigration(t *testing.T) {
 		legacy, root := newLegacy(t), t.TempDir()
 		homeWrite(t, filepath.Join(root, "claude", "mine"), "disk", 0o600)
 		st := &StateDisk{Agent: "claude", Dirs: []string{"claude"}}
-		if err := prepareStateDir(homeTestLogger(), root, legacy, st, acct); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, legacy, st, nil, acct); err != nil {
 			t.Fatal(err)
 		}
 		if got := homeRead(t, filepath.Join(root, "claude", "mine")); got != "disk" {
@@ -414,13 +457,13 @@ func TestPrepareStateDirLegacyMigration(t *testing.T) {
 		t.Parallel()
 		legacy, root := newLegacy(t), t.TempDir()
 		st := &StateDisk{Agent: "claude", Dirs: []string{"claude"}}
-		if err := prepareStateDir(homeTestLogger(), root, legacy, st, acct); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, legacy, st, nil, acct); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Remove(filepath.Join(root, "claude", "top.txt")); err != nil {
 			t.Fatal(err)
 		}
-		if err := prepareStateDir(homeTestLogger(), root, legacy, st, acct); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, legacy, st, nil, acct); err != nil {
 			t.Fatal(err)
 		}
 		homeMissing(t, filepath.Join(root, "claude", "top.txt"))
@@ -431,7 +474,7 @@ func TestPrepareStateDirLegacyMigration(t *testing.T) {
 		legacy, root := newLegacy(t), t.TempDir()
 		homeWrite(t, filepath.Join(root, migratingPrefix+"claude", "half", "junk"), "partial", 0o600)
 		st := &StateDisk{Agent: "claude", Dirs: []string{"claude"}}
-		if err := prepareStateDir(homeTestLogger(), root, legacy, st, acct); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, legacy, st, nil, acct); err != nil {
 			t.Fatal(err)
 		}
 		homeMissing(t, filepath.Join(root, migratingPrefix+"claude"))
@@ -446,7 +489,7 @@ func TestPrepareStateDirLegacyMigration(t *testing.T) {
 		legacy, root := t.TempDir(), t.TempDir()
 		homeWrite(t, filepath.Join(legacy, "file-not-dir"), "x", 0o600)
 		st := &StateDisk{Dirs: []string{"file-not-dir", "absent"}}
-		if err := prepareStateDir(homeTestLogger(), root, legacy, st, acct); err != nil {
+		if err := prepareStateDir(homeTestLogger(), root, legacy, st, nil, acct); err != nil {
 			t.Fatal(err)
 		}
 		for _, d := range st.Dirs {
@@ -469,7 +512,7 @@ func TestPrepareStateDirLegacyMigration(t *testing.T) {
 		secret := filepath.Join(legacy, "claude", "unreadable")
 		homeWrite(t, secret, "x", 0o000)
 		st := &StateDisk{Agent: "claude", Dirs: []string{"claude"}}
-		if err := prepareStateDir(homeTestLogger(), root, legacy, st, acct); err == nil {
+		if err := prepareStateDir(homeTestLogger(), root, legacy, st, nil, acct); err == nil {
 			t.Fatal("want an error")
 		}
 		homeMissing(t, filepath.Join(root, "claude"))
@@ -494,7 +537,7 @@ func TestPrepareStateDirOwnership(t *testing.T) {
 	}
 	acct := account{name: "agent", uid: 4242, gid: 4343}
 	st := &StateDisk{Dirs: []string{"claude"}}
-	if err := prepareStateDir(homeTestLogger(), root, "", st, acct); err != nil {
+	if err := prepareStateDir(homeTestLogger(), root, "", st, nil, acct); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"claude", "claude/sub", "claude/sub/f"} {
@@ -679,11 +722,14 @@ func TestPrepareStateDirOwnsAgentWrites(t *testing.T) {
 		// existing is a file the agent owns that the writers replace.
 		existing string
 		owned    []string
+		env      []string
 	}{
-		{"claude defaults", "claude", "claude", ".claude.json", []string{"claude", "claude/.claude.json"}},
-		{"copilot settings", "copilot", "copilot", "settings.json", []string{"copilot", "copilot/settings.json"}},
-		{"agy settings dir", "agy", "antigravity", "", []string{"antigravity", "antigravity/antigravity-cli", "antigravity/antigravity-cli/settings.json"}},
-		{"agy existing settings", "agy", "antigravity", "antigravity-cli/settings.json", []string{"antigravity", "antigravity/antigravity-cli", "antigravity/antigravity-cli/settings.json"}},
+		{"claude defaults", "claude", "claude", ".claude.json", []string{"claude", "claude/.claude.json"}, nil},
+		{"claude bypass settings", "claude", "claude", "settings.json", []string{"claude", "claude/.claude.json", "claude/settings.json"}, []string{agent.ClaudeBypassEnv}},
+		{"claude bypass new settings", "claude", "claude", "", []string{"claude", "claude/.claude.json", "claude/settings.json"}, []string{agent.ClaudeBypassEnv}},
+		{"copilot settings", "copilot", "copilot", "settings.json", []string{"copilot", "copilot/settings.json"}, nil},
+		{"agy settings dir", "agy", "antigravity", "", []string{"antigravity", "antigravity/antigravity-cli", "antigravity/antigravity-cli/settings.json"}, nil},
+		{"agy existing settings", "agy", "antigravity", "antigravity-cli/settings.json", []string{"antigravity", "antigravity/antigravity-cli", "antigravity/antigravity-cli/settings.json"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -700,7 +746,7 @@ func TestPrepareStateDirOwnsAgentWrites(t *testing.T) {
 			}
 			st := &StateDisk{Agent: tt.agent, Dirs: []string{tt.dir}}
 			for run := 1; run <= 2; run++ {
-				if err := prepareStateDir(homeTestLogger(), root, "", st, acct); err != nil {
+				if err := prepareStateDir(homeTestLogger(), root, "", st, tt.env, acct); err != nil {
 					t.Fatalf("run %d: %v", run, err)
 				}
 				for _, p := range tt.owned {

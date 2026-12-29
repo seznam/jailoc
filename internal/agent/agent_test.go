@@ -376,3 +376,33 @@ func TestCompareVersions(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeBypass(t *testing.T) {
+	t.Parallel()
+
+	claude, _ := Lookup("claude")
+	agy, _ := Lookup("agy")
+	cleared := claude
+	cleared.DefaultArgs = nil
+	replaced := claude
+	replaced.DefaultArgs = []string{"--permission-mode", "plan"}
+
+	tests := []struct {
+		name string
+		h    Harness
+		want bool
+	}{
+		{"claude default", claude, true},
+		{"claude cleared", cleared, false},
+		{"claude replaced", replaced, false},
+		{"agy has the same flag", agy, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tt.h.ClaudeBypass(); got != tt.want {
+				t.Fatalf("ClaudeBypass() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
