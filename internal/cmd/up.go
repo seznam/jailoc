@@ -238,13 +238,14 @@ func writeAgentFiles(ws *workspace.Resolved, cacheDir string) error {
 	case agent.PiExtension:
 		return writeTUIPlugin(cacheDir, map[string][]byte{"pi.js": embed.PiExtensionJS()})
 	case agent.ClaudeStatusLine:
-		settings, err := statusLineSettings("claude")
+		settings, err := claudeSettings(bypassesPermissions(h.DefaultArgs))
 		if err != nil {
 			return err
 		}
 		return writeTUIPlugin(cacheDir, map[string][]byte{
-			"statusline.mjs":       embed.StatusLineJS(),
-			"claude-settings.json": settings,
+			"statusline.mjs":          embed.StatusLineJS(),
+			"claude-job-dir-hook.mjs": embed.ClaudeJobDirHookJS(),
+			"claude-settings.json":    settings,
 		})
 	default:
 		return nil
@@ -255,17 +256,38 @@ func writeAgentFiles(ws *workspace.Resolved, cacheDir string) error {
 // CLI and Antigravity CLI.
 const workspaceStatusLineCommand = agentstate.WorkspaceStatusLineCommand
 
-// statusLine is the statusLine setting of harness (claude, copilot or agy).
-func statusLine(harness string) map[string]string {
-	return agentstate.StatusLine(harness)
+// claudeJobDirHookCommand runs the PreToolUse hook that expands a leading
+// cd $CLAUDE_JOB_DIR in Bash commands.
+const claudeJobDirHookCommand = "node " + tuiPluginContainerDir + "/claude-job-dir-hook.mjs"
+
+// bypassesPermissions reports whether Claude Code default args start it in
+// bypassPermissions mode.
+func bypassesPermissions(args []string) bool {
+	for i, arg := range args {
+		switch {
+		case arg == "--dangerously-skip-permissions", arg == "--permission-mode=bypassPermissions":
+			return true
+		case arg == "--permission-mode" && i+1 < len(args) && args[i+1] == "bypassPermissions":
+			return true
+		}
+	}
+	return false
 }
 
-// statusLineSettings returns the settings file of harness that sets the
-// jailoc status line.
-func statusLineSettings(harness string) ([]byte, error) {
-	data, err := json.Marshal(map[string]any{"statusLine": statusLine(harness)})
+// claudeSettings returns the settings file of Claude Code that sets the
+// jailoc status line and, when bypass is set, the Bash PreToolUse hook that
+// expands $CLAUDE_JOB_DIR in a leading cd.
+func claudeSettings(bypass bool) ([]byte, error) {
+	settings := map[string]any{"statusLine": agentstate.StatusLine("claude")}
+	if bypass {
+		settings["hooks"] = map[string]any{"PreToolUse": []any{map[string]any{
+			"matcher": "Bash",
+			"hooks":   []any{map[string]string{"type": "command", "command": claudeJobDirHookCommand}},
+		}}}
+	}
+	data, err := json.Marshal(settings)
 	if err != nil {
-		return nil, fmt.Errorf("encode %s settings: %w", harness, err)
+		return nil, fmt.Errorf("encode claude settings: %w", err)
 	}
 	return data, nil
 }
