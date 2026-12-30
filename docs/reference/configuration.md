@@ -940,6 +940,11 @@ The update, model catalog and telemetry switches keep each agent within its [`ag
 - For `copilot` and `agy`, jailoc adds a `statusLine` to `~/.copilot/settings.json` and `~/.gemini/antigravity-cli/settings.json` when it sets none. For `copilot` it also sets `storeTokenPlaintext = true` in `~/.copilot/settings.json` when unset, so Copilot stores logins without a system keyring. For `freehand` it sets the same key in `~/.freehand/copilot-sdk/settings.json` for its GitHub Copilot login.
 - For `vibe`, `--trust` loads the project's `.vibe` configuration without the trusted-folder prompt, for that session only.
 - For `claude`, jailoc sets `bypassPermissionsModeAccepted = true` in `~/.claude/.claude.json` on every VM start when the file does not set it, and `CLAUDE_CODE_SANDBOXED=1` makes Claude Code trust the working directory without its trust prompt. Background sessions (`claude --bg`, which switching sessions in Claude Code uses) start only after both, and would otherwise ask to run `claude --dangerously-skip-permissions` interactively once.
+- For `claude`, set `JAILOC_CLAUDE_APPROVE_JOB_READS=1` in the workspace's `env` to add a `PermissionRequest` hook to the `--settings` file that approves read-only inspections of the job directory (`$CLAUDE_JOB_DIR`) that Claude Code still asks about in `bypassPermissions` mode. It is off by default and needs `--dangerously-skip-permissions` (or `--permission-mode bypassPermissions`) in the effective `default_args`. The hook only parses the command, never runs it, and approves a `Bash` request only when the whole command is one of these forms, with `<dir>` and `<file>` as plain relative names (letters, digits, `.`, `_`, `-`, no `..`):
+  - `cd $CLAUDE_JOB_DIR/tmp/<dir> && pwd`
+  - `cd $CLAUDE_JOB_DIR/tmp/<dir> && sed -n <N>p <file>`, optionally followed by `| cut -c1-<K>` (`<N>` may also be a range `<N>,<M>`)
+
+  `CLAUDE_JOB_DIR` must be a plain absolute path, and the directory and the file must resolve inside it without leaving it through symlinks. Anything else, including other commands, chains, options, `ssh`, `git`, substitutions and traversal, gets no decision and Claude Code asks as usual.
 
 **Installation**
 
