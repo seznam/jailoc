@@ -476,6 +476,7 @@ jailoc exec [flags] -- COMMAND [ARG...]
 - Its working directory is the current directory when a workspace path contains it, otherwise the first workspace path.
 - When standard input is a terminal, the command gets one, including window size changes.
 - The command's exit status becomes jailoc's exit status.
+- When standard input is not a terminal, SIGINT or SIGTERM stops `jailoc exec`: it sends SIGTERM to the guest command, closes the session if the command is still running after 2 seconds, and exits with status 143.
 
 | Flag | Short | Description |
 |------|-------|-------------|
