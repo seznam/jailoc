@@ -398,6 +398,41 @@ func TestWriteAgentFilesOpenCode2(t *testing.T) {
 	}
 }
 
+const claudeSettingsWithHook = `{"hooks":{"PreToolUse":[{"hooks":[{"command":"node /etc/jailoc-tui-plugin/claude-job-dir-hook.mjs","type":"command"}],"matcher":"Bash"}]},"statusLine":{"command":"node /etc/jailoc-tui-plugin/statusline.mjs claude","type":"command"}}`
+
+func TestClaudeSettingsHookOnlyWithBypass(t *testing.T) {
+	t.Parallel()
+
+	const statusLineOnly = `{"statusLine":{"command":"node /etc/jailoc-tui-plugin/statusline.mjs claude","type":"command"}}`
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"builtin default", []string{"--dangerously-skip-permissions"}, claudeSettingsWithHook},
+		{"permission mode flag", []string{"--permission-mode", "bypassPermissions"}, claudeSettingsWithHook},
+		{"permission mode equals", []string{"--permission-mode=bypassPermissions"}, claudeSettingsWithHook},
+		{"cleared", []string{}, statusLineOnly},
+		{"plan mode", []string{"--permission-mode", "plan"}, statusLineOnly},
+		{"mode flag without value", []string{"--permission-mode"}, statusLineOnly},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			h, _ := agent.Lookup("claude")
+			h.DefaultArgs = tt.args
+			if err := writeAgentFiles(&workspace.Resolved{Agent: h}, dir); err != nil {
+				t.Fatalf("writeAgentFiles() error = %v", err)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "tui-plugin", "claude-settings.json")) //nolint:gosec // test path
+			if err != nil || string(got) != tt.want {
+				t.Fatalf("claude-settings.json = %s, %v; want %s", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestWriteAgentFilesIndicators(t *testing.T) {
 	t.Parallel()
 
@@ -411,8 +446,9 @@ func TestWriteAgentFilesIndicators(t *testing.T) {
 		{"agy", nil},
 		{"vibe", nil},
 		{"claude", map[string][]byte{
-			"statusline.mjs":       embed.StatusLineJS(),
-			"claude-settings.json": []byte(`{"statusLine":{"command":"node /etc/jailoc-tui-plugin/statusline.mjs claude","type":"command"}}`),
+			"statusline.mjs":          embed.StatusLineJS(),
+			"claude-job-dir-hook.mjs": embed.ClaudeJobDirHookJS(),
+			"claude-settings.json":    []byte(claudeSettingsWithHook),
 		}},
 	}
 	for _, tt := range tests {

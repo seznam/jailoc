@@ -36,6 +36,9 @@ var piExtensionJS []byte
 //go:embed assets/statusline.mjs
 var statusLineJS []byte
 
+//go:embed assets/claude-job-dir-hook.mjs
+var claudeJobDirHookJS []byte
+
 // Dockerfile returns the embedded fallback Dockerfile bytes.
 func Dockerfile() []byte { return dockerfileBytes }
 
@@ -74,3 +77,7 @@ func PiExtensionJS() []byte { return piExtensionJS }
 
 // StatusLineJS returns the embedded status line script of Claude Code.
 func StatusLineJS() []byte { return statusLineJS }
+
+// ClaudeJobDirHookJS returns the embedded PreToolUse hook script of Claude Code
+// that expands a leading cd $CLAUDE_JOB_DIR in Bash commands.
+func ClaudeJobDirHookJS() []byte { return claudeJobDirHookJS }
