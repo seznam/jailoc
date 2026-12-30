@@ -238,14 +238,11 @@ func writeAgentFiles(ws *workspace.Resolved, cacheDir string) error {
 	case agent.PiExtension:
 		return writeTUIPlugin(cacheDir, map[string][]byte{"pi.js": embed.PiExtensionJS()})
 	case agent.ClaudeStatusLine:
-		settings, err := statusLineSettings("claude")
+		files, err := claudeFiles(ws)
 		if err != nil {
 			return err
 		}
-		return writeTUIPlugin(cacheDir, map[string][]byte{
-			"statusline.mjs":       embed.StatusLineJS(),
-			"claude-settings.json": settings,
-		})
+		return writeTUIPlugin(cacheDir, files)
 	default:
 		return nil
 	}
@@ -258,16 +255,6 @@ const workspaceStatusLineCommand = agentstate.WorkspaceStatusLineCommand
 // statusLine is the statusLine setting of harness (claude, copilot or agy).
 func statusLine(harness string) map[string]string {
 	return agentstate.StatusLine(harness)
-}
-
-// statusLineSettings returns the settings file of harness that sets the
-// jailoc status line.
-func statusLineSettings(harness string) ([]byte, error) {
-	data, err := json.Marshal(map[string]any{"statusLine": statusLine(harness)})
-	if err != nil {
-		return nil, fmt.Errorf("encode %s settings: %w", harness, err)
-	}
-	return data, nil
 }
 
 func openCodePluginFiles(js []byte) map[string][]byte {
