@@ -36,6 +36,9 @@ var piExtensionJS []byte
 //go:embed assets/statusline.mjs
 var statusLineJS []byte
 
+//go:embed assets/job-approval.mjs
+var jobApprovalJS []byte
+
 // Dockerfile returns the embedded fallback Dockerfile bytes.
 func Dockerfile() []byte { return dockerfileBytes }
 
@@ -74,3 +77,7 @@ func PiExtensionJS() []byte { return piExtensionJS }
 
 // StatusLineJS returns the embedded status line script of Claude Code.
 func StatusLineJS() []byte { return statusLineJS }
+
+// JobApprovalJS returns the embedded PermissionRequest hook of Claude Code
+// that approves read-only inspections of the job directory.
+func JobApprovalJS() []byte { return jobApprovalJS }
