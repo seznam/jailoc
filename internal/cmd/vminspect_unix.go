@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/seznam/jailoc/internal/guest"
 	"github.com/seznam/jailoc/internal/guest/session"
@@ -113,7 +114,11 @@ func execVM(cmd *cobra.Command, ws *workspace.Resolved, args []string) error {
 			}
 		}()
 	}
-	err = sess.Run(shellJoin(cmdline))
+	if term.IsTerminal(fd) {
+		err = sess.Run(shellJoin(cmdline))
+	} else {
+		err = runSessionUntilCancelled(cmd.Context(), sess, shellJoin(cmdline))
+	}
 	var exitErr *ssh.ExitError
 	switch {
 	case err == nil:
@@ -225,4 +230,41 @@ func execDir(ws *workspace.Resolved) string {
 		return ws.Paths[0]
 	}
 	return "/home/agent"
+}
+
+// execCancelGrace is how long a cancelled non-terminal exec waits for the
+// guest command to exit after it is sent SIGTERM.
+const execCancelGrace = 2 * time.Second
+
+// runSessionUntilCancelled runs cmdline and returns when it exits. When ctx is
+// cancelled first, for example by SIGINT or SIGTERM, it asks the guest to stop
+// the command with SIGTERM, closes the session if the command is still running
+// after execCancelGrace, and returns an error with exit status 143.
+func runSessionUntilCancelled(ctx context.Context, sess *ssh.Session, cmdline string) error {
+	if err := sess.Start(cmdline); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- sess.Wait() }()
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+
+	_ = sess.Signal(ssh.SIGTERM)
+	timer := time.NewTimer(execCancelGrace)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		_ = err // the command was cancelled; report 143 regardless of its status
+	case <-timer.C:
+		_ = sess.Close()
+		if err := <-done; err != nil {
+			_ = err
+		}
+	}
+
+	return exitStatusError{code: 128 + int(syscall.SIGTERM)}
 }
